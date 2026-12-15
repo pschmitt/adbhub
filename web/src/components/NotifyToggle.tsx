@@ -1,10 +1,16 @@
 import { useEffect, useState } from "preact/hooks";
+import { isStandalone } from "../install";
 import { currentSubscription, ensureSubscription, pushCall, pushSupported, saveSubscription } from "../push";
+
+/** Turned off by hand in this installed app: do not switch it back on. */
+const optOutKey = (deviceId: string, pkg: string) => `adbhub.notify.off.${deviceId}.${pkg}`;
 
 /**
  * Bell toggle in a standalone remote-app PWA: subscribes this app's service
  * worker to Web Push, so adbhub forwards the notifications the app raises on
- * the device hosting it, and only those.
+ * the device hosting it, and only those. An installed app forwards by
+ * default: it subscribes on its own (asking for permission at the first tap
+ * when the browser needs a gesture) unless it was switched off here.
  */
 export function NotifyToggle({ deviceId, pkg }: { deviceId: string; pkg: string }) {
   const [on, setOn] = useState(false);
@@ -12,15 +18,40 @@ export function NotifyToggle({ deviceId, pkg }: { deviceId: string; pkg: string 
   const [error, setError] = useState<string | null>(null);
 
   // Re-register an existing subscription: heals a server that lost it.
+  // In an installed app, subscribe by default unless switched off here.
   useEffect(() => {
     if (!pushSupported()) return;
+    let cleanup = () => {};
     void (async () => {
       const sub = await currentSubscription();
       if (sub && Notification.permission === "granted") {
         await saveSubscription(deviceId, sub, { app: pkg });
         setOn(true);
+        return;
       }
+      if (!isStandalone() || localStorage.getItem(optOutKey(deviceId, pkg)) === "1") return;
+      if (Notification.permission === "denied") return;
+      const subscribe = async () => {
+        await saveSubscription(deviceId, await ensureSubscription(), { app: pkg });
+        setOn(true);
+      };
+      if (Notification.permission === "granted") {
+        await subscribe();
+        return;
+      }
+      // Browsers only show the permission prompt after a user gesture.
+      const onTap = () => {
+        cleanup();
+        void subscribe().catch((err) => setError(err instanceof Error ? err.message : String(err)));
+      };
+      window.addEventListener("pointerup", onTap, { once: true, capture: true });
+      window.addEventListener("keydown", onTap, { once: true, capture: true });
+      cleanup = () => {
+        window.removeEventListener("pointerup", onTap, { capture: true });
+        window.removeEventListener("keydown", onTap, { capture: true });
+      };
     })().catch(() => {});
+    return () => cleanup();
   }, [deviceId, pkg]);
 
   if (!pushSupported()) return null;
@@ -35,9 +66,11 @@ export function NotifyToggle({ deviceId, pkg }: { deviceId: string; pkg: string 
           await pushCall("unsubscribe", deviceId, sub.endpoint);
           await sub.unsubscribe();
         }
+        localStorage.setItem(optOutKey(deviceId, pkg), "1");
         setOn(false);
       } else {
         await saveSubscription(deviceId, await ensureSubscription(), { app: pkg });
+        localStorage.removeItem(optOutKey(deviceId, pkg));
         setOn(true);
       }
     } catch (err) {

@@ -132,6 +132,26 @@
   animation: nm-in 0.16s ease-out;
   /* Long press opens the menu, not the browser's text menu. */
   -webkit-touch-callout: none;
+  /* Vertical scrolling stays with the browser; sideways drags swipe. */
+  touch-action: pan-y;
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+
+/* Follows the finger without lag while dragging. */
+.nm-card.swiping {
+  transition: none;
+  cursor: grabbing;
+  user-select: none;
+}
+
+/* Swiped away: slides out (gone), then the gap closes (folded) while the
+   device confirms; the list drops the card when the helper reports it. */
+.nm-card.gone {
+  pointer-events: none;
+}
+
+.nm-card.folded {
+  display: none;
 }
 
 @keyframes nm-in {

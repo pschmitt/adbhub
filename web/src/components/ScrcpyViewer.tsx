@@ -691,7 +691,18 @@ export function ScrcpyViewer({
   );
 
   return (
-    <div ref={wrapRef} class={standalone ? "viewer-wrap standalone" : "viewer-wrap"}>
+    <div
+      ref={wrapRef}
+      class={standalone ? "viewer-wrap standalone" : "viewer-wrap"}
+      // The stream's menu opens anywhere around the stream too (the black
+      // bars, the dock's free space), not only on the picture; controls and
+      // menus keep their own.
+      onContextMenu={(e) => {
+        const t = e.target as HTMLElement;
+        if (t.closest("button, a, input, textarea, select, .menu-dropdown, .menu-wrap, .modal-backdrop")) return;
+        onContextMenu(e);
+      }}
+    >
       {status && (
         // A loading screen over the stream: connecting and recovering get a
         // spinner, a lost stream a Reconnect button.
@@ -758,7 +769,6 @@ export function ScrcpyViewer({
           onPointerMove={onPointer(2)}
           onPointerUp={onPointer(1)}
           onPointerCancel={onPointer(1)}
-          onContextMenu={onContextMenu}
           onWheel={(e: WheelEvent) => {
             e.preventDefault();
             const canvas = canvasRef.current;

@@ -439,14 +439,74 @@ function Card({ n, now, onOpen, onDismiss, onMenu, onAction, onReply }: CardProp
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const press = useRef<{ timer: number; fired: boolean } | null>(null);
+  // Swipe to dismiss, like the Android shade: drag sideways past ~35% of
+  // the width (or flick) and let go.
+  const [dx, setDx] = useState(0);
+  const [gone, setGone] = useState<0 | 1 | -1>(0);
+  const [folded, setFolded] = useState(false);
+  const swipe = useRef<{ id: number; x: number; y: number; t: number; axis: "x" | "y" | null; w: number } | null>(null);
 
   const body = n.text ?? "";
   const full = n.big_text && n.big_text.length > body.length ? n.big_text : body;
   const expandable = full.length > 140 || full.includes("\n") || full !== body;
   const canDismiss = n.clearable !== false && !n.ongoing;
 
+  useEffect(() => {
+    if (!gone) return;
+    // Slide out first, then fold the gap.
+    const fold = window.setTimeout(() => setFolded(true), 200);
+    // Still here after a while: the dismiss did not go through.
+    const back = window.setTimeout(() => {
+      setGone(0);
+      setFolded(false);
+      setDx(0);
+    }, 5000);
+    return () => {
+      window.clearTimeout(fold);
+      window.clearTimeout(back);
+    };
+  }, [gone]);
+
+  const startSwipe = (e: PointerEvent) => {
+    if (e.button !== 0 || gone) return;
+    const t = e.target as HTMLElement;
+    if (t.closest("button, a, input, textarea, select, form")) return;
+    const w = (e.currentTarget as HTMLElement).offsetWidth || 1;
+    swipe.current = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), axis: null, w };
+  };
+  const moveSwipe = (e: PointerEvent) => {
+    const s = swipe.current;
+    if (!s || s.id !== e.pointerId) return;
+    const mx = e.clientX - s.x;
+    const my = e.clientY - s.y;
+    if (!s.axis) {
+      if (Math.abs(mx) < 8 && Math.abs(my) < 8) return;
+      s.axis = Math.abs(mx) > Math.abs(my) ? "x" : "y";
+      if (s.axis === "x") (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    }
+    if (s.axis !== "x") return;
+    cancelPress();
+    // Ongoing ones only give a little: they cannot be swiped away.
+    setDx(canDismiss ? mx : mx * 0.15);
+  };
+  const endSwipe = (e: PointerEvent) => {
+    const s = swipe.current;
+    if (!s || s.id !== e.pointerId) return;
+    swipe.current = null;
+    if (s.axis !== "x") return;
+    const mx = e.clientX - s.x;
+    const speed = Math.abs(mx) / Math.max(1, performance.now() - s.t);
+    if (canDismiss && (Math.abs(mx) > s.w * 0.35 || (speed > 0.6 && Math.abs(mx) > 40))) {
+      setGone(mx > 0 ? 1 : -1);
+      onDismiss();
+    } else {
+      setDx(0);
+    }
+  };
+
   // Long press (touch) opens the menu, like a right click.
   const onPointerDown = (e: PointerEvent) => {
+    startSwipe(e);
     if (e.pointerType !== "touch") return;
     const { clientX, clientY } = e;
     const state = { timer: 0, fired: false };
@@ -476,15 +536,31 @@ function Card({ n, now, onOpen, onDismiss, onMenu, onAction, onReply }: CardProp
 
   return (
     <article
-      class="nm-card"
+      class={`nm-card${swipe.current?.axis === "x" ? " swiping" : ""}${gone ? " gone" : ""}${folded ? " folded" : ""}`}
+      style={{
+        transform: gone ? `translateX(${gone * 110}%)` : dx ? `translateX(${dx}px)` : undefined,
+        opacity: gone ? 0 : dx ? Math.max(0.25, 1 - Math.abs(dx) / 400) : undefined,
+      }}
       onContextMenu={(e) => {
         e.preventDefault();
+        if (swipe.current?.axis === "x") return;
         onMenu(e.clientX, e.clientY);
       }}
       onPointerDown={onPointerDown}
-      onPointerUp={cancelPress}
-      onPointerMove={cancelPress}
-      onPointerCancel={cancelPress}
+      onPointerUp={(e) => {
+        cancelPress();
+        endSwipe(e);
+      }}
+      onPointerMove={(e) => {
+        if (press.current && swipe.current && (Math.abs(e.clientX - swipe.current.x) > 8 || Math.abs(e.clientY - swipe.current.y) > 8)) cancelPress();
+        moveSwipe(e);
+      }}
+      onPointerCancel={(e) => {
+        cancelPress();
+        swipe.current = null;
+        setDx(0);
+        void e;
+      }}
     >
       <div class="nm-card-main">
         <div class="nm-card-head">
