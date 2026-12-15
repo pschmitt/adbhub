@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AnsiText } from "./ansi";
+import {
+  AppAdminDialog,
+  AppTileMenu,
+  BulkBar,
+  type AdminRequest,
+} from "./components/AppAdmin";
 import { ConnectModal } from "./components/ConnectModal";
 import { BellIcon } from "./components/NotifyToggle";
 import { NotifySettings } from "./components/NotifySettings";
@@ -189,6 +195,9 @@ export function App() {
   );
   const [appsLoading, setAppsLoading] = useState(false);
   const [appFilter, setAppFilter] = useState("");
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedApps, setSelectedApps] = useState<Set<string>>(new Set());
+  const [adminRequest, setAdminRequest] = useState<AdminRequest | null>(null);
   const [activeRemoteApp, setActiveRemoteApp] = useState<string | null>(
     initialRoute?.app ?? null,
   );
@@ -846,15 +855,55 @@ export function App() {
                       <svg class={appsLoading ? "spin" : undefined} width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
                       <span>{appsLoading ? "Refreshing..." : "Refresh"}</span>
                     </button>
+                    <button
+                      class={selectMode ? "btn primary" : "btn"}
+                      onClick={() => {
+                        setSelectMode(!selectMode);
+                        setSelectedApps(new Set());
+                      }}
+                    >
+                      Select
+                    </button>
                     <span class="apps-count">{filteredApps.length} apps</span>
                   </div>
                   <div class="apps-grid">
                     {filteredApps.map((app) => (
-                      <div key={app.package} class="app-tile">
+                      <div
+                        key={app.package}
+                        class={
+                          selectMode
+                            ? `app-tile selectable${selectedApps.has(app.package) ? " selected" : ""}`
+                            : "app-tile"
+                        }
+                        onClick={
+                          selectMode
+                            ? () => {
+                                const next = new Set(selectedApps);
+                                if (!next.delete(app.package)) next.add(app.package);
+                                setSelectedApps(next);
+                              }
+                            : undefined
+                        }
+                      >
+                        {selectMode ? (
+                          <input
+                            class="app-check"
+                            type="checkbox"
+                            tabIndex={-1}
+                            checked={selectedApps.has(app.package)}
+                          />
+                        ) : (
+                          <AppTileMenu
+                            app={app}
+                            onAction={setAdminRequest}
+                            onOpen={() => setActiveRemoteApp(app.package)}
+                            pwaHref={`/app/${encodeURIComponent(selected.id)}/${encodeURIComponent(app.package)}/`}
+                          />
+                        )}
                         <button
                           class="app-open-hit"
                           title={`Open ${app.label} in virtual display`}
-                          onClick={() => setActiveRemoteApp(app.package)}
+                          onClick={selectMode ? undefined : () => setActiveRemoteApp(app.package)}
                         >
                           <img
                             class="app-icon"
@@ -885,6 +934,26 @@ export function App() {
                       </div>
                     ))}
                   </div>
+                  {selectMode && (
+                    <BulkBar
+                      count={selectedApps.size}
+                      onClear={() => setSelectedApps(new Set())}
+                      onAction={(action) =>
+                        setAdminRequest({ action, packages: [...selectedApps] })
+                      }
+                    />
+                  )}
+                  <AppAdminDialog
+                    deviceId={selected.id}
+                    deviceLabel={selected.label}
+                    apps={apps}
+                    request={adminRequest}
+                    onClose={() => setAdminRequest(null)}
+                    onDone={(req) => {
+                      if (req.packages.length > 1) setSelectedApps(new Set());
+                      void loadApps(selected.id, true);
+                    }}
+                  />
                 </div>
               ) : (
                 <div class="declaroid-wrap">

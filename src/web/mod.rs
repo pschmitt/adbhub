@@ -30,6 +30,8 @@ use crate::declaroid::{DeclaroidAction, spawn_declaroid};
 use crate::push::{Push, Subscription};
 use crate::scrcpy::{self, ControlEvent, ScrcpyOptions};
 
+mod apps_admin;
+
 #[derive(Embed)]
 #[folder = "web/dist"]
 struct WebAssets;
@@ -129,6 +131,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/devices/{id}/lock-state", get(device_lock_state))
         .route("/api/devices/{id}/unlock", post(unlock_device))
         .route("/api/devices/{id}/apps", get(list_apps))
+        .route(
+            "/api/devices/{id}/apps/actions",
+            post(apps_admin::app_actions),
+        )
         .route("/api/devices/{id}/apps/{pkg}/icon.png", get(app_icon))
         // Ad-hoc ADB connect / disconnect / pairing (code & QR)
         .route("/api/adb/connect", post(adb_connect))

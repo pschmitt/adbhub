@@ -1,0 +1,40 @@
+//! `POST /api/devices/{id}/apps/actions`: admin actions on installed apps.
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use serde_json::json;
+
+use super::AppState;
+use crate::apps::admin::{AppActionRequest, run_action, validate};
+
+pub(super) async fn app_actions(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<AppActionRequest>,
+) -> Response {
+    if let Err(err) = validate(&req) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response();
+    }
+    let dev = match state.registry.resolve(&id).await {
+        Ok(d) => d,
+        Err(err) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let mut results = Vec::with_capacity(req.packages.len());
+    for pkg in &req.packages {
+        results.push(run_action(state.registry.adb(), &dev.serial, req.action, pkg).await);
+    }
+    if req.action.changes_catalog() && results.iter().any(|r| r.ok) {
+        state.apps.invalidate(&id).await;
+    }
+    Json(results).into_response()
+}

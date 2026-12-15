@@ -39,3 +39,21 @@ Home screen**):
 caches icons on disk. It runs the `Apps` class of its helper APK (`helper/`,
 see [Notifications](notifications.md)) over `app_process` to fetch full app
 labels and adaptive PNG icons directly from the device's `PackageManager`.
+
+## Managing apps
+
+Every tile in the Apps tab has a three-dot menu: Open, App info (opens the
+system screen on the device), Install as app / PWA, Force stop, Clear cache,
+Clear data, Enable, Disable and Uninstall. **Select** in the toolbar switches to
+multi-select with a bulk bar (Force stop, Clear cache, Clear data, Uninstall,
+Disable) that reports ok or the error per app. Clear data, Disable and Uninstall
+ask for confirmation first.
+
+- `POST /api/devices/<device>/apps/actions` with
+  `{"action": "force_stop|clear_cache|clear_data|uninstall|disable|enable|app_info", "packages": ["com.example.app"]}`
+  returns `[{"package", "ok", "output"}]`. Package names are validated strictly.
+- Clear cache uses `pm clear --cache-only` and reports an error on devices that
+  do not support it; it never falls back to clearing data.
+- Uninstall tries `pm uninstall` and, for system apps, `pm uninstall --user 0`.
+- After uninstall, disable or enable the cached app list is dropped and the UI
+  reloads it.

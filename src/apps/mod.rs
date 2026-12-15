@@ -1,3 +1,5 @@
+pub mod admin;
+
 use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -179,6 +181,11 @@ impl AppCatalog {
             )
             .await?;
         Ok(parse_pm_activities(&out))
+    }
+
+    /// Drop the cached app list of a device so the next listing refetches it.
+    pub async fn invalidate(&self, device_id: &str) {
+        let _ = tokio::fs::remove_file(self.device_dir(device_id).join("apps.json")).await;
     }
 
     /// Return cached app info if known.
