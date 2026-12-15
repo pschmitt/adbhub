@@ -74,6 +74,10 @@ pub enum ControlEvent {
     StartApp {
         package: String,
     },
+    ResizeDisplay {
+        width: u16,
+        height: u16,
+    },
 }
 
 impl ControlEvent {
@@ -163,6 +167,11 @@ impl ControlEvent {
                 buf.push(16); // TYPE_START_APP
                 buf.push(len as u8);
                 buf.extend_from_slice(&bytes[..len]);
+            }
+            ControlEvent::ResizeDisplay { width, height } => {
+                buf.push(21); // TYPE_RESIZE_DISPLAY
+                buf.extend_from_slice(&width.to_be_bytes());
+                buf.extend_from_slice(&height.to_be_bytes());
             }
         }
         buf

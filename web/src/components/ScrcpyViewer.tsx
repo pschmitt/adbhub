@@ -38,7 +38,41 @@ export function ScrcpyViewer({
   const [stayAwake, setStayAwake] = useState(
     () => localStorage.getItem("adbhub.stayAwake") !== "false",
   );
+  const [autoResizeFs, setAutoResizeFs] = useState(
+    () => localStorage.getItem("adbhub.autoResizeFs") === "true",
+  );
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
+
+  const toggleAutoResizeFs = () => {
+    setAutoResizeFs((prev) => {
+      const next = !prev;
+      localStorage.setItem("adbhub.autoResizeFs", next ? "true" : "false");
+      return next;
+    });
+  };
+
+  const resizeVirtualDisplay = (w: number, h: number) => {
+    const cw = Math.max(320, Math.min(3840, Math.round(w) & ~7));
+    const ch = Math.max(320, Math.min(3840, Math.round(h) & ~7));
+    sendControl({ type: "resize_display", width: cw, height: ch });
+  };
+
+  const resizeToViewport = () => {
+    const dpr = Math.min(window.devicePixelRatio || 1.5, 2);
+    const availH = Math.max(400, window.innerHeight - 64);
+    resizeVirtualDisplay(window.innerWidth * dpr, availH * dpr);
+  };
+
+  useEffect(() => {
+    if (!startApp || displayPreset === "device") return;
+    const onFsChange = () => {
+      if (autoResizeFs || displayPreset === "window") {
+        window.setTimeout(() => resizeToViewport(), 120);
+      }
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, [startApp, displayPreset, autoResizeFs]);
 
   const toggleAutoUnlock = () => {
     setAutoUnlock((prev) => {
@@ -389,6 +423,43 @@ export function ScrcpyViewer({
           <button class="btn icon-only" title="Fullscreen" onClick={toggleFullscreen}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
           </button>
+        )}
+        {startApp && displayPreset !== "device" && (
+          <>
+            <span class="dock-sep" />
+            <button
+              class="btn"
+              style={{ padding: "4px 8px", fontSize: "0.74rem", borderRadius: "999px" }}
+              title="Resize virtual display to Phone (1080x2340)"
+              onClick={() => resizeVirtualDisplay(1080, 2340)}
+            >
+              Phone
+            </button>
+            <button
+              class="btn"
+              style={{ padding: "4px 8px", fontSize: "0.74rem", borderRadius: "999px" }}
+              title="Resize virtual display to Tablet (1600x1000)"
+              onClick={() => resizeVirtualDisplay(1600, 1000)}
+            >
+              Tablet
+            </button>
+            <button
+              class="btn"
+              style={{ padding: "4px 8px", fontSize: "0.74rem", borderRadius: "999px" }}
+              title="Resize virtual display to fit current window"
+              onClick={resizeToViewport}
+            >
+              Fit
+            </button>
+            <button
+              class={autoResizeFs ? "btn primary" : "btn"}
+              style={{ padding: "4px 8px", fontSize: "0.74rem", borderRadius: "999px" }}
+              title="Automatically resize virtual display when entering/exiting fullscreen"
+              onClick={toggleAutoResizeFs}
+            >
+              FS resize
+            </button>
+          </>
         )}
         {meta && (
           <span class="dock-meta">
