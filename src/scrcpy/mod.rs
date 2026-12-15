@@ -237,6 +237,9 @@ pub async fn start_session(
         "audio=false".to_owned(),
         "control=true".to_owned(),
         "video_codec=h264".to_owned(),
+        // Force H.264 Baseline profile (1): zero B-frames (lowest latency) and
+        // universally decoded by Firefox (OpenH264), Chrome, and Android WebCodecs.
+        "video_codec_options=profile=1".to_owned(),
         "send_device_meta=true".to_owned(),
         "send_frame_meta=true".to_owned(),
         "send_dummy_byte=true".to_owned(),
