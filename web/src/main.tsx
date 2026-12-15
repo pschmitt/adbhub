@@ -1,6 +1,7 @@
 import { render } from "preact";
 import { App } from "./App";
 import { Toaster } from "./toast";
+import "./install";
 import "./styles.css";
 
 // Register scoped service worker (root /sw.js or per-remote-app /app/<dev>/<pkg>/sw.js)

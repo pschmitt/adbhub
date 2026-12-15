@@ -38,6 +38,9 @@ mod device_info;
 struct WebAssets;
 
 const LOGO_SVG: &str = include_str!("../../assets/logo.svg");
+const ICON_192_PNG: &[u8] = include_bytes!("../../assets/icon-192.png");
+const ICON_512_PNG: &[u8] = include_bytes!("../../assets/icon-512.png");
+const ICON_MASKABLE_PNG: &[u8] = include_bytes!("../../assets/icon-maskable-512.png");
 
 /// Service worker of the hub and of every remote app PWA: shows forwarded
 /// notifications and opens (or focuses) the right page when one is tapped.
@@ -161,6 +164,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/manifest.webmanifest", get(root_manifest))
         .route("/sw.js", get(root_sw))
         .route("/icon.svg", get(root_icon_svg))
+        .route("/icon-192.png", get(|| async { png(ICON_192_PNG) }))
+        .route("/icon-512.png", get(|| async { png(ICON_512_PNG) }))
+        .route(
+            "/icon-maskable-512.png",
+            get(|| async { png(ICON_MASKABLE_PNG) }),
+        )
         // Per-remote-app PWA / WebAPK routes
         .route("/app/{device}/{pkg}", get(remote_app_index))
         .route("/app/{device}/{pkg}/", get(remote_app_index))
@@ -1439,21 +1448,29 @@ async fn handle_ws_shell(socket: WebSocket, state: Arc<AppState>, id: String) {
 async fn root_manifest() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "application/manifest+json")],
+        // Installable in Chrome/Edge (desktop and Android WebAPK): PNG icons
+        // at 192 and 512, a separate full-bleed maskable one, and an id.
         Json(json!({
+            "id": "/",
             "name": "adbhub",
             "short_name": "adbhub",
+            "description": "Screens, shells and apps of your Android devices",
             "start_url": "/",
             "scope": "/",
             "display": "standalone",
             "background_color": "#0f172a",
             "theme_color": "#0f172a",
+            "categories": ["utilities", "developer"],
             "icons": [
+                { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+                { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
                 {
-                    "src": "/icon.svg",
-                    "sizes": "any",
-                    "type": "image/svg+xml",
-                    "purpose": "any maskable"
-                }
+                    "src": "/icon-maskable-512.png",
+                    "sizes": "512x512",
+                    "type": "image/png",
+                    "purpose": "maskable"
+                },
+                { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
             ]
         })),
     )
@@ -1463,6 +1480,16 @@ async fn root_sw() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "application/javascript")],
         SERVICE_WORKER_JS,
+    )
+}
+
+fn png(bytes: &'static [u8]) -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        bytes,
     )
 }
 

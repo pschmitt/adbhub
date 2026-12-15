@@ -24,6 +24,7 @@ import {
 import { SettingsPanel } from "./components/SettingsPanel";
 import { ShellPane } from "./components/ShellPane";
 import { withToast } from "./toast";
+import { promptInstall, useInstallable } from "./install";
 
 interface DeviceCommandView {
   id: string;
@@ -271,6 +272,12 @@ function Picker<T extends string>({
 }
 
 const MENU_ICONS: Record<string, JSX.Element> = {
+  install: (
+    <>
+      <rect x="5" y="2" width="14" height="20" rx="2.5" />
+      <path d="M12 7v7M9 11l3 3 3-3M9 18h6" />
+    </>
+  ),
   touch: (
     <>
       <circle cx="12" cy="12" r="3" />
@@ -772,6 +779,8 @@ export function App() {
     }
   };
 
+  const installable = useInstallable();
+
   const paletteEntries = (): PaletteEntry[] => {
     const out: PaletteEntry[] = [];
     const icon = (name: keyof typeof MENU_ICONS) => <MenuIcon name={name} />;
@@ -850,6 +859,9 @@ export function App() {
       { id: "general:connect", section: "General", label: "Connect or pair a device…", icon: icon("plus"), keywords: "pair add wireless", run: () => setShowConnect(true) },
       { id: "general:sidebar", section: "General", label: sidebarOpen ? "Hide sidebar" : "Show sidebar", icon: icon("sidebar"), run: toggleSidebar },
     );
+    if (installable) {
+      out.push({ id: "general:install", section: "General", label: "Install adbhub as an app", icon: icon("install"), keywords: "pwa home screen desktop", run: () => void promptInstall() });
+    }
     if (dev?.online) {
       for (const p of ["phone", "tablet", "window", "device"] as const) {
         out.push({
@@ -909,6 +921,16 @@ export function App() {
         <div class="brand">
           <BrandLogo state={backend} />
           <span class="brand-name">adbhub</span>
+          {installable && (
+            <button
+              class="btn icon-only brand-install"
+              title="Install adbhub as an app"
+              aria-label="Install adbhub as an app"
+              onClick={() => void promptInstall()}
+            >
+              <MenuIcon name="install" />
+            </button>
+          )}
           <button
             class="btn icon-only brand-add"
             title="Connect or pair device"

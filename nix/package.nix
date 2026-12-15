@@ -51,6 +51,9 @@ let
       ../src
       ../assets/logo.svg
       ../assets/badge.png
+      ../assets/icon-192.png
+      ../assets/icon-512.png
+      ../assets/icon-maskable-512.png
       ../helper/adbhub-helper.apk
     ];
   };

@@ -381,7 +381,14 @@ impl Auth {
 fn is_public(path: &str) -> bool {
     if matches!(
         path,
-        "/api/health" | "/manifest.webmanifest" | "/sw.js" | "/icon.svg" | "/favicon.ico"
+        "/api/health"
+            | "/manifest.webmanifest"
+            | "/sw.js"
+            | "/icon.svg"
+            | "/favicon.ico"
+            | "/icon-192.png"
+            | "/icon-512.png"
+            | "/icon-maskable-512.png"
     ) || path.starts_with("/auth/oidc/")
     {
         return true;

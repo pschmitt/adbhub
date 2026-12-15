@@ -157,6 +157,18 @@ input:focus-visible {
   line-height: 1;
 }
 
+.brand-install {
+  margin-left: auto;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--live);
+}
+
+.brand-install + .brand-add {
+  margin-left: 6px;
+}
+
 /* Connect / Pair modal */
 .modal-backdrop {
   position: fixed;
