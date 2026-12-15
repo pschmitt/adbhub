@@ -139,6 +139,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/devices/{id}/files", get(files::list))
         .route("/api/devices/{id}/files/roots", get(files::roots))
         .route("/api/devices/{id}/files/download", get(files::download))
+        .route("/api/devices/{id}/files/thumb", get(files::thumb))
         .route("/api/devices/{id}/files/upload", post(files::upload))
         .route("/api/devices/{id}/files/mkdir", post(files::mkdir))
         .route("/api/devices/{id}/files/rename", post(files::rename))

@@ -138,7 +138,7 @@ span.fx-crumb {
 .fx-head,
 .fx-row {
   display: grid;
-  grid-template-columns: 40px minmax(0, 1fr) 92px 170px;
+  grid-template-columns: 48px minmax(0, 1fr) var(--fx-size-w, 92px) var(--fx-date-w, 200px);
   align-items: center;
   gap: 8px;
   padding: 0 10px;
@@ -178,7 +178,7 @@ span.fx-crumb {
 }
 
 .fx-row {
-  min-height: 42px;
+  min-height: 54px;
   border-radius: var(--radius-sm);
   cursor: default;
   user-select: none;
@@ -231,8 +231,10 @@ span.fx-crumb {
 }
 
 .fx-ico {
-  width: 32px;
-  height: 32px;
+  position: relative;
+  overflow: hidden;
+  width: 40px;
+  height: 40px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -521,7 +523,7 @@ span.fx-crumb {
 
   .fx-head,
   .fx-row {
-    grid-template-columns: 40px minmax(0, 1fr) 70px;
+    grid-template-columns: 48px minmax(0, 1fr) 70px;
   }
 
   .fx-c-date {
@@ -549,4 +551,100 @@ span.fx-crumb {
     animation: none;
     transition: none;
   }
+}
+
+/* Picture thumbnails in the icon cell */
+.fx-thumb {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  animation: fade-in 0.2s ease-out;
+}
+
+.fx-thumb.loading {
+  opacity: 0;
+}
+
+.fx-pdf {
+  width: min(860px, 90vw);
+  height: 70vh;
+  border: 0;
+  background: #fff;
+}
+
+.fx-text {
+  width: 100%;
+  max-height: 65vh;
+  overflow: auto;
+}
+
+.fx-text pre {
+  margin: 0;
+  padding: 12px 14px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.fx-text-msg {
+  padding: 18px;
+  font-size: 0.84rem;
+  color: var(--muted);
+  text-align: center;
+}
+
+/* Breathing room between the right-aligned size and the date */
+.fx-head .fx-c-date,
+.fx-row .fx-c-date {
+  padding-left: 30px;
+}
+
+/* Column resize handles in the header */
+.fx-head .fx-c-size,
+.fx-head .fx-c-date {
+  position: relative;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+}
+
+.fx-head .fx-c-size {
+  justify-content: flex-end;
+}
+
+.fx-col-handle {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: -9px;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.fx-head .fx-c-date .fx-col-handle {
+  left: 4px;
+}
+
+.fx-col-handle::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--border);
+  transition: background 0.15s;
+}
+
+.fx-col-handle:hover::after,
+.fx-col-handle.active::after {
+  background: var(--accent);
 }

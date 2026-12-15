@@ -54,7 +54,7 @@ async function copyText(text: string) {
   ta.remove();
 }
 
-function CopyButton({ value }: { value: string }) {
+export function CopyButton({ value }: { value: string }) {
   const [done, setDone] = useState(false);
   return (
     <button

@@ -1,0 +1,65 @@
+.adbcmd-card {
+  max-width: 520px;
+}
+
+.adbcmd-host {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.adbcmd-host input {
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.84rem;
+}
+
+.adbcmd-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.adbcmd-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-areas:
+    "what copy"
+    "cmd copy";
+  align-items: center;
+  gap: 3px 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.adbcmd-what {
+  grid-area: what;
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.adbcmd-cmd {
+  grid-area: cmd;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.84rem;
+  color: var(--text);
+}
+
+.adbcmd-row > button {
+  grid-area: copy;
+}
+
+.adbcmd-hint {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--muted);
+}

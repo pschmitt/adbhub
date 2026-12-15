@@ -509,6 +509,136 @@ pub async fn storage(
     Ok(Json(json!({ "total": total, "used": used, "free": free })))
 }
 
+// ---------------------------------------------------------------------------
+// Image thumbnails
+// ---------------------------------------------------------------------------
+
+/// Larger pictures are not fetched for a thumbnail.
+const THUMB_MAX_SOURCE: u64 = 40 * 1024 * 1024;
+/// Longest side of a thumbnail (rows show them at 40 CSS px, so 2-3x).
+const THUMB_PX: u32 = 112;
+const THUMB_CACHE_ENTRIES: usize = 600;
+
+/// Thumbnails by device, path, size and mtime (the client sends the last
+/// two, so a changed file gets a new one); evicted oldest first.
+static THUMBS: std::sync::LazyLock<std::sync::Mutex<ThumbCache>> =
+    std::sync::LazyLock::new(Default::default);
+/// Decoding is CPU work on the hub: two at a time.
+static THUMB_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+#[derive(Default)]
+struct ThumbCache {
+    map: std::collections::HashMap<String, Bytes>,
+    order: std::collections::VecDeque<String>,
+}
+
+impl ThumbCache {
+    fn get(&self, key: &str) -> Option<Bytes> {
+        self.map.get(key).cloned()
+    }
+
+    fn put(&mut self, key: String, val: Bytes) {
+        if self.map.insert(key.clone(), val).is_none() {
+            self.order.push_back(key);
+        }
+        while self.order.len() > THUMB_CACHE_ENTRIES {
+            if let Some(old) = self.order.pop_front() {
+                self.map.remove(&old);
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ThumbQuery {
+    pub path: Option<String>,
+    /// Cache key from the listing (`<size>-<mtime>`).
+    pub v: Option<String>,
+}
+
+/// Decode a picture, honour its EXIF orientation and shrink it to a JPEG.
+pub fn make_thumbnail(data: &[u8], px: u32) -> Result<Vec<u8>, String> {
+    use image::{DynamicImage, ImageDecoder, ImageReader};
+    let mut decoder = ImageReader::new(io::Cursor::new(data))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?
+        .into_decoder()
+        .map_err(|e| e.to_string())?;
+    let orientation = decoder.orientation().ok();
+    let mut img = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    if let Some(o) = orientation {
+        img.apply_orientation(o);
+    }
+    let thumb = img.thumbnail(px, px).to_rgb8();
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 78)
+        .encode_image(&thumb)
+        .map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+pub async fn thumb(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(q): Query<ThumbQuery>,
+) -> ApiResult<Response> {
+    let serial = serial_of(&state, &id).await?;
+    let path = path_arg(
+        q.path
+            .as_deref()
+            .ok_or_else(|| ApiError::bad("missing path"))?,
+    )?;
+    let key = format!("{serial}\0{path}\0{}", q.v.as_deref().unwrap_or(""));
+    let cached = THUMBS.lock().ok().and_then(|c| c.get(&key));
+    let jpeg = if let Some(j) = cached {
+        j
+    } else {
+        let Kind::File(size) = stat_kind(&state, &serial, &path).await? else {
+            return Err(ApiError::bad("not a file"));
+        };
+        if size > THUMB_MAX_SOURCE {
+            return Err(ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "picture too large for a thumbnail",
+            ));
+        }
+        let _slot = THUMB_SLOTS
+            .acquire()
+            .await
+            .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "shutting down"))?;
+        let fetch = async {
+            let mut s = state
+                .registry
+                .adb()
+                .open_device_service(&serial, &format!("exec:cat -- {}", shell_quote(&path)))
+                .await?;
+            let mut data = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+            s.read_to_end(&mut data).await?;
+            Ok::<_, crate::adb::AdbError>(data)
+        };
+        let data = tokio::time::timeout(SCRIPT_TIMEOUT, fetch)
+            .await
+            .map_err(|_| {
+                ApiError::new(StatusCode::GATEWAY_TIMEOUT, "device did not answer in time")
+            })?
+            .map_err(ApiError::device)?;
+        let out = tokio::task::spawn_blocking(move || make_thumbnail(&data, THUMB_PX))
+            .await
+            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .map_err(|e| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, e))?;
+        let out = Bytes::from(out);
+        if let Ok(mut c) = THUMBS.lock() {
+            c.put(key, out.clone());
+        }
+        out
+    };
+    Response::builder()
+        .header(header::CONTENT_TYPE, "image/jpeg")
+        .header(header::CACHE_CONTROL, "private, max-age=604800")
+        .body(Body::from(jpeg))
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
 /// Types a browser may render in place; everything else is a download.
 fn inline_ok(mime: &str) -> bool {
     (mime.starts_with("image/") && mime != "image/svg+xml")
@@ -741,6 +871,30 @@ pub async fn copy(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn thumbnail_shrinks_and_reencodes() {
+        let img = image::RgbImage::from_pixel(400, 200, image::Rgb([200, 30, 30]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let jpeg = make_thumbnail(&png, 112).unwrap();
+        let t = image::load_from_memory(&jpeg).unwrap();
+        assert_eq!((t.width(), t.height()), (112, 56));
+        assert!(make_thumbnail(b"not a picture", 112).is_err());
+    }
+
+    #[test]
+    fn thumb_cache_evicts_oldest() {
+        let mut c = ThumbCache::default();
+        for i in 0..(THUMB_CACHE_ENTRIES + 5) {
+            c.put(format!("k{i}"), Bytes::from_static(b"x"));
+        }
+        assert!(c.get("k0").is_none());
+        assert!(c.get(&format!("k{}", THUMB_CACHE_ENTRIES + 4)).is_some());
+        assert_eq!(c.map.len(), THUMB_CACHE_ENTRIES);
+    }
+
     use super::*;
 
     #[test]

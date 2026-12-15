@@ -1,5 +1,6 @@
 import type { ComponentChildren, JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { AdbCommands } from "./AdbCommands";
 import "./Dashboard.css";
 
 /** The slice of a device the dashboard needs (see `DeviceView` in App.tsx). */
@@ -96,13 +97,7 @@ const ICONS = {
   moon: <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />,
   bolt: <path d="M13 2 4 14h7l-1 8 9-12h-7z" />,
   thermo: <path d="M14 14.8V4a2 2 0 0 0-4 0v10.8a4 4 0 1 0 4 0z" />,
-  port: (
-    <>
-      <path d="M5 12h4M15 12h4" />
-      <rect x="9" y="8" width="6" height="8" rx="1.5" />
-      <path d="M11 8V5M13 8V5" />
-    </>
-  ),
+  port: <path d="M9 2v5M15 2v5M7 7h10v3a5 5 0 0 1-10 0zM12 15v7" />,
   tablet: (
     <>
       <rect x="4" y="2" width="16" height="20" rx="2.5" />
@@ -239,6 +234,7 @@ function DeviceCard({
   const [glance, setGlance] = useState<Glance>({});
   const [shot, setShot] = useState<Shot>({ url: null, off: false });
   const [loaded, setLoaded] = useState(false);
+  const [showAdb, setShowAdb] = useState(false);
   const urlRef = useRef<string | null>(null);
   const alive = useRef(true);
   const id = encodeURIComponent(device.id);
@@ -355,13 +351,6 @@ function DeviceCard({
           </span>
           {device.online && <BatteryChip glance={glance} />}
         </span>
-        {device.online && (
-          <span class="dash-play" aria-hidden="true">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
-              <path d="m7 4 13 8-13 8z" />
-            </svg>
-          </span>
-        )}
       </button>
       <div class="dash-body">
         <div class="dash-title">
@@ -392,9 +381,16 @@ function DeviceCard({
               </span>
             ))}
           {device.proxy_port && (
-            <span class="dash-chip" title="adbhub ADB proxy port">
+            <button
+              class="dash-chip dash-chip-btn"
+              title="ADB port: show the adb commands"
+              onClick={() => setShowAdb(true)}
+            >
               <Icon name="port" size={12} />:{device.proxy_port}
-            </span>
+            </button>
+          )}
+          {showAdb && device.proxy_port && (
+            <AdbCommands label={device.label} port={device.proxy_port} onClose={() => setShowAdb(false)} />
           )}
           {glance.temperature !== undefined && device.online && (
             <span class="dash-chip" title="Battery temperature">

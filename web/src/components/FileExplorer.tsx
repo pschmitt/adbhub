@@ -166,6 +166,76 @@ const EXT = {
 /** Kinds the browser can show in a preview. */
 const PREVIEWABLE = ["image", "video", "audio"] as const;
 
+type PreviewKind = "image" | "video" | "audio" | "pdf" | "text" | "file";
+
+/** Shown as text in the viewer (first MB). */
+const TEXT_EXT = [
+  "txt", "log", "md", "json", "xml", "csv", "tsv", "yaml", "yml", "toml", "ini", "conf", "cfg",
+  "properties", "prop", "sh", "py", "js", "ts", "kt", "java", "c", "h", "cpp", "rs", "go", "lua",
+  "sql", "html", "htm", "css", "nfo", "srt", "vtt", "env", "gradle", "rc",
+];
+
+const TEXT_LIMIT = 1024 * 1024;
+
+function previewKind(e: Entry): PreviewKind {
+  const k = fileKind(e);
+  if ((PREVIEWABLE as readonly string[]).includes(k)) return k as PreviewKind;
+  const x = ext(e.name);
+  if (x === "pdf") return "pdf";
+  if (TEXT_EXT.includes(x) || (!x && e.size < TEXT_LIMIT)) return "text";
+  return "file";
+}
+
+/** The first MB of a file, decoded as UTF-8. */
+function TextView({ src }: { src: string }) {
+  const [text, setText] = useState<string | null>(null);
+  const [cut, setCut] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    const ctl = new AbortController();
+    void (async () => {
+      try {
+        const res = await fetch(src, { signal: ctl.signal });
+        if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+        const reader = res.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let got = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+          got += value.length;
+          if (got >= TEXT_LIMIT) {
+            setCut(true);
+            void reader.cancel();
+            break;
+          }
+        }
+        const all = new Uint8Array(Math.min(got, TEXT_LIMIT));
+        let at = 0;
+        for (const c of chunks) {
+          const take = Math.min(c.length, all.length - at);
+          all.set(c.subarray(0, take), at);
+          at += take;
+          if (at >= all.length) break;
+        }
+        setText(new TextDecoder().decode(all));
+      } catch (e) {
+        if (!ctl.signal.aborted) setErr(e instanceof Error ? e.message : String(e));
+      }
+    })();
+    return () => ctl.abort();
+  }, [src]);
+  if (err) return <div class="fx-text-msg">Could not load the file: {err}</div>;
+  if (text === null) return <div class="fx-text-msg">Loading…</div>;
+  return (
+    <div class="fx-text">
+      <pre>{text}</pre>
+      {cut && <div class="fx-text-msg">Only the first MB is shown: download the file for the rest.</div>}
+    </div>
+  );
+}
+
 function ext(name: string): string {
   const i = name.lastIndexOf(".");
   return i > 0 ? name.slice(i + 1).toLowerCase() : "";
@@ -229,6 +299,101 @@ const dev = (id: string) => `/api/devices/${encodeURIComponent(id)}`;
 const q = (path: string) => `path=${encodeURIComponent(path)}`;
 const downloadUrl = (id: string, path: string, inline = false) =>
   `${dev(id)}/files/download?${q(path)}${inline ? "&inline=1" : ""}`;
+
+const thumbUrl = (id: string, path: string, e: Entry) =>
+  `${dev(id)}/files/thumb?${q(path)}&v=${e.size}-${e.mtime}`;
+
+/** A picture's thumbnail, loaded when scrolled into view; the icon until then or if it fails. */
+function Thumb({ src, fallback }: { src: string; fallback: ComponentChildren }) {
+  const [state, setState] = useState<"loading" | "ok" | "failed">("loading");
+  useEffect(() => setState("loading"), [src]);
+  if (state === "failed") return <>{fallback}</>;
+  return (
+    <>
+      {state === "loading" && fallback}
+      <img
+        class={state === "ok" ? "fx-thumb" : "fx-thumb loading"}
+        src={src}
+        alt=""
+        loading="lazy"
+        decoding="async"
+        onLoad={() => setState("ok")}
+        onError={() => setState("failed")}
+      />
+    </>
+  );
+}
+
+type ColWidths = { size: number; date: number };
+const COLS_KEY = "adbhub.fx.cols";
+const COLS_DEFAULT: ColWidths = { size: 92, date: 200 };
+const COL_MIN = 56;
+const COL_MAX = 420;
+
+function loadCols(): ColWidths {
+  try {
+    const v = JSON.parse(localStorage.getItem(COLS_KEY) ?? "null") as Partial<ColWidths> | null;
+    if (v && typeof v.size === "number" && typeof v.date === "number") return v as ColWidths;
+  } catch {
+    // ignore a broken value
+  }
+  return COLS_DEFAULT;
+}
+
+/**
+ * Drag handle on the left edge of a right-hand column: dragging left
+ * widens it (Name takes what is left). Double-click resets.
+ */
+function ColHandle({
+  col,
+  cols,
+  setCols,
+}: {
+  col: keyof ColWidths;
+  cols: ColWidths;
+  setCols: (c: ColWidths) => void;
+}) {
+  return (
+    <span
+      class="fx-col-handle"
+      role="separator"
+      aria-orientation="vertical"
+      title="Drag to resize, double-click to reset"
+      onClick={(e) => e.stopPropagation()}
+      onDblClick={(e) => {
+        e.stopPropagation();
+        const next = { ...cols, [col]: COLS_DEFAULT[col] };
+        setCols(next);
+        localStorage.setItem(COLS_KEY, JSON.stringify(next));
+      }}
+      onPointerDown={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const el = e.currentTarget as HTMLElement;
+        el.setPointerCapture(e.pointerId);
+        el.classList.add("active");
+        const startX = e.clientX;
+        const start = cols[col];
+        let next = cols;
+        const move = (ev: PointerEvent) => {
+          const w = Math.round(Math.min(COL_MAX, Math.max(COL_MIN, start + (startX - ev.clientX))));
+          next = { ...cols, [col]: w };
+          setCols(next);
+        };
+        const up = () => {
+          el.classList.remove("active");
+          el.removeEventListener("pointermove", move);
+          el.removeEventListener("pointerup", up);
+          el.removeEventListener("pointercancel", up);
+          localStorage.setItem(COLS_KEY, JSON.stringify(next));
+        };
+        el.addEventListener("pointermove", move);
+        el.addEventListener("pointerup", up);
+        el.addEventListener("pointercancel", up);
+      }}
+    />
+  );
+}
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -350,7 +515,7 @@ function Preview({
 }: {
   device: string;
   path: string;
-  kind: "image" | "video" | "audio";
+  kind: PreviewKind;
   onClose: () => void;
 }) {
   const src = downloadUrl(device, path, true);
@@ -361,8 +526,21 @@ function Preview({
         {kind === "image" && <img src={src} alt={name} />}
         {kind === "video" && <video src={src} controls autoplay />}
         {kind === "audio" && <audio src={src} controls autoplay />}
+        {kind === "pdf" && <iframe class="fx-pdf" src={src} title={name} />}
+        {kind === "text" && <TextView src={downloadUrl(device, path)} />}
+        {kind === "file" && (
+          <div class="fx-text-msg">
+            No preview for this kind of file. Download it, or open it in a new tab.
+          </div>
+        )}
       </div>
       <div class="modal-actions">
+        {kind !== "file" && kind !== "text" ? null : (
+          <a class="btn" href={src} target="_blank" rel="noopener">
+            <FxIcon name="link" />
+            Open in new tab
+          </a>
+        )}
         <a class="btn" href={downloadUrl(device, path)} download>
           <FxIcon name="download" />
           Download
@@ -648,7 +826,7 @@ function DeviceFiles({ devices, deviceId, path, global, onNavigate }: Props & { 
   const [editing, setEditing] = useState<string | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [ask, setAsk] = useState<Ask | null>(null);
-  const [preview, setPreview] = useState<{ path: string; kind: "image" | "video" | "audio" } | null>(null);
+  const [preview, setPreview] = useState<{ path: string; kind: PreviewKind } | null>(null);
   const [copying, setCopying] = useState<Entry[] | null>(null);
   const [dragging, setDragging] = useState(false);
   const [transfers, setTransfers] = useState<Transfer[]>([]);
@@ -734,12 +912,9 @@ function DeviceFiles({ devices, deviceId, path, global, onNavigate }: Props & { 
 
   const open = (e: Entry) => {
     if (e.type === "dir") return go(joinPath(path, e.name));
-    const k = fileKind(e);
-    if ((PREVIEWABLE as readonly string[]).includes(k)) {
-      setPreview({ path: joinPath(path, e.name), kind: k as "image" | "video" | "audio" });
-    } else {
-      download([e]);
-    }
+    // Every file opens: a viewer where the browser can show it, else a
+    // sheet with Download / Open in new tab.
+    setPreview({ path: joinPath(path, e.name), kind: previewKind(e) });
   };
 
   const download = (list: Entry[]) => {
@@ -1039,6 +1214,8 @@ function DeviceFiles({ devices, deviceId, path, global, onNavigate }: Props & { 
 
   const segs = path.split("/").filter(Boolean);
   const crumbPath = (i: number) => `/${segs.slice(0, i + 1).join("/")}`;
+  const [cols, setCols] = useState<ColWidths>(loadCols);
+
   const sortBtn = (key: SortKey, label: string) => (
     <button
       class={sort.key === key ? "fx-sort active" : "fx-sort"}
@@ -1173,6 +1350,7 @@ function DeviceFiles({ devices, deviceId, path, global, onNavigate }: Props & { 
 
       <div
         class={dragging ? "fx-list dragging" : "fx-list"}
+        style={{ "--fx-size-w": `${cols.size}px`, "--fx-date-w": `${cols.date}px` }}
         tabIndex={0}
         onKeyDown={onKey}
         onDragEnter={(e) => {
@@ -1198,8 +1376,14 @@ function DeviceFiles({ devices, deviceId, path, global, onNavigate }: Props & { 
         <div class="fx-head">
           <span class="fx-c-icon" />
           <span class="fx-c-name">{sortBtn("name", "Name")}</span>
-          <span class="fx-c-size">{sortBtn("size", "Size")}</span>
-          <span class="fx-c-date">{sortBtn("mtime", "Modified")}</span>
+          <span class="fx-c-size">
+            <ColHandle col="size" cols={cols} setCols={setCols} />
+            {sortBtn("size", "Size")}
+          </span>
+          <span class="fx-c-date">
+            <ColHandle col="date" cols={cols} setCols={setCols} />
+            {sortBtn("mtime", "Modified")}
+          </span>
         </div>
         {loading && !listing && <div class="fx-note">Loading…</div>}
         {error && (
@@ -1255,7 +1439,16 @@ function DeviceFiles({ devices, deviceId, path, global, onNavigate }: Props & { 
                 select(e, ev, true);
               }}
             >
-              <FxIcon name={selected.has(e.name) ? "check" : fileKind(e)} size={18} />
+              {selected.has(e.name) ? (
+                <FxIcon name="check" size={20} />
+              ) : fileKind(e) === "image" && ext(e.name) !== "svg" ? (
+                <Thumb
+                  src={thumbUrl(deviceId, joinPath(path, e.name), e)}
+                  fallback={<FxIcon name="image" size={20} />}
+                />
+              ) : (
+                <FxIcon name={fileKind(e)} size={20} />
+              )}
             </button>
             <span class="fx-c-name" title={e.name}>
               <span class="fx-name">{e.name}</span>
