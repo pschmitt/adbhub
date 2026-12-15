@@ -43,15 +43,19 @@ function buildAvcC(
   overrideProfile?: number,
   overrideCompat?: number,
 ): { codec: string; description: Uint8Array } {
-  const p = overrideProfile ?? sps[1];
-  const c = overrideCompat ?? sps[2];
-  const l = sps[3];
+  const spsCopy = new Uint8Array(sps);
+  if (overrideProfile !== undefined) spsCopy[1] = overrideProfile;
+  if (overrideCompat !== undefined) spsCopy[2] = overrideCompat;
+
+  const p = spsCopy[1];
+  const c = spsCopy[2];
+  const l = spsCopy[3];
   const profile = p.toString(16).padStart(2, "0");
   const compat = c.toString(16).padStart(2, "0");
   const level = l.toString(16).padStart(2, "0");
   const codec = `avc1.${profile}${compat}${level}`;
 
-  const desc = new Uint8Array(11 + sps.length + pps.length);
+  const desc = new Uint8Array(11 + spsCopy.length + pps.length);
   let o = 0;
   desc[o++] = 1; // configurationVersion
   desc[o++] = p; // AVCProfileIndication
@@ -59,16 +63,33 @@ function buildAvcC(
   desc[o++] = l; // AVCLevelIndication
   desc[o++] = 0xff; // 4-byte NALU length prefix (lengthSizeMinusOne = 3)
   desc[o++] = 0xe1; // numOfSequenceParameterSets = 1
-  desc[o++] = (sps.length >> 8) & 0xff;
-  desc[o++] = sps.length & 0xff;
-  desc.set(sps, o);
-  o += sps.length;
+  desc[o++] = (spsCopy.length >> 8) & 0xff;
+  desc[o++] = spsCopy.length & 0xff;
+  desc.set(spsCopy, o);
+  o += spsCopy.length;
   desc[o++] = 1; // numOfPictureParameterSets = 1
   desc[o++] = (pps.length >> 8) & 0xff;
   desc[o++] = pps.length & 0xff;
   desc.set(pps, o);
 
   return { codec, description: desc };
+}
+
+/** Re-encode NAL units into Annex-B (4-byte 00 00 00 01 start codes). */
+function nalusToAnnexB(nalus: Uint8Array[]): Uint8Array {
+  let total = 0;
+  for (const n of nalus) total += 4 + n.length;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const n of nalus) {
+    out[offset++] = 0;
+    out[offset++] = 0;
+    out[offset++] = 0;
+    out[offset++] = 1;
+    out.set(n, offset);
+    offset += n.length;
+  }
+  return out;
 }
 
 /** Convert Annex-B NAL units into 4-byte length-prefixed AVCC format for WebCodecs. */
@@ -97,8 +118,10 @@ export class ScrcpyDecoder {
   private pps: Uint8Array | null = null;
   private configured = false;
   private configuring = false;
+  private useAnnexB = false;
   private hasKeyframe = false;
   private candidateIdx = 0;
+  private lastKeyframe: { pts: number; nalus: Uint8Array[] } | null = null;
   private pending: Array<{ isKey: boolean; pts: number; nalus: Uint8Array[] }> = [];
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -118,7 +141,9 @@ export class ScrcpyDecoder {
     this.hasKeyframe = false;
     this.configured = false;
     this.configuring = false;
+    this.useAnnexB = false;
     this.candidateIdx = 0;
+    this.lastKeyframe = null;
     this.pending = [];
 
     if (!("VideoDecoder" in window)) {
@@ -146,11 +171,16 @@ export class ScrcpyDecoder {
       },
       error: (err) => {
         console.error("WebCodecs decode error:", err);
-        // Automatically fall back to next decoder config candidate (e.g. Constrained Baseline / software decode)
+        // Automatically fall back to next decoder config candidate and replay last keyframe
         this.configured = false;
         this.hasKeyframe = false;
         this.candidateIdx++;
         if (this.sps && this.pps && this.candidateIdx < 6) {
+          if (this.lastKeyframe) {
+            this.pending = [
+              { isKey: true, pts: this.lastKeyframe.pts, nalus: this.lastKeyframe.nalus },
+            ];
+          }
           this.createDecoder();
           void this.configureFromSpsPps();
         } else {
@@ -167,40 +197,105 @@ export class ScrcpyDecoder {
     this.configuring = true;
     const exact = buildAvcC(this.sps, this.pps);
     // Older Qualcomm encoders (e.g. Snapdragon 660 / Mi Pad 4) emit Baseline with compat=0x80
-    // (avc1.428032), which Firefox's WebCodecs parser rejects; Constrained Baseline (0x42 0xe0)
-    // and High (0x64 0x00) decode the exact same bitstream cleanly.
+    // (avc1.428032), which Firefox's WebCodecs rejects; Constrained Baseline (0x42 0xe0)
+    // and Annex-B decode cleanly across both Firefox and Chrome.
     const constrained = buildAvcC(this.sps, this.pps, 0x42, 0xe0);
-    const high = buildAvcC(this.sps, this.pps, 0x64, 0x00);
+    const isQualcomm4280 = this.sps[1] === 0x42 && this.sps[2] === 0x80;
 
-    const candidates: VideoDecoderConfig[] = [
-      { codec: exact.codec, description: exact.description, optimizeForLatency: true },
-      { codec: constrained.codec, description: constrained.description, optimizeForLatency: true },
-      {
-        codec: constrained.codec,
-        description: constrained.description,
-        hardwareAcceleration: "prefer-software",
-        optimizeForLatency: true,
-      },
-      { codec: high.codec, description: high.description, optimizeForLatency: true },
-      {
-        codec: high.codec,
-        description: high.description,
-        hardwareAcceleration: "prefer-software",
-      },
-      {
-        codec: exact.codec,
-        description: exact.description,
-        hardwareAcceleration: "prefer-software",
-      },
-    ];
+    const candidates: Array<{ cfg: VideoDecoderConfig; annexB: boolean }> = isQualcomm4280
+      ? [
+          {
+            cfg: {
+              codec: constrained.codec,
+              description: constrained.description,
+              optimizeForLatency: true,
+            },
+            annexB: false,
+          },
+          {
+            cfg: {
+              codec: constrained.codec,
+              avc: { format: "annexb" },
+              optimizeForLatency: true,
+            } as VideoDecoderConfig,
+            annexB: true,
+          },
+          {
+            cfg: {
+              codec: constrained.codec,
+              avc: { format: "annexb" },
+              hardwareAcceleration: "prefer-software",
+            } as VideoDecoderConfig,
+            annexB: true,
+          },
+          {
+            cfg: {
+              codec: constrained.codec,
+              description: constrained.description,
+              hardwareAcceleration: "prefer-software",
+            },
+            annexB: false,
+          },
+          {
+            cfg: { codec: exact.codec, description: exact.description, optimizeForLatency: true },
+            annexB: false,
+          },
+          {
+            cfg: {
+              codec: exact.codec,
+              description: exact.description,
+              hardwareAcceleration: "prefer-software",
+            },
+            annexB: false,
+          },
+        ]
+      : [
+          {
+            cfg: { codec: exact.codec, description: exact.description, optimizeForLatency: true },
+            annexB: false,
+          },
+          {
+            cfg: {
+              codec: exact.codec,
+              avc: { format: "annexb" },
+              optimizeForLatency: true,
+            } as VideoDecoderConfig,
+            annexB: true,
+          },
+          {
+            cfg: {
+              codec: exact.codec,
+              description: exact.description,
+              hardwareAcceleration: "prefer-software",
+            },
+            annexB: false,
+          },
+          {
+            cfg: {
+              codec: constrained.codec,
+              description: constrained.description,
+              hardwareAcceleration: "prefer-software",
+            },
+            annexB: false,
+          },
+          {
+            cfg: {
+              codec: constrained.codec,
+              avc: { format: "annexb" },
+              hardwareAcceleration: "prefer-software",
+            } as VideoDecoderConfig,
+            annexB: true,
+          },
+        ];
 
     try {
       for (let i = this.candidateIdx; i < candidates.length; i++) {
-        const cfg = candidates[i];
+        const { cfg, annexB } = candidates[i];
         try {
           const res = await VideoDecoder.isConfigSupported(cfg);
           if (res.supported && this.decoder && this.decoder.state !== "closed") {
             this.candidateIdx = i;
+            this.useAnnexB = annexB;
             this.decoder.configure(cfg);
             this.configured = true;
             this.flushPending();
@@ -229,15 +324,17 @@ export class ScrcpyDecoder {
     if (!this.hasKeyframe && !isKey) return;
     if (isKey) this.hasKeyframe = true;
 
-    const avcc = annexBToAvcc(nalus);
-    if (avcc.byteLength === 0) return;
+    const data = this.useAnnexB
+      ? nalusToAnnexB(isKey && this.sps && this.pps ? [this.sps, this.pps, ...nalus] : nalus)
+      : annexBToAvcc(nalus);
+    if (data.byteLength === 0) return;
 
     try {
       this.decoder.decode(
         new EncodedVideoChunk({
           type: isKey ? "key" : "delta",
           timestamp: pts,
-          data: avcc,
+          data,
         }),
       );
     } catch (err) {
@@ -280,6 +377,10 @@ export class ScrcpyDecoder {
 
     if (isConfig || mediaNalus.length === 0) {
       return;
+    }
+
+    if (isKey) {
+      this.lastKeyframe = { pts, nalus: mediaNalus.map((n) => new Uint8Array(n)) };
     }
 
     if (!this.configured) {
