@@ -40,6 +40,8 @@ interface Props {
   orientation?: Orientation;
   autoUnlock?: boolean;
   autoResizeFs?: boolean;
+  /** Draw a dot where the pointer touches the stream (default: localStorage). */
+  showTouches?: boolean;
   actionsRef?: { current: ViewerActions | null };
   onExitRemoteApp?: () => void;
 }
@@ -83,6 +85,7 @@ export function ScrcpyViewer({
   orientation: orientationProp,
   autoUnlock: autoUnlockProp,
   autoResizeFs: autoResizeFsProp,
+  showTouches: showTouchesProp,
   actionsRef,
   onExitRemoteApp,
 }: Props) {
@@ -112,6 +115,33 @@ export function ScrcpyViewer({
   const orientation = orientationProp ?? loadOrientation();
   const autoUnlock =
     autoUnlockProp ?? localStorage.getItem("adbhub.autoUnlock") !== "false";
+  const showTouches =
+    showTouchesProp ?? localStorage.getItem("adbhub.showTouches") === "true";
+  const touchLayerRef = useRef<HTMLDivElement>(null);
+  const touchDots = useRef(new Map<number, HTMLDivElement>());
+  const drawTouch = (action: number, e: PointerEvent) => {
+    const layer = touchLayerRef.current;
+    if (!layer) return;
+    const r = layer.getBoundingClientRect();
+    let dot = touchDots.current.get(e.pointerId);
+    if (action === 0) {
+      dot?.remove();
+      dot = document.createElement("div");
+      dot.className = "touch-dot";
+      layer.appendChild(dot);
+      touchDots.current.set(e.pointerId, dot);
+    }
+    if (!dot) return;
+    dot.style.left = `${e.clientX - r.left}px`;
+    dot.style.top = `${e.clientY - r.top}px`;
+    if (action === 1) {
+      touchDots.current.delete(e.pointerId);
+      const gone = dot;
+      gone.classList.add("up");
+      window.setTimeout(() => gone.remove(), 320);
+    }
+  };
+
   const autoResizeFs =
     autoResizeFsProp ?? localStorage.getItem("adbhub.autoResizeFs") === "true";
   // Safety guard: attempt auto-unlock at most once per lock event so we never loop PIN attempts.
@@ -457,6 +487,7 @@ export function ScrcpyViewer({
     // The mouse's right button opens our menu; it is no touch.
     if (e.pointerType === "mouse" && (e.button === 2 || (action === 2 && !(e.buttons & 1)))) return;
     if (action === 2 && e.buttons === 0) return;
+    if (showTouches) drawTouch(action, e);
     if (action === 0) {
       const el = e.currentTarget as HTMLElement;
       el.focus();
@@ -677,6 +708,7 @@ export function ScrcpyViewer({
           }}
         />
       </div>
+      {showTouches && <div class="touch-layer" ref={touchLayerRef} aria-hidden="true" />}
       {ctxMenu &&
         createPortal(
           <div

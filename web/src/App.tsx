@@ -271,6 +271,12 @@ function Picker<T extends string>({
 }
 
 const MENU_ICONS: Record<string, JSX.Element> = {
+  touch: (
+    <>
+      <circle cx="12" cy="12" r="3" />
+      <circle cx="12" cy="12" r="8" stroke-dasharray="3 3" />
+    </>
+  ),
   resize: (
     <>
       <rect x="3" y="3" width="18" height="18" rx="2" />
@@ -580,6 +586,17 @@ export function App() {
     return () => document.removeEventListener("mousedown", onDocClick);
   }, [menuOpen]);
 
+  const [showTouches, setShowTouches] = useState(
+    () => localStorage.getItem("adbhub.showTouches") === "true",
+  );
+  const toggleShowTouches = () => {
+    setShowTouches((prev) => {
+      const next = !prev;
+      localStorage.setItem("adbhub.showTouches", next ? "true" : "false");
+      return next;
+    });
+  };
+
   const toggleStayAwake = () => {
     setStayAwake((prev) => {
       const next = !prev;
@@ -783,6 +800,7 @@ export function App() {
         a(`orient:${o.id}`, o.id === "auto" ? "Orientation: follow the device" : `Orientation: fixed at ${o.label}`, "rotate", () => setOrientation(o.id), orientation === o.id ? "current" : undefined, "portrait landscape upside down rotate");
       }
       a("awake", "Keep screen awake", "sun", toggleStayAwake, stayAwake ? "On" : "Off", "stay on");
+      a("touches", "Show touches", "touch", toggleShowTouches, showTouches ? "On" : "Off", "taps pointer indicator");
       if (dev.can_unlock) {
         a("unlock", "Unlock device", "unlock", () => void viewerActionsRef.current?.unlock(), undefined, "pin password");
         a("autounlock", "Auto-unlock", "key", toggleAutoUnlock, autoUnlock ? "On" : "Off");
@@ -1068,6 +1086,10 @@ export function App() {
                             <span class="menu-item-icon"><MenuIcon name="sun" />Keep screen awake</span>
                             <Switch on={stayAwake} />
                           </button>
+                          <button class="menu-item" role="switch" aria-checked={showTouches} onClick={toggleShowTouches}>
+                            <span class="menu-item-icon"><MenuIcon name="touch" />Show touches</span>
+                            <Switch on={showTouches} />
+                          </button>
                           {selected.can_unlock && (
                             <div class="menu-split">
                               <button
@@ -1238,6 +1260,7 @@ export function App() {
                   orientation={orientation}
                   autoUnlock={autoUnlock}
                   autoResizeFs={autoResizeFs}
+                  showTouches={showTouches}
                   actionsRef={viewerActionsRef}
                   onExitRemoteApp={() => setActiveRemoteApp(null)}
                 />
@@ -1253,6 +1276,7 @@ export function App() {
                   orientation={orientation}
                   autoUnlock={autoUnlock}
                   autoResizeFs={autoResizeFs}
+                  showTouches={showTouches}
                   actionsRef={viewerActionsRef}
                 />
               ) : tab === "shell" ? (

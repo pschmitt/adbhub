@@ -2016,3 +2016,52 @@ a.menu-item {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* No tap flash: the stream canvas is tapped constantly */
+html {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.viewer-canvas:focus,
+.viewer-canvas:focus-visible {
+  outline: none;
+}
+
+/* Show touches */
+.touch-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.touch-dot {
+  position: absolute;
+  width: 34px;
+  height: 34px;
+  margin: -17px 0 0 -17px;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.28);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35), 0 2px 8px rgba(0, 0, 0, 0.35);
+  animation: touch-down 0.12s ease-out;
+}
+
+.touch-dot.up {
+  animation: touch-up 0.3s ease-out forwards;
+}
+
+@keyframes touch-down {
+  from {
+    transform: scale(0.5);
+    opacity: 0;
+  }
+}
+
+@keyframes touch-up {
+  to {
+    transform: scale(1.6);
+    opacity: 0;
+  }
+}
