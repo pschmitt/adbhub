@@ -35,6 +35,10 @@ pub struct Config {
     pub cluster: ClusterConfig,
     /// Web UI/API switches.
     pub web: WebConfig,
+    /// Default bind address of the per-device ADB TCP proxies (a device's own
+    /// `proxy.listen` wins). Unset: `0.0.0.0`. `127.0.0.1` is recommended when
+    /// cluster nodes reach devices through the cluster channel.
+    pub proxy_listen: Option<String>,
     /// Named devices managed by this hub.
     pub devices: BTreeMap<String, DeviceConfig>,
 }
@@ -70,6 +74,20 @@ pub struct ClusterConfig {
     pub hub: Option<HubConfig>,
     /// File holding the pre-shared key (at least 32 bytes); needed on hub and node.
     pub psk_file: Option<PathBuf>,
+    /// Hub side: which configured devices each node may reach through the cluster
+    /// channel (`PROXY`) and see in its device list, by node name. A node that is
+    /// not listed may reach all configured devices. Devices attached to the node's
+    /// own adb server are never restricted.
+    pub node_devices: BTreeMap<String, Vec<String>>,
+}
+
+impl ClusterConfig {
+    /// Whether `node` may reach the configured device `device`.
+    pub fn node_may_reach(&self, node: &str, device: &str) -> bool {
+        self.node_devices
+            .get(node)
+            .is_none_or(|list| list.iter().any(|d| d == device))
+    }
 }
 
 impl Default for ClusterConfig {
@@ -80,6 +98,7 @@ impl Default for ClusterConfig {
             nodes: Vec::new(),
             hub: None,
             psk_file: None,
+            node_devices: BTreeMap::new(),
         }
     }
 }
@@ -94,6 +113,12 @@ pub struct HubConfig {
     /// connection tries the route that worked last first; earlier routes are probed
     /// again now and then and used again as soon as they work.
     pub routes: Vec<String>,
+    /// Unix socket of the local API the `adbhub` CLI uses on this node
+    /// (`devices`, `connect`, `scrcpy`, `shell`). Unset: no local API.
+    pub socket: Option<PathBuf>,
+    /// Group that may use the socket (mode 0660); the daemon must be a member.
+    /// Unset: the daemon's primary group.
+    pub socket_group: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -170,6 +195,7 @@ impl Default for Config {
             auth: AuthConfig::default(),
             cluster: ClusterConfig::default(),
             web: WebConfig::default(),
+            proxy_listen: None,
             devices: BTreeMap::new(),
         }
     }
@@ -241,7 +267,9 @@ impl Default for DeviceConfig {
 pub struct ProxyConfig {
     pub enable: bool,
     pub port: u16,
-    /// Bind address (e.g. `0.0.0.0`, `127.0.0.1`). If `None` and `interfaces` is empty, defaults to `0.0.0.0`.
+    /// Bind address (e.g. `0.0.0.0`, `127.0.0.1`). If unset and `interfaces` is empty,
+    /// the global `proxy_listen`, else `0.0.0.0`. `listen` is the preferred spelling.
+    #[serde(alias = "listen")]
     pub address: Option<String>,
     /// Optional interface names for `SO_BINDTODEVICE`.
     pub interfaces: Vec<String>,
@@ -259,9 +287,14 @@ impl Default for ProxyConfig {
 }
 
 impl ProxyConfig {
-    pub fn listen_specs(&self) -> Vec<String> {
+    /// Bind specs; `default` is the global `proxy_listen`.
+    pub fn listen_specs(&self, default: Option<&str>) -> Vec<String> {
         let mut specs = Vec::new();
-        if let Some(addr) = &self.address {
+        if let Some(addr) = self
+            .address
+            .as_deref()
+            .or(default.filter(|_| self.interfaces.is_empty()))
+        {
             specs.push(format!("{addr}:{}", self.port));
         } else if self.interfaces.is_empty() {
             specs.push(format!("0.0.0.0:{}", self.port));
@@ -313,8 +346,38 @@ mod tests {
         let dev = cfg.devices.get("zf10").unwrap();
         assert_eq!(dev.match_str, "ASUS_AI2302");
         assert_eq!(
-            dev.proxy.as_ref().unwrap().listen_specs(),
+            dev.proxy.as_ref().unwrap().listen_specs(None),
             vec!["0.0.0.0:15555"]
         );
+    }
+
+    #[test]
+    fn proxy_listen_default_and_override() {
+        let raw = r#"
+            proxy_listen = "127.0.0.1"
+            [devices.a.proxy]
+            port = 15555
+            [devices.b.proxy]
+            port = 15556
+            listen = "0.0.0.0"
+        "#;
+        let cfg: Config = toml::from_str(raw).unwrap();
+        let default = cfg.proxy_listen.as_deref();
+        let a = cfg.devices["a"].proxy.as_ref().unwrap();
+        let b = cfg.devices["b"].proxy.as_ref().unwrap();
+        assert_eq!(a.listen_specs(default), vec!["127.0.0.1:15555"]);
+        assert_eq!(b.listen_specs(default), vec!["0.0.0.0:15556"]);
+    }
+
+    #[test]
+    fn node_device_access_defaults_to_all() {
+        let raw = r#"
+            [cluster.node_devices]
+            gk4 = ["zf10"]
+        "#;
+        let cfg: Config = toml::from_str(raw).unwrap();
+        assert!(cfg.cluster.node_may_reach("gk4", "zf10"));
+        assert!(!cfg.cluster.node_may_reach("gk4", "p11"));
+        assert!(cfg.cluster.node_may_reach("ge2", "p11"));
     }
 }

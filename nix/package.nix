@@ -1,6 +1,9 @@
 {
   lib,
   runCommand,
+  makeWrapper,
+  scrcpy,
+  android-tools,
   craneLib,
   adbhub-web,
 }:
@@ -63,6 +66,23 @@ craneLib.buildPackage (
   // {
     cargoArtifacts = deps;
     doCheck = true;
+
+    nativeBuildInputs = [ makeWrapper ];
+
+    # `adbhub connect`, `scrcpy` and `shell` need adb and scrcpy: bring them
+    # along, behind whatever the caller has on PATH. `--adb`/`ADBHUB_ADB` and
+    # `--scrcpy`/`ADBHUB_SCRCPY` still override. The daemon's scrcpy-server jar
+    # comes from its config (`scrcpy_server_jar`), not from this PATH; the
+    # bundled scrcpy brings its own matching server for the CLI.
+    postInstall = ''
+      wrapProgram $out/bin/adbhub \
+        --suffix PATH : ${
+          lib.makeBinPath [
+            scrcpy
+            android-tools
+          ]
+        }
+    '';
 
     preBuild = ''
       mkdir -p web/dist

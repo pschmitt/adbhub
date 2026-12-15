@@ -478,13 +478,6 @@ fn extra_id(dev: &AdbDevice) -> String {
     }
 }
 
-fn is_own_proxy_port(serial: &str, ports: &[u16]) -> bool {
-    serial
-        .rsplit_once(':')
-        .and_then(|(_, p)| p.parse::<u16>().ok())
-        .is_some_and(|p| ports.contains(&p))
-}
-
 /// One peer in the cluster status API.
 #[derive(Debug, Clone, Serialize)]
 pub struct PeerInfo {
@@ -584,13 +577,34 @@ impl DeviceRegistry {
         views
     }
 
+    /// Whether `dev` is a connection of ours rather than a device: a tcp serial on one
+    /// of our proxy ports, on any server (a node must not show up through the proxy
+    /// ports of the hub), or on a loopback port a node relays hub devices on.
+    fn is_proxied(&self, dev: &AdbDevice) -> bool {
+        let Some((host, port)) = dev.serial.rsplit_once(':') else {
+            return false;
+        };
+        let Ok(port) = port.parse::<u16>() else {
+            return false;
+        };
+        if self.own_proxy_ports.contains(&port) {
+            return true;
+        }
+        host == "127.0.0.1"
+            && dev
+                .server
+                .as_ref()
+                .and_then(|s| self.peers.get(s))
+                .is_some_and(|p| p.is_proxy_port(port))
+    }
+
     /// The devices a configured device may be: those of the server it is pinned to,
     /// or of every server (local first) when unpinned. Local connections to our own
     /// proxy ports are never candidates.
     fn candidates(&self, live: &[AdbDevice], server: Option<&str>) -> Vec<AdbDevice> {
         live.iter()
             .filter(|d| server.is_none_or(|s| d.server.as_deref() == Some(s)))
-            .filter(|d| d.server.is_some() || !is_own_proxy_port(&d.serial, &self.own_proxy_ports))
+            .filter(|d| !self.is_proxied(d))
             .cloned()
             .collect()
     }
@@ -631,15 +645,10 @@ impl DeviceRegistry {
         let (server, needle) = self.split_id(id);
         let devs: Vec<AdbDevice> = live
             .iter()
-            .filter(|d| d.server.as_deref() == server)
+            .filter(|d| d.server.as_deref() == server && !self.is_proxied(d))
             .cloned()
             .collect();
-        let own: &[u16] = if server.is_none() {
-            &self.own_proxy_ports
-        } else {
-            &[]
-        };
-        if let Some(dev) = select_device_with_pref(&devs, needle, true, pref, own) {
+        if let Some(dev) = select_device_with_pref(&devs, needle, true, pref, &[]) {
             return Ok(dev.clone());
         }
         Err(AdbError::DeviceNotFound(id.to_owned()))
@@ -894,7 +903,7 @@ impl DeviceRegistry {
                 if claimed_serials.contains(&(dev.server.clone(), dev.serial.clone())) {
                     return false;
                 }
-                dev.server.is_some() || !is_own_proxy_port(&dev.serial, &self.own_proxy_ports)
+                !self.is_proxied(dev)
             })
             .collect();
         // Sort USB transports first so USB wins deduplication
@@ -1137,5 +1146,32 @@ ABC12345               device usb:1-2 product:clover model:MI_PAD_4 device:clove
         let views = reg.snapshot().await;
         assert_eq!(views.len(), 1);
         assert_eq!(views[0].server.as_deref(), Some("gk4"));
+    }
+
+    #[tokio::test]
+    async fn node_connections_to_hub_proxy_ports_are_not_devices() {
+        let reg = DeviceRegistry::new(
+            AdbClient::new("127.0.0.1:1"),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            vec![15555],
+        );
+        reg.sources.write().await.insert(
+            Some("gk4".to_owned()),
+            vec![
+                AdbDevice {
+                    server: Some("gk4".to_owned()),
+                    ..dev("hub.example:15555", "ASUS_AI2302", false)
+                },
+                AdbDevice {
+                    server: Some("gk4".to_owned()),
+                    ..dev("10.0.0.7:5555", "PIXEL", false)
+                },
+            ],
+        );
+        let views = reg.snapshot().await;
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].id, "gk4-10.0.0.7:5555");
+        assert!(reg.resolve("gk4-hub.example:15555").await.is_err());
     }
 }

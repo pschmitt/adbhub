@@ -5,16 +5,19 @@
 //! connection tries the route that worked last first, then the others in
 //! order. A background probe tries the earlier routes again every few minutes
 //! and, when one works, the control connection moves back to it. Nothing
-//! listens on a node.
+//! listens on a node for the cluster; the only listeners are the local ones:
+//! the CLI's unix socket ([`super::local_api`]) and, per device the CLI asked
+//! for, a loopback port that relays adb connections to the hub (`PROXY`).
 
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpStream;
-use tokio::sync::{Notify, watch};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
@@ -28,7 +31,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 pub const PROBE_INTERVAL: Duration = Duration::from_secs(300);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
-struct Shared {
+/// How long the hub gets to answer a `DEVICES` request.
+const DEVICES_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// The node's connection state and the requests the local API makes through it.
+pub struct Shared {
     name: String,
     routes: Vec<String>,
     psk: Psk,
@@ -37,6 +44,29 @@ struct Shared {
     status: watch::Sender<PeerStatus>,
     /// Wakes the control loop when a more preferred route works again.
     switch: Notify,
+    /// Lines for the control connection (`DEVICES`, `LOCALPROXY`).
+    outbox: mpsc::Sender<String>,
+    outbox_rx: tokio::sync::Mutex<mpsc::Receiver<String>>,
+    /// Open `DEVICES` requests by id.
+    requests: Mutex<HashMap<String, oneshot::Sender<String>>>,
+    /// Loopback relay port per device, stable for the daemon's lifetime.
+    proxies: tokio::sync::Mutex<HashMap<String, u16>>,
+}
+
+fn random_id() -> String {
+    use rand::RngCore;
+    let mut raw = [0u8; 8];
+    rand::rng().fill_bytes(&mut raw);
+    raw.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Device IDs travel in a request line: no spaces or control characters.
+fn valid_device(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'))
 }
 
 fn with_port(addr: &str) -> String {
@@ -102,12 +132,19 @@ impl Shared {
             .write_all(format!("CONTROL {} {route}\n", self.name).as_bytes())
             .await
             .map_err(|e| e.to_string())?;
+        for port in self.proxies.lock().await.values() {
+            stream
+                .write_all(format!("LOCALPROXY {port}\n").as_bytes())
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         info!(%route, "connected to the cluster hub");
         self.status.send_modify(|s| {
             s.up = true;
             s.since = Some(unix_now());
             s.last_error = None;
         });
+        let mut outbox = self.outbox_rx.lock().await;
 
         let (read, mut write) = tokio::io::split(stream);
         let mut lines = BufReader::new(read).lines();
@@ -120,7 +157,13 @@ impl Shared {
                 line = lines.next_line() => {
                     let line = line.map_err(|e| e.to_string())?.ok_or("the hub closed the connection")?;
                     idle.as_mut().reset(tokio::time::Instant::now() + IDLE_TIMEOUT);
-                    if let Some(id) = line.strip_prefix("OPEN ") {
+                    if let Some(rest) = line.strip_prefix("DEVICES ") {
+                        if let Some((id, json)) = rest.split_once(' ')
+                            && let Some(waiter) = self.take_request(id)
+                        {
+                            let _ = waiter.send(json.to_owned());
+                        }
+                    } else if let Some(id) = line.strip_prefix("OPEN ") {
                         let shared = self.clone();
                         let id = id.trim().to_owned();
                         tokio::spawn(async move {
@@ -133,6 +176,9 @@ impl Shared {
                 _ = ping.tick() => {
                     write.write_all(b"PING\n").await.map_err(|e| e.to_string())?;
                 }
+                Some(line) = outbox.recv() => {
+                    write.write_all(line.as_bytes()).await.map_err(|e| e.to_string())?;
+                }
                 () = &mut idle => return Err("the hub went silent".to_owned()),
                 () = self.switch.notified() => {
                     info!("moving the control connection to a preferred route");
@@ -140,6 +186,94 @@ impl Shared {
                 }
             }
         }
+    }
+
+    fn take_request(&self, id: &str) -> Option<oneshot::Sender<String>> {
+        self.requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id)
+    }
+
+    /// This node's name, as the hub lists it.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The adb server this node serves to the hub.
+    pub fn adb_addr(&self) -> &str {
+        &self.adb_addr
+    }
+
+    pub fn status(&self) -> PeerStatus {
+        self.status.borrow().clone()
+    }
+
+    /// The device list (JSON) the hub shows this node.
+    pub async fn devices_json(&self) -> Result<String> {
+        anyhow::ensure!(self.status.borrow().up, "not connected to the cluster hub");
+        let id = random_id();
+        let (tx, rx) = oneshot::channel();
+        self.requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.clone(), tx);
+        let sent = self.outbox.send(format!("DEVICES {id}\n")).await;
+        let answer = match sent {
+            Ok(()) => tokio::time::timeout(DEVICES_TIMEOUT, rx).await.ok(),
+            Err(_) => None,
+        };
+        match answer {
+            Some(Ok(json)) => Ok(json),
+            _ => {
+                self.take_request(&id);
+                anyhow::bail!("the hub did not answer the device list request (is it too old?)")
+            }
+        }
+    }
+
+    /// The loopback port that relays adb connections to `device` on the hub through the
+    /// authenticated cluster channel; the same port for the daemon's lifetime.
+    pub async fn proxy_port(self: &Arc<Self>, device: &str) -> Result<u16> {
+        anyhow::ensure!(valid_device(device), "invalid device id {device:?}");
+        let mut proxies = self.proxies.lock().await;
+        if let Some(port) = proxies.get(device) {
+            return Ok(*port);
+        }
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .context("binding the loopback relay")?;
+        let port = listener.local_addr()?.port();
+        proxies.insert(device.to_owned(), port);
+        let _ = self.outbox.try_send(format!("LOCALPROXY {port}\n"));
+        let shared = self.clone();
+        let device = device.to_owned();
+        tokio::spawn(async move {
+            loop {
+                let Ok((conn, _)) = listener.accept().await else {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    continue;
+                };
+                let (shared, device) = (shared.clone(), device.clone());
+                tokio::spawn(async move {
+                    if let Err(err) = shared.relay(&device, conn).await {
+                        debug!(%device, "cluster proxy connection failed: {err}");
+                    }
+                });
+            }
+        });
+        Ok(port)
+    }
+
+    /// Splice a local adb connection to the hub's transport for `device`.
+    async fn relay(&self, device: &str, mut local: TcpStream) -> Result<(), String> {
+        let _ = local.set_nodelay(true);
+        let (mut hub, _) = self.connect_any().await?;
+        hub.write_all(format!("PROXY {} {device}\n", self.name).as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        let _ = tokio::io::copy_bidirectional(&mut hub, &mut local).await;
+        Ok(())
     }
 
     /// Answer an `OPEN`: a new connection to the hub, spliced to the local adb server.
@@ -204,7 +338,7 @@ impl Shared {
 pub type NodeHandle = (watch::Receiver<PeerStatus>, Vec<JoinHandle<()>>);
 
 /// Start the node client from the config. No-op without `cluster.hub`.
-pub fn start(cfg: &ClusterConfig, adb_addr: &str) -> Result<Option<NodeHandle>> {
+pub fn start(cfg: &ClusterConfig, adb_addr: &str) -> Result<Option<(NodeHandle, Arc<Shared>)>> {
     let Some(hub) = &cfg.hub else {
         return Ok(None);
     };
@@ -215,7 +349,7 @@ pub fn start(cfg: &ClusterConfig, adb_addr: &str) -> Result<Option<NodeHandle>> 
         .as_deref()
         .context("cluster.hub is set but cluster.psk_file is not")?;
     let psk = Psk::load(psk_file)?;
-    Ok(Some(spawn(
+    Ok(Some(spawn_shared(
         &hub.name,
         &hub.routes,
         psk,
@@ -224,6 +358,7 @@ pub fn start(cfg: &ClusterConfig, adb_addr: &str) -> Result<Option<NodeHandle>> 
     )))
 }
 
+#[cfg(test)]
 pub fn spawn(
     name: &str,
     routes: &[String],
@@ -231,11 +366,22 @@ pub fn spawn(
     adb_addr: &str,
     probe_interval: Duration,
 ) -> NodeHandle {
+    spawn_shared(name, routes, psk, adb_addr, probe_interval).0
+}
+
+pub fn spawn_shared(
+    name: &str,
+    routes: &[String],
+    psk: Psk,
+    adb_addr: &str,
+    probe_interval: Duration,
+) -> (NodeHandle, Arc<Shared>) {
     let routes: Vec<String> = routes.iter().map(|r| with_port(r)).collect();
     let (status, rx) = watch::channel(PeerStatus {
         routes: routes.clone(),
         ..PeerStatus::default()
     });
+    let (outbox, outbox_rx) = mpsc::channel(16);
     let shared = Arc::new(Shared {
         name: name.to_owned(),
         routes,
@@ -244,12 +390,16 @@ pub fn spawn(
         preferred: AtomicUsize::new(0),
         status,
         switch: Notify::new(),
+        outbox,
+        outbox_rx: tokio::sync::Mutex::new(outbox_rx),
+        requests: Mutex::new(HashMap::new()),
+        proxies: tokio::sync::Mutex::new(HashMap::new()),
     });
     let tasks = vec![
         tokio::spawn(shared.clone().run()),
-        tokio::spawn(shared.probe(probe_interval)),
+        tokio::spawn(shared.clone().probe(probe_interval)),
     ];
-    (rx, tasks)
+    ((rx, tasks), shared)
 }
 
 #[cfg(test)]
@@ -261,7 +411,7 @@ mod tests {
 
     use super::*;
     use crate::cluster::hub::{HubCtx, build, serve};
-    use crate::cluster::{Cidr, PeerLink};
+    use crate::cluster::{BoxFuture, Cidr, HubServices, PeerLink};
 
     fn psk() -> Psk {
         Psk::new(&[b'k'; 40]).unwrap()
@@ -459,6 +609,73 @@ mod tests {
             hub.link.client.server_query("host:version").await.unwrap(),
             "beef"
         );
+    }
+
+    #[test]
+    fn device_ids_are_validated() {
+        assert!(valid_device("zf10"));
+        assert!(!valid_device("a b"));
+        assert!(!valid_device("a\nb"));
+    }
+
+    struct FakeServices {
+        denied: &'static str,
+    }
+
+    impl HubServices for FakeServices {
+        fn devices_json(&self, node: &str) -> BoxFuture<String> {
+            let json = format!("[\"for {node}\"]");
+            Box::pin(async move { json })
+        }
+        fn may_reach(&self, _node: &str, device: &str) -> bool {
+            device != self.denied
+        }
+        fn proxy(&self, _node: &str, device: &str, mut stream: TcpStream) -> BoxFuture<()> {
+            let device = device.to_owned();
+            Box::pin(async move {
+                let _ = stream.write_all(format!("hello {device}").as_bytes()).await;
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn devices_request_and_device_proxy_over_the_cluster_channel() {
+        let adb = fake_adb().await;
+        let hub = hub_with("127.0.0.0/8", &["n1"]).await;
+        hub.ctx
+            .set_services(Arc::new(FakeServices { denied: "secret" }));
+        let ((mut node_rx, _t), node) = spawn_shared(
+            "n1",
+            std::slice::from_ref(&hub.addr),
+            psk(),
+            &adb,
+            PROBE_INTERVAL,
+        );
+        wait_for(&mut node_rx, "node up", |s| s.up).await;
+        assert_eq!(node.devices_json().await.unwrap(), "[\"for n1\"]");
+
+        // An allowed device is relayed through a stable loopback port.
+        let port = node.proxy_port("zf10").await.unwrap();
+        assert_eq!(node.proxy_port("zf10").await.unwrap(), port);
+        let mut conn = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let mut got = String::new();
+        conn.read_to_string(&mut got).await.unwrap();
+        assert_eq!(got, "hello zf10");
+        // The hub knows the port, so the node's own adb listing can ignore it.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !hub.link.is_proxy_port(port) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("hub learns the relay port");
+
+        // A denied device is dropped without a byte.
+        let denied = node.proxy_port("secret").await.unwrap();
+        let mut conn = TcpStream::connect(("127.0.0.1", denied)).await.unwrap();
+        let mut got = String::new();
+        conn.read_to_string(&mut got).await.unwrap();
+        assert!(got.is_empty());
     }
 
     #[test]

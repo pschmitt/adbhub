@@ -47,6 +47,34 @@ whole handshake has a 5 s timeout. After it, the node sends one request line
 The PSK is never logged. The listener refuses to start when the file is missing
 or shorter than 32 bytes (`head -c 48 /dev/urandom | base64 -w0 > psk`).
 
+## Trust model
+
+* The **PSK is membership**: whoever has it can join as a node (with a name in
+  `cluster.nodes`) and use the cluster channel. It is one key for the whole
+  cluster, and the node name in a request is the node's own claim, so the
+  per-node device lists below limit honest nodes and mistakes, not a node whose
+  key was stolen. Use a separate hub per trust domain if that matters.
+* A node reaches hub devices **only through the cluster channel** (`PROXY`,
+  below), never through the devices' TCP proxy ports. The hub refuses `PROXY`
+  and leaves out of `DEVICES` the configured devices a node may not reach
+  (`cluster.node_devices`, default: all configured devices), and logs every
+  allowed `PROXY` connection at INFO (node and device; one per adb session, so
+  `connect`, `scrcpy` and `shell` all show up) and every refusal as a warning.
+  A node's own USB/Wi-Fi devices are on its own adb server and never restricted.
+* The per-device proxy ports (`devices.<id>.proxy`) are **unauthenticated adb**
+  for whoever can reach them. Many hosts treat their NetBird/Tailscale interfaces
+  as trusted in the firewall, which exposes a `0.0.0.0` port to every host on
+  the mesh. With the cluster channel in use, bind them to loopback
+  (`proxy.listen = "127.0.0.1"`, or `proxyListen` / `proxy_listen` for all
+  devices), or disable them (`proxy.enable = false`): `PROXY` does not use them.
+  The default stays `0.0.0.0` for existing setups.
+* On a node, the relay is a TCP listener on `127.0.0.1` with an ephemeral port
+  (stable per device while the daemon runs). It must be TCP: `adb connect` only
+  takes TCP, and scrcpy needs the device as a transport on the **local** adb
+  server (for its forward/reverse tunnels), which a unix socket cannot provide.
+  Any local user of the node can connect to it, like to the node's own adb
+  server on `127.0.0.1:5037`. The local API socket itself is mode 0660.
+
 ## Hub protections
 
 * Only source addresses inside `allowed_cidrs` are served; others are dropped
@@ -58,6 +86,51 @@ or shorter than 32 bytes (`head -c 48 /dev/urandom | base64 -w0 > psk`).
 * At most 32 connections may be unauthenticated at once, and a source IP with
   10 failed handshakes in a minute is dropped without being read. Failures are
   logged at most once a minute per source IP.
+
+## Requests on the control connection and `PROXY`
+
+Besides `OPEN`/`PING`, the control connection carries (every side ignores lines it
+does not know, so a hub or node without them keeps working):
+
+| Line | From | Meaning |
+|------|------|---------|
+| `DEVICES <id>` | node | ask for the device list |
+| `DEVICES <id> <json>` | hub | answer: the `/api/devices` entries this node may see (configured devices it may reach, plus the devices on its own adb server) |
+| `LOCALPROXY <port>` | node | a loopback port the node relays hub devices on; the hub ignores tcp devices `127.0.0.1:<port>` of that node's adb server, so a relayed connection never shows up as a device (re-sent after every reconnect) |
+
+A new connection can also start with `PROXY <node> <device>` (after the PSK
+handshake). The hub hands the stream to the same adb transport code the proxy
+ports use, in the same process and independent of whether the device's proxy port
+is enabled; the node's adb server is the client. The hub also ignores any tcp
+serial of a node whose port is one of the hub's own proxy ports.
+
+## The CLI on a node
+
+The node daemon serves a local API on a unix socket (`cluster.hub.socket`,
+`/run/adbhub/node.sock`, mode 0660, group `cluster.hub.socket_group`). The
+`adbhub` CLI uses it automatically when it exists (or with
+`--url unix:/path`):
+
+```sh
+adbhub devices                       # the hub's devices, as this node may see them
+adbhub connect zf10                  # print the serial on this host's adb server
+adbhub scrcpy zf10 [--notify] [-- --max-size 1600]
+adbhub shell zf10 [-- ls /sdcard]    # adb shell, exit code passed through
+adbhub desktop-entries               # adbhub-scrcpy-<id>.desktop launchers
+```
+
+`connect` puts the device on this host's adb server: when it is attached there
+(same serial) that serial is printed; otherwise the daemon opens the loopback
+relay and the CLI runs `adb connect 127.0.0.1:<port>`. `scrcpy` first focuses an
+existing window titled `scrcpy (<device>)` (Hyprland: `hyprctl`; niri: `niri
+msg`); else it takes a per-device lock in `$XDG_RUNTIME_DIR` (when held it
+says "already connecting" and exits 0), connects and runs `scrcpy --serial ...
+--window-title 'scrcpy (<device>)'`. When scrcpy ends with a failure (exit 1 or 2:
+start failure, device disconnected) it reconnects with a backoff of 1 s doubling
+to 30 s; a closed window (exit 0) ends it. `--notify` shows desktop notifications.
+The `--adb`/`ADBHUB_ADB` and `--scrcpy`/`ADBHUB_SCRCPY` options choose the binaries;
+the Nix package brings `adb` and `scrcpy` itself. Against a hub's HTTP API (no node
+socket) the device's proxy port on the hub is used instead.
 
 ## Routes
 
@@ -96,6 +169,16 @@ psk_file = "/run/credentials/adbhub.service/cluster-psk"
 [cluster.hub]
 name = "gk4"
 routes = ["fnuc.netbird.example:5038", "fnuc.tailnet.example:5038"]
+socket = "/run/adbhub/node.sock"     # local API for the CLI
+```
+
+Hub: restrict what a node may reach (default: everything configured):
+
+```toml
+proxy_listen = "127.0.0.1"           # proxy ports: loopback only
+
+[cluster.node_devices]
+gk4 = ["zf10", "px5"]
 ```
 
 `serve --no-web` is the command line equivalent of `web.enable = false`. A
@@ -137,6 +220,8 @@ services.adbhub.cluster = {
   openFirewallInterfaces = [ "wt0" "tailscale0" ];   # only these interfaces
 };
 services.adbhub.devices.gk4-phone = { match = "PIXEL"; server = "gk4"; };
+services.adbhub.proxyListen = "127.0.0.1";
+services.adbhub.cluster.nodeDevices.gk4 = [ "gk4-phone" ];
 
 # node
 services.adbhub = {
@@ -148,6 +233,9 @@ services.adbhub = {
 };
 ```
 
-`cluster.hub.name` defaults to the host name. The PSK file is loaded as a
+`cluster.hub.name` defaults to the host name. A node also gets the `adbhub`
+package (bundling `adb` and `scrcpy`) in the system profile, and
+`cluster.hub.socketGroup` lets the CLI's users into the local socket (the
+daemon joins that group). The PSK file is loaded as a
 systemd credential, so root-only files work. `openFirewallInterfaces` is empty
 by default and nothing is opened globally.

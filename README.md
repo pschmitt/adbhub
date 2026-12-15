@@ -52,7 +52,9 @@ Android), and `declaroid` plans and applies run from the same UI or CLI.
   the ADB shell user. See [Settings](docs/settings.md).
 - **CLI and TUI**: thin client over the HTTP/WebSocket API for listing devices,
   browsing apps, running declaroid, and monitoring the fleet in a `ratatui`
-  terminal dashboard. See [CLI and TUI](docs/cli.md).
+  terminal dashboard. On a cluster node, `adbhub connect`, `scrcpy` and `shell`
+  put a hub device on the local adb server over the authenticated cluster channel.
+  See [CLI and TUI](docs/cli.md).
 - **NixOS module**: configures the daemon, `adb-server`, per-device proxy
   ports, reverse SSH tunnel accounts, and firewall rules declaratively. See
   [NixOS](docs/nix.md).

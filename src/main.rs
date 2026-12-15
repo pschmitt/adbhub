@@ -4,6 +4,7 @@ mod auth;
 mod cli;
 mod cluster;
 mod config;
+mod connect;
 mod declaroid;
 mod helper;
 mod notifications;
@@ -37,9 +38,19 @@ use crate::web::AppState;
     about = "ADB device hub, proxy, scrcpy web UI, and remote app launcher"
 )]
 struct Cli {
-    /// Base URL of a running adbhub daemon (for client subcommands).
-    #[arg(long, env = "ADBHUB_URL", default_value = "http://127.0.0.1:8080")]
-    url: String,
+    /// Base URL of a running adbhub daemon (for client subcommands), or `unix:/path` of a
+    /// node's local socket. Default: the node socket when there is one, else
+    /// http://127.0.0.1:8080.
+    #[arg(long, env = "ADBHUB_URL")]
+    url: Option<String>,
+
+    /// The `adb` binary used by `connect`, `scrcpy` and `shell`.
+    #[arg(long, env = "ADBHUB_ADB", default_value = "adb", global = true)]
+    adb: String,
+
+    /// The `scrcpy` binary used by `scrcpy`.
+    #[arg(long, env = "ADBHUB_SCRCPY", default_value = "scrcpy", global = true)]
+    scrcpy: String,
 
     /// File holding the daemon's API token (sent as a bearer token when readable).
     #[arg(
@@ -93,6 +104,31 @@ enum Commands {
     },
     /// Open the interactive terminal dashboard.
     Tui,
+    /// Put a device on this host's adb server and print its serial.
+    Connect { device: String },
+    /// Mirror a device with scrcpy (focus its window, or run a reconnecting session).
+    Scrcpy {
+        device: String,
+        /// Desktop notifications on connect, reconnect and failure.
+        #[arg(long)]
+        notify: bool,
+        /// Arguments for scrcpy, after `--`.
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
+    /// Open `adb shell` on a device (or run a command), passing its exit code through.
+    Shell {
+        device: String,
+        /// The command to run, after `--`; none: an interactive shell.
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
+    /// Write one `adbhub-scrcpy-<id>.desktop` launcher per configured device.
+    DesktopEntries {
+        /// Where to write them (default: ~/.local/share/applications).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -116,6 +152,11 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
+    let url = cli.url.clone().unwrap_or_else(cli::default_url);
+    let tools = connect::Tools {
+        adb: cli.adb.clone(),
+        scrcpy: cli.scrcpy.clone(),
+    };
     match cli.command {
         Commands::Serve {
             config,
@@ -143,7 +184,7 @@ async fn main() -> Result<()> {
             run_server(cfg).await
         }
         Commands::Devices { json } => {
-            let client = HubClient::new(&cli.url, &cli.token_file);
+            let client = HubClient::new(&url, &cli.token_file);
             let devices = client.devices().await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&devices)?);
@@ -173,7 +214,7 @@ async fn main() -> Result<()> {
             refresh,
             json,
         } => {
-            let client = HubClient::new(&cli.url, &cli.token_file);
+            let client = HubClient::new(&url, &cli.token_file);
             let apps = client.apps(&device, refresh).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&apps)?);
@@ -185,7 +226,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Commands::Declaroid { action } => {
-            let client = HubClient::new(&cli.url, &cli.token_file);
+            let client = HubClient::new(&url, &cli.token_file);
             match action {
                 DeclaroidSubcommand::Diff { device } => {
                     client.declaroid_stream(&device, false, false).await
@@ -195,7 +236,46 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Commands::Tui => tui::run_tui(&cli.url, &cli.token_file).await,
+        Commands::Tui => tui::run_tui(&url, &cli.token_file).await,
+        Commands::Connect { device } => {
+            let session =
+                connect::Session::new(HubClient::new(&url, &cli.token_file), tools).await?;
+            println!("{}", session.connect(&device).await?);
+            Ok(())
+        }
+        Commands::Scrcpy {
+            device,
+            notify,
+            args,
+        } => {
+            let session =
+                connect::Session::new(HubClient::new(&url, &cli.token_file), tools).await?;
+            let code = session.scrcpy(&device, &args, notify).await?;
+            std::process::exit(code);
+        }
+        Commands::Shell { device, command } => {
+            let session =
+                connect::Session::new(HubClient::new(&url, &cli.token_file), tools).await?;
+            match session.shell(&device, &command).await? {}
+        }
+        Commands::DesktopEntries { dir } => {
+            let dir = dir.unwrap_or_else(|| {
+                std::env::var_os("XDG_DATA_HOME")
+                    .map(PathBuf::from)
+                    .or_else(|| {
+                        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))
+                    })
+                    .unwrap_or_default()
+                    .join("applications")
+            });
+            let devices = HubClient::new(&url, &cli.token_file).devices().await?;
+            let (written, removed) = connect::sync_desktop_entries(&dir, &devices)?;
+            println!(
+                "{written} launchers written to {}, {removed} stale removed",
+                dir.display()
+            );
+            Ok(())
+        }
     }
 }
 
@@ -204,6 +284,16 @@ async fn run_server(cfg: Config) -> Result<()> {
 
     // Node side: dial the hub and serve this host's adb server to it.
     let node = cluster::node::start(&cfg.cluster, &cfg.adb_addr)?;
+    if let (Some((_, client)), Some(hub)) = (&node, &cfg.cluster.hub)
+        && let Some(socket) = hub.socket.clone()
+    {
+        let (client, group) = (client.clone(), hub.socket_group.clone());
+        tokio::spawn(async move {
+            if let Err(err) = cluster::local_api::serve(&socket, group.as_deref(), client).await {
+                tracing::error!("node local API failed: {err:#}");
+            }
+        });
+    }
     if !cfg.web.enable {
         info!(adb = %cfg.adb_addr, "adbhub running as a cluster node only (web UI disabled)");
         anyhow::ensure!(
@@ -215,7 +305,19 @@ async fn run_server(cfg: Config) -> Result<()> {
     }
 
     // Hub side: the listener, with a loopback adb server per node.
-    let peers = cluster::hub::start(&cfg.cluster).await?;
+    let (peers, hub_ctx) = cluster::hub::start(&cfg.cluster).await?;
+    for (node, ids) in &cfg.cluster.node_devices {
+        anyhow::ensure!(
+            peers.contains_key(node),
+            "cluster.node_devices names unknown node {node}"
+        );
+        for id in ids {
+            anyhow::ensure!(
+                cfg.devices.contains_key(id),
+                "cluster.node_devices.{node} names unknown device {id}"
+            );
+        }
+    }
     for (name, dev) in &cfg.devices {
         if let Some(server) = &dev.server {
             anyhow::ensure!(
@@ -233,7 +335,12 @@ async fn run_server(cfg: Config) -> Result<()> {
     );
     registry.spawn_tracker();
 
-    proxy::spawn_proxies(&cfg, &registry).await?;
+    let proxies = proxy::spawn_proxies(&cfg, &registry).await?;
+    if let Some(ctx) = &hub_ctx {
+        ctx.set_services(Arc::new(proxy::ClusterServices::new(
+            &cfg, &registry, proxies,
+        )));
+    }
 
     let scrcpy_jar = scrcpy::find_scrcpy_server_jar(cfg.scrcpy_server_jar.as_deref()).ok();
     let apps = AppCatalog::new(cfg.cache_dir.clone(), scrcpy_jar);

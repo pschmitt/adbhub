@@ -1,12 +1,123 @@
+use std::path::PathBuf;
+use std::time::Duration;
+
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
+use serde::Deserialize;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::adb::DeviceView;
 use crate::apps::RemoteApp;
 
+/// Where a node's daemon serves its local API (see `cluster::local_api`).
+pub const DEFAULT_NODE_SOCKET: &str = "/run/adbhub/node.sock";
+pub const DEFAULT_URL: &str = "http://127.0.0.1:8080";
+
+/// The URL to use when none is given: a node's local socket when there is one.
+pub fn default_url() -> String {
+    if std::path::Path::new(DEFAULT_NODE_SOCKET).exists() {
+        format!("unix:{DEFAULT_NODE_SOCKET}")
+    } else {
+        DEFAULT_URL.to_owned()
+    }
+}
+
+/// `GET /api/node` of the local socket (more fields are ignored).
+#[derive(Debug, Clone, Deserialize)]
+pub struct NodeInfo {
+    pub adb_addr: String,
+}
+
 pub struct HubClient {
     base: String,
+    /// The node's unix socket (`unix:/path` URL) instead of HTTP.
+    socket: Option<PathBuf>,
     http: reqwest::Client,
+}
+
+const SOCKET_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// A minimal HTTP/1.1 exchange over a unix socket: `(status, body)`.
+async fn unix_request(
+    socket: &std::path::Path,
+    method: &str,
+    path: &str,
+) -> Result<(u16, Vec<u8>)> {
+    let exchange = async {
+        let mut stream = tokio::net::UnixStream::connect(socket)
+            .await
+            .with_context(|| format!("connecting to {}", socket.display()))?;
+        stream
+            .write_all(
+                format!(
+                    "{method} {path} HTTP/1.1\r\nHost: adbhub\r\nAccept: application/json\r\n\
+                     Content-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await?;
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await?;
+        parse_http_response(&raw)
+    };
+    tokio::time::timeout(SOCKET_TIMEOUT, exchange)
+        .await
+        .context("the node daemon did not answer in time")?
+}
+
+/// Split an HTTP/1.1 response into its status and (de-chunked) body.
+fn parse_http_response(raw: &[u8]) -> Result<(u16, Vec<u8>)> {
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .context("malformed response from the node daemon")?;
+    let head = String::from_utf8_lossy(&raw[..split]);
+    let mut lines = head.lines();
+    let status = lines
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse::<u16>().ok())
+        .context("malformed status line from the node daemon")?;
+    let chunked = lines.any(|l| {
+        let l = l.to_ascii_lowercase();
+        l.starts_with("transfer-encoding:") && l.contains("chunked")
+    });
+    let body = &raw[split + 4..];
+    if !chunked {
+        return Ok((status, body.to_vec()));
+    }
+    let mut out = Vec::new();
+    let mut rest = body;
+    loop {
+        let eol = rest
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .context("truncated chunked body")?;
+        let size = usize::from_str_radix(
+            String::from_utf8_lossy(&rest[..eol])
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim(),
+            16,
+        )
+        .context("bad chunk size")?;
+        rest = &rest[eol + 2..];
+        if size == 0 {
+            return Ok((status, out));
+        }
+        anyhow::ensure!(rest.len() >= size + 2, "truncated chunked body");
+        out.extend_from_slice(&rest[..size]);
+        rest = &rest[size + 2..];
+    }
+}
+
+/// The error text of a JSON `{"error": ...}` body, else the raw body.
+fn error_text(body: &[u8]) -> String {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
+        .unwrap_or_else(|| String::from_utf8_lossy(body).trim().to_owned())
 }
 
 impl HubClient {
@@ -28,6 +139,7 @@ impl HubClient {
         }
         Self {
             base: base.trim_end_matches('/').to_owned(),
+            socket: base.strip_prefix("unix:").map(PathBuf::from),
             http: reqwest::Client::builder()
                 .default_headers(headers)
                 .build()
@@ -35,7 +147,70 @@ impl HubClient {
         }
     }
 
+    /// Talking to a node's local socket rather than a hub over HTTP.
+    pub fn is_node(&self) -> bool {
+        self.socket.is_some()
+    }
+
+    /// Host of the HTTP URL (the hub, when not on a node socket).
+    pub fn http_host(&self) -> Option<String> {
+        let rest = self.base.split_once("://")?.1;
+        let authority = rest.split('/').next()?;
+        let host = authority.rsplit_once(':').map_or(authority, |(h, p)| {
+            if p.parse::<u16>().is_ok() {
+                h
+            } else {
+                authority
+            }
+        });
+        Some(
+            host.trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_owned(),
+        )
+    }
+
+    async fn socket_json<T: serde::de::DeserializeOwned>(
+        &self,
+        socket: &std::path::Path,
+        method: &str,
+        path: &str,
+    ) -> Result<T> {
+        let (status, body) = unix_request(socket, method, path).await?;
+        anyhow::ensure!(status < 400, "{}", error_text(&body));
+        serde_json::from_slice(&body).with_context(|| format!("decoding {path} response"))
+    }
+
+    /// The node daemon's own status (node socket only).
+    pub async fn node_info(&self) -> Result<NodeInfo> {
+        let socket = self.socket.as_deref().context("not a node socket")?;
+        self.socket_json(socket, "GET", "/api/node").await
+    }
+
+    /// A loopback port relaying adb connections to `device` through the cluster
+    /// channel (node socket only).
+    pub async fn proxy_port(&self, device: &str) -> Result<u16> {
+        #[derive(Deserialize)]
+        struct Port {
+            port: u16,
+        }
+        let socket = self.socket.as_deref().context("not a node socket")?;
+        let path = format!("/api/devices/{device}/proxy");
+        Ok(self.socket_json::<Port>(socket, "POST", &path).await?.port)
+    }
+
+    fn require_http(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.socket.is_none(),
+            "this command needs the hub's HTTP API: set ADBHUB_URL (or --url) to the hub"
+        );
+        Ok(())
+    }
+
     pub async fn devices(&self) -> Result<Vec<DeviceView>> {
+        if let Some(socket) = &self.socket {
+            return self.socket_json(socket, "GET", "/api/devices").await;
+        }
         let url = format!("{}/api/devices", self.base);
         self.http
             .get(&url)
@@ -49,6 +224,7 @@ impl HubClient {
     }
 
     pub async fn apps(&self, device: &str, refresh: bool) -> Result<Vec<RemoteApp>> {
+        self.require_http()?;
         let url = format!("{}/api/devices/{device}/apps?refresh={refresh}", self.base);
         self.http
             .get(&url)
@@ -62,6 +238,7 @@ impl HubClient {
     }
 
     pub async fn declaroid_stream(&self, device: &str, apply: bool, enforce: bool) -> Result<()> {
+        self.require_http()?;
         let resp = if apply {
             let url = format!(
                 "{}/api/devices/{device}/declaroid/apply?enforce={enforce}",
@@ -98,5 +275,40 @@ impl HubClient {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_plain_and_chunked_responses() {
+        let plain = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n[]";
+        assert_eq!(parse_http_response(plain).unwrap(), (200, b"[]".to_vec()));
+        let chunked = b"HTTP/1.1 502 Bad Gateway\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n{\"er\r\n6\r\nror\":1\r\n0\r\n\r\n";
+        let (status, body) = parse_http_response(chunked).unwrap();
+        assert_eq!(status, 502);
+        assert_eq!(body, b"{\"error\":1");
+        assert!(parse_http_response(b"garbage").is_err());
+    }
+
+    #[test]
+    fn error_text_prefers_the_json_error() {
+        assert_eq!(error_text(br#"{"error":"nope"}"#), "nope");
+        assert_eq!(error_text(b"plain\n"), "plain");
+    }
+
+    #[test]
+    fn http_host_and_socket_urls() {
+        let token = std::path::Path::new("/nonexistent");
+        let c = HubClient::new("http://hub.example:8080/", token);
+        assert_eq!(c.http_host().as_deref(), Some("hub.example"));
+        assert!(!c.is_node());
+        let c = HubClient::new("http://[fd7a::1]:8080", token);
+        assert_eq!(c.http_host().as_deref(), Some("fd7a::1"));
+        let c = HubClient::new("unix:/run/adbhub/node.sock", token);
+        assert!(c.is_node());
+        assert_eq!(c.http_host(), None);
     }
 }

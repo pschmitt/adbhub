@@ -157,10 +157,22 @@ let
             description = "TCP port that remote clients `adb connect` to.";
           };
 
+          listen = mkOption {
+            type = types.nullOr types.str;
+            default = null;
+            example = "127.0.0.1";
+            description = ''
+              Bind address for the proxy listener. Null: `proxyListen`, else `0.0.0.0`.
+              The port gives unauthenticated adb to whoever can reach it, and hosts often trust
+              their mesh interfaces in the firewall: with the cluster channel (which nodes use
+              instead of this port) set it to `127.0.0.1`.
+            '';
+          };
+
           address = mkOption {
             type = types.nullOr types.str;
             default = null;
-            description = "Bind address for the proxy listener.";
+            description = "Same as `listen` (older name); `listen` wins.";
           };
 
           interfaces = mkOption {
@@ -203,7 +215,11 @@ let
   # Credentials are copied into the unit's credential directory, so the PSK file
   # may be readable by root only (e.g. a SOPS secret).
   pskPath = "/run/credentials/adbhub.service/cluster-psk";
-  listenAddr = a: if lib.hasInfix ":" a then "[${a}]:${toString cluster.port}" else "${a}:${toString cluster.port}";
+  listenAddr =
+    a:
+    if lib.hasInfix ":" a then "[${a}]:${toString cluster.port}" else "${a}:${toString cluster.port}";
+
+  proxyBind = d: if d.proxy.listen != null then d.proxy.listen else d.proxy.address;
 
   configFile = tomlFormat.generate "adbhub.toml" (
     {
@@ -246,10 +262,11 @@ let
             port = d.proxy.port;
             interfaces = d.proxy.interfaces;
           }
-          // lib.optionalAttrs (d.proxy.address != null) { address = d.proxy.address; };
+          // lib.optionalAttrs (proxyBind d != null) { listen = proxyBind d; };
         }
       ) enabledDevices;
     }
+    // lib.optionalAttrs (cfg.proxyListen != null) { proxy_listen = cfg.proxyListen; }
     // lib.optionalAttrs (cfg.authorizedKeysFile != null) {
       authorized_keys_file = cfg.authorizedKeysFile;
     }
@@ -265,9 +282,16 @@ let
         allowed_cidrs = cluster.allowedCidrs;
         inherit (cluster) nodes;
       }
+      // lib.optionalAttrs (hubMode && cluster.nodeDevices != { }) {
+        node_devices = cluster.nodeDevices;
+      }
       // lib.optionalAttrs nodeMode {
         hub = {
           inherit (cluster.hub) name routes;
+        }
+        // lib.optionalAttrs (cluster.hub.socket != null) { inherit (cluster.hub) socket; }
+        // lib.optionalAttrs (cluster.hub.socketGroup != null) {
+          socket_group = cluster.hub.socketGroup;
         };
       };
     }
@@ -335,6 +359,17 @@ in
       type = types.str;
       default = "127.0.0.1:5037";
       description = "Address of the host adb-server.";
+    };
+
+    proxyListen = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "127.0.0.1";
+      description = ''
+        Default bind address of the per-device ADB proxy ports (a device's
+        `proxy.listen` wins); null means `0.0.0.0`. The ports give unauthenticated adb, so
+        with cluster nodes (which reach devices through the cluster channel) use `127.0.0.1`.
+      '';
     };
 
     authorizedKeysFile = mkOption {
@@ -499,6 +534,19 @@ in
         '';
       };
 
+      nodeDevices = mkOption {
+        type = types.attrsOf (types.listOf types.str);
+        default = { };
+        example = {
+          gk4 = [ "zf10" ];
+        };
+        description = ''
+          Hub side: the configured devices (`devices.<id>`) each node may reach through the
+          cluster channel and see in its device list. A node that is not listed may reach all
+          configured devices. Devices on a node's own adb server are never restricted.
+        '';
+      };
+
       openFirewallInterfaces = mkOption {
         type = types.listOf types.str;
         default = [ ];
@@ -532,6 +580,25 @@ in
             preference. Each new connection tries the route that worked last first; earlier
             routes are probed again every few minutes and used again as soon as they work.
             Nothing listens on a node and no firewall port is needed.
+          '';
+        };
+
+        socket = mkOption {
+          type = types.nullOr types.str;
+          default = "/run/adbhub/node.sock";
+          description = ''
+            Node side: unix socket of the local API the `adbhub` CLI uses (`connect`, `scrcpy`,
+            `shell`, `devices`). The CLI finds the default path by itself. Null: no local API.
+          '';
+        };
+
+        socketGroup = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          example = "adbhub";
+          description = ''
+            Node side: group that may use the socket (mode 0660); the daemon joins it. Null:
+            the daemon user's primary group. Put the users of the CLI in this group.
           '';
         };
       };
@@ -590,6 +657,9 @@ in
               # Holds the API token for the local CLI/TUI.
               RuntimeDirectory = "adbhub";
               ExecStart = "${lib.getExe cfg.package} serve --config ${configFile}";
+              SupplementaryGroups = lib.optional (
+                nodeMode && cluster.hub.socketGroup != null
+              ) cluster.hub.socketGroup;
               LoadCredential = lib.optional (cluster.pskFile != null) "cluster-psk:${cluster.pskFile}";
               Restart = "always";
               RestartSec = 3;
@@ -608,6 +678,16 @@ in
         {
           assertion = hubMode -> cluster.nodes != [ ];
           message = "services.adbhub.cluster.listen needs cluster.nodes: no node would be accepted otherwise.";
+        }
+        {
+          assertion = lib.all (n: lib.elem n cluster.nodes) (lib.attrNames cluster.nodeDevices);
+          message = "services.adbhub.cluster.nodeDevices names a node that is not in cluster.nodes.";
+        }
+        {
+          assertion = lib.all (ids: lib.all (id: cfg.devices ? ${id}) ids) (
+            lib.attrValues cluster.nodeDevices
+          );
+          message = "services.adbhub.cluster.nodeDevices names a device that is not in services.adbhub.devices.";
         }
         {
           assertion = cfg.web.enable || nodeMode;
@@ -649,6 +729,11 @@ in
             PermitUserRC no
         '') (lib.attrNames tunnelDevices)
       );
+    })
+
+    # The CLI (adbhub connect/scrcpy/shell) on a node, with adb and scrcpy bundled.
+    (mkIf nodeMode {
+      environment.systemPackages = [ cfg.package ];
     })
 
     (mkIf hubMode {

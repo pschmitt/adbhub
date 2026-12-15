@@ -11,9 +11,16 @@
 
 pub mod handshake;
 pub mod hub;
+pub mod local_api;
 pub mod node;
 
+use std::collections::HashSet;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+
 use serde::Serialize;
+use tokio::net::TcpStream;
 use tokio::sync::watch;
 
 use crate::adb::AdbClient;
@@ -47,9 +54,33 @@ pub(crate) fn unix_now() -> u64 {
 pub struct PeerLink {
     pub client: AdbClient,
     status: watch::Receiver<PeerStatus>,
+    /// Loopback ports the node relays hub devices on (`LOCALPROXY`): tcp devices of
+    /// the node's adb server on those ports are connections of ours, not devices.
+    proxy_ports: Arc<Mutex<HashSet<u16>>>,
+}
+
+pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// What the hub offers nodes besides the adb relay. Set once the device
+/// registry exists (the listener starts earlier).
+pub trait HubServices: Send + Sync {
+    /// The device list (JSON) as `node` may see it.
+    fn devices_json(&self, node: &str) -> BoxFuture<String>;
+    /// Whether `node` may reach the configured device `device`.
+    fn may_reach(&self, node: &str, device: &str) -> bool;
+    /// Serve an authenticated `PROXY` connection of `node` to `device`.
+    fn proxy(&self, node: &str, device: &str, stream: TcpStream) -> BoxFuture<()>;
 }
 
 impl PeerLink {
+    /// Whether `port` is one the node relays hub devices on.
+    pub fn is_proxy_port(&self, port: u16) -> bool {
+        self.proxy_ports
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&port)
+    }
+
     pub fn status(&self) -> PeerStatus {
         self.status.borrow().clone()
     }

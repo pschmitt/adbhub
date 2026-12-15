@@ -16,7 +16,8 @@ use tokio::sync::{Mutex, Notify, mpsc};
 use tracing::{debug, info, warn};
 
 use crate::adb::{AdbClient, AdbDevice, DeviceRegistry};
-use crate::config::{Config, DeviceConfig};
+use crate::cluster::{BoxFuture, HubServices};
+use crate::config::{ClusterConfig, Config, DeviceConfig};
 
 const A_CNXN: u32 = 0x4E58_4E43;
 const A_AUTH: u32 = 0x4854_5541;
@@ -135,7 +136,7 @@ fn short_id(value: &str) -> String {
 }
 
 #[derive(Clone)]
-struct DeviceProxyContext {
+pub struct DeviceProxyContext {
     name: String,
     device: DeviceConfig,
     /// adb server for `connect` targets: the pinned node's, else the local one.
@@ -197,8 +198,67 @@ impl DeviceProxyContext {
     }
 }
 
+/// What a hub offers its cluster nodes: the device list they may see and the
+/// device proxies, served over the authenticated cluster channel instead of a TCP port.
+pub struct ClusterServices {
+    registry: Arc<DeviceRegistry>,
+    cluster: ClusterConfig,
+    devices: HashMap<String, DeviceProxyContext>,
+}
+
+impl ClusterServices {
+    /// The devices (and the registry) whose access `cluster.node_devices` limits.
+    pub fn new(cfg: &Config, registry: &Arc<DeviceRegistry>, proxies: ProxyDevices) -> Self {
+        Self {
+            registry: registry.clone(),
+            cluster: cfg.cluster.clone(),
+            devices: proxies,
+        }
+    }
+}
+
+impl HubServices for ClusterServices {
+    fn devices_json(&self, node: &str) -> BoxFuture<String> {
+        let registry = self.registry.clone();
+        let cluster = self.cluster.clone();
+        let node = node.to_owned();
+        Box::pin(async move {
+            let views: Vec<_> = registry
+                .snapshot()
+                .await
+                .into_iter()
+                .filter(|v| {
+                    (v.configured && cluster.node_may_reach(&node, &v.id))
+                        || v.server.as_deref() == Some(node.as_str())
+                })
+                .collect();
+            serde_json::to_string(&views).unwrap_or_else(|_| "[]".to_owned())
+        })
+    }
+
+    fn may_reach(&self, node: &str, device: &str) -> bool {
+        self.devices.contains_key(device) && self.cluster.node_may_reach(node, device)
+    }
+
+    fn proxy(&self, node: &str, device: &str, stream: TcpStream) -> BoxFuture<()> {
+        let ctx = self.devices.get(device).cloned();
+        let peer = format!("node {node}");
+        Box::pin(async move {
+            if let Some(ctx) = ctx
+                && let Err(err) = handle_client(stream, peer.clone(), ctx, false).await
+            {
+                debug!(%peer, "cluster proxy ended: {err}");
+            }
+        })
+    }
+}
+
+/// The per-device proxy contexts, by device name.
+pub type ProxyDevices = HashMap<String, DeviceProxyContext>;
+
 /// Spawn all configured device ADB TCP proxies and reconnect loops.
-pub async fn spawn_proxies(cfg: &Config, registry: &Arc<DeviceRegistry>) -> Result<()> {
+pub async fn spawn_proxies(cfg: &Config, registry: &Arc<DeviceRegistry>) -> Result<ProxyDevices> {
+    let mut contexts = HashMap::new();
     for (name, dev) in &cfg.devices {
         // A device bound to a cluster peer is reached through that peer's adb server.
         let adb = registry
@@ -213,6 +273,7 @@ pub async fn spawn_proxies(cfg: &Config, registry: &Arc<DeviceRegistry>) -> Resu
             authorized_keys_file: cfg.authorized_keys_file.clone(),
             last_connect: Arc::new(Mutex::new(None)),
         };
+        contexts.insert(name.clone(), ctx.clone());
 
         if dev.usb_selfheal {
             crate::usbheal::spawn(name.clone(), dev.clone(), registry.clone());
@@ -236,7 +297,7 @@ pub async fn spawn_proxies(cfg: &Config, registry: &Arc<DeviceRegistry>) -> Resu
             continue;
         };
 
-        for spec in proxy.listen_specs() {
+        for spec in proxy.listen_specs(cfg.proxy_listen.as_deref()) {
             let listener = bind_listener(&spec)
                 .with_context(|| format!("binding ADB proxy for {name} on {spec}"))?;
             info!(device = %name, listen = %spec, "ADB proxy listening");
@@ -248,7 +309,9 @@ pub async fn spawn_proxies(cfg: &Config, registry: &Arc<DeviceRegistry>) -> Resu
                             let _ = stream.set_nodelay(true);
                             let c = task_ctx.clone();
                             tokio::spawn(async move {
-                                if let Err(err) = handle_client(stream, peer, c).await {
+                                if let Err(err) =
+                                    handle_client(stream, peer.to_string(), c, true).await
+                                {
                                     debug!(%peer, "adb proxy client ended: {err}");
                                 }
                             });
@@ -262,7 +325,7 @@ pub async fn spawn_proxies(cfg: &Config, registry: &Arc<DeviceRegistry>) -> Resu
             });
         }
     }
-    Ok(())
+    Ok(contexts)
 }
 
 fn bind_listener(spec: &str) -> Result<TcpListener> {
@@ -362,8 +425,18 @@ struct RelayStream {
     task: tokio::task::JoinHandle<()>,
 }
 
-async fn handle_client(stream: TcpStream, peer: SocketAddr, ctx: DeviceProxyContext) -> Result<()> {
-    let (mut client_read, mut client_write) = stream.into_split();
+/// Serve one adb client on `stream`. `require_keys` applies `authorized_keys_file`;
+/// cluster connections skip it, the PSK handshake already authenticated them.
+async fn handle_client<S>(
+    stream: S,
+    peer: String,
+    ctx: DeviceProxyContext,
+    require_keys: bool,
+) -> Result<()>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static,
+{
+    let (mut client_read, mut client_write) = tokio::io::split(stream);
 
     let cnxn = read_packet(&mut client_read).await?;
     if cnxn.command != A_CNXN {
@@ -372,7 +445,7 @@ async fn handle_client(stream: TcpStream, peer: SocketAddr, ctx: DeviceProxyCont
     let max_payload = cnxn.arg1.clamp(4096, MAX_PAYLOAD) as usize;
 
     // Optional RSA key authentication
-    if let Some(keys_path) = &ctx.authorized_keys_file {
+    if let Some(keys_path) = ctx.authorized_keys_file.as_ref().filter(|_| require_keys) {
         let keys = load_authorized_keys(keys_path)?;
         let mut token = [0u8; TOKEN_SIZE];
         rand::rng().fill_bytes(&mut token);
@@ -475,6 +548,7 @@ async fn handle_client(stream: TcpStream, peer: SocketAddr, ctx: DeviceProxyCont
 
                 let adb = ctx.registry.adb_for(&device).clone();
                 let serial = serial.clone();
+                let peer = peer.clone();
                 let tx = tx.clone();
                 let streams = Arc::clone(&streams);
 

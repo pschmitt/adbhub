@@ -45,3 +45,12 @@ device so it re-enumerates (rooted devices only, at most once per 10 minutes;
 the network session drops briefly and `connect` targets bring it back).
 Without root it logs a warning once and sets `usb_stuck: true` on the device
 in `/api/devices`. Unknown readings never trigger an action.
+
+## Who can reach the proxy ports
+
+A proxy port gives unauthenticated adb (unless `authorized_keys_file` is set) to
+whoever can reach it, and hosts often trust their mesh interfaces in the
+firewall. Bind the ports to loopback with `devices.<id>.proxy.listen = "127.0.0.1"`
+or for all devices with `proxy_listen` (NixOS: `proxyListen`); the default stays
+`0.0.0.0`. [Cluster](cluster.md#trust-model) nodes do not use these ports (they
+use the authenticated cluster channel), so they can be loopback-only or disabled.

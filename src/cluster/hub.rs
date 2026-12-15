@@ -10,12 +10,21 @@
 //!   It is spliced to the local connection that asked, which is the loopback
 //!   "adb server" the registry's `AdbClient` talks to.
 //!
+//! * `PROXY <name> <device>`: a node's connection to a configured device's adb
+//!   transport, served like the device's proxy port but over the authenticated
+//!   channel, when the node may reach that device (`cluster.node_devices`).
+//!
+//! Besides, a node may send these lines on its control connection:
+//! `DEVICES <id>` (answered with `DEVICES <id> <json>`, the device list it may see)
+//! and `LOCALPROXY <port>` (a loopback port it relays hub devices on). Hubs and
+//! nodes ignore lines they do not know, so either side may be older.
+//!
 //! The nodes are named up front (`cluster.nodes`), so each has a stable
 //! loopback port whether or not it is connected.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -27,7 +36,8 @@ use tracing::{debug, info, warn};
 
 use super::handshake::{self, Psk};
 use super::{
-    Cidr, IDLE_TIMEOUT, PING_INTERVAL, PeerLink, PeerStatus, allowed, parse_cidrs, unix_now,
+    Cidr, HubServices, IDLE_TIMEOUT, PING_INTERVAL, PeerLink, PeerStatus, allowed, parse_cidrs,
+    unix_now,
 };
 use crate::adb::AdbClient;
 use crate::config::{ClusterConfig, DEFAULT_CLUSTER_PORT};
@@ -110,6 +120,7 @@ pub struct NodeSlot {
     control: Mutex<Option<Control>>,
     next_generation: Mutex<u64>,
     pending: Mutex<HashMap<String, oneshot::Sender<TcpStream>>>,
+    proxy_ports: Arc<Mutex<HashSet<u16>>>,
 }
 
 impl NodeSlot {
@@ -150,6 +161,10 @@ impl NodeSlot {
             *control = None;
             drop(control);
             self.lock_pending().clear();
+            self.proxy_ports
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
             self.status.send_modify(|s| {
                 s.up = false;
                 s.last_error = Some(reason.to_owned());
@@ -186,6 +201,14 @@ pub struct HubCtx {
     limiter: FailureLimiter,
     pending_handshakes: Semaphore,
     nodes: BTreeMap<String, Arc<NodeSlot>>,
+    services: OnceLock<Arc<dyn HubServices>>,
+}
+
+impl HubCtx {
+    /// Enable `DEVICES` and `PROXY` requests (once; later calls are ignored).
+    pub fn set_services(&self, services: Arc<dyn HubServices>) {
+        let _ = self.services.set(services);
+    }
 }
 
 fn valid_name(name: &str) -> bool {
@@ -217,12 +240,14 @@ pub async fn build(
     for name in node_names {
         anyhow::ensure!(valid_name(name), "invalid cluster node name {name:?}");
         let (status, status_rx) = watch::channel(PeerStatus::default());
+        let proxy_ports = Arc::new(Mutex::new(HashSet::new()));
         let slot = Arc::new(NodeSlot {
             name: name.clone(),
             status,
             control: Mutex::new(None),
             next_generation: Mutex::new(0),
             pending: Mutex::new(HashMap::new()),
+            proxy_ports: proxy_ports.clone(),
         });
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -234,6 +259,7 @@ pub async fn build(
             PeerLink {
                 client,
                 status: status_rx,
+                proxy_ports,
             },
         );
         nodes.insert(name.clone(), slot);
@@ -244,6 +270,7 @@ pub async fn build(
         limiter: FailureLimiter::default(),
         pending_handshakes: Semaphore::new(MAX_UNAUTHENTICATED),
         nodes,
+        services: OnceLock::new(),
     });
     Ok((ctx, links))
 }
@@ -271,13 +298,15 @@ async fn relay(listener: TcpListener, slot: Arc<NodeSlot>) {
 /// Start the hub from the config: listeners plus a link per node. No-op without
 /// `listen` addresses. Fails when the PSK is missing or too short; an address
 /// that cannot be bound yet (interface not up) is retried in the background.
-pub async fn start(cfg: &ClusterConfig) -> Result<BTreeMap<String, PeerLink>> {
+pub async fn start(
+    cfg: &ClusterConfig,
+) -> Result<(BTreeMap<String, PeerLink>, Option<Arc<HubCtx>>)> {
     if cfg.listen.is_empty() {
         anyhow::ensure!(
             cfg.nodes.is_empty(),
             "cluster.nodes is set but cluster.listen is not"
         );
-        return Ok(BTreeMap::new());
+        return Ok((BTreeMap::new(), None));
     }
     anyhow::ensure!(
         !cfg.nodes.is_empty(),
@@ -311,7 +340,7 @@ pub async fn start(cfg: &ClusterConfig) -> Result<BTreeMap<String, PeerLink>> {
             serve(listener, ctx).await;
         });
     }
-    Ok(links)
+    Ok((links, Some(ctx)))
 }
 
 /// Accept loop for one bound listener.
@@ -386,7 +415,7 @@ async fn handle(mut stream: TcpStream, peer: SocketAddr, ctx: &HubCtx) {
             let Some(slot) = ctx.nodes.get(name) else {
                 return reject(ctx, ip, "node name not in cluster.nodes");
             };
-            run_control(stream, slot, route, ip).await;
+            run_control(stream, ctx, slot, route, ip).await;
         }
         (Some("DATA"), Some(name), Some(id), None) => {
             let slot = ctx.nodes.get(name);
@@ -398,14 +427,60 @@ async fn handle(mut stream: TcpStream, peer: SocketAddr, ctx: &HubCtx) {
                 None => debug!(%ip, "cluster data connection without a pending request"),
             }
         }
+        (Some("PROXY"), Some(name), Some(device), None) => {
+            if !ctx.nodes.contains_key(name) {
+                return reject(ctx, ip, "node name not in cluster.nodes");
+            }
+            let Some(services) = ctx.services.get() else {
+                return debug!(%ip, "cluster proxy request before the hub is ready");
+            };
+            if !services.may_reach(name, device) {
+                warn!(node = %name, %device, %ip, "cluster proxy denied: node may not reach this device");
+                return;
+            }
+            info!(node = %name, %device, %ip, "cluster proxy access");
+            services.proxy(name, device, stream).await;
+        }
         _ => reject(ctx, ip, "malformed request line"),
     }
 }
 
-async fn run_control(stream: TcpStream, slot: &NodeSlot, route: &str, remote: IpAddr) {
+/// One line from a node's control connection.
+fn control_line(ctx: &HubCtx, slot: &NodeSlot, tx: &mpsc::WeakSender<String>, line: &str) {
+    if let Some(id) = line.strip_prefix("DEVICES ") {
+        let id = id.trim().to_owned();
+        let Some(services) = ctx.services.get().cloned() else {
+            return;
+        };
+        let (tx, node) = (tx.clone(), slot.name.clone());
+        tokio::spawn(async move {
+            let json = services.devices_json(&node).await;
+            if let Some(tx) = tx.upgrade() {
+                let _ = tx.send(format!("DEVICES {id} {json}\n")).await;
+            }
+        });
+    } else if let Some(port) = line.strip_prefix("LOCALPROXY ")
+        && let Ok(port) = port.trim().parse::<u16>()
+    {
+        slot.proxy_ports
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(port);
+    }
+}
+
+async fn run_control(
+    stream: TcpStream,
+    ctx: &HubCtx,
+    slot: &NodeSlot,
+    route: &str,
+    remote: IpAddr,
+) {
     let (read, mut write) = tokio::io::split(stream);
     let mut lines = BufReader::new(read).lines();
     let (tx, mut rx) = mpsc::channel::<String>(16);
+    // Weak, so that a replaced connection (its sender dropped) still ends.
+    let reply = tx.downgrade();
     let generation = slot.install(tx, route, remote);
     info!(node = %slot.name, %remote, %route, "cluster node connected");
 
@@ -416,7 +491,10 @@ async fn run_control(stream: TcpStream, slot: &NodeSlot, route: &str, remote: Ip
     let reason = loop {
         tokio::select! {
             line = lines.next_line() => match line {
-                Ok(Some(_)) => idle.as_mut().reset(tokio::time::Instant::now() + IDLE_TIMEOUT),
+                Ok(Some(line)) => {
+                    idle.as_mut().reset(tokio::time::Instant::now() + IDLE_TIMEOUT);
+                    control_line(ctx, slot, &reply, &line);
+                }
                 Ok(None) => break "node closed the connection".to_owned(),
                 Err(err) => break err.to_string(),
             },
