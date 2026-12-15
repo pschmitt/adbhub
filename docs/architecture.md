@@ -1,0 +1,59 @@
+# Architecture
+
+`adbhub` is a single Rust binary (`axum` + `tokio`) with an embedded Preact
+TypeScript web UI (`web/dist`). It does not run its own ADB server; instead it
+speaks the ADB host protocol directly to the host's `adb-server` on
+`127.0.0.1:5037` (configurable via `--adb-addr`).
+
+## Components
+
+```text
+                +--------------------------------------------------+
+                |                     adbhub                       |
+  adb-server    |                                                  |
+  127.0.0.1:5037|<-- host:track-devices-l / host:transport:<ser> --+
+                |    |                  |                    |     |
+                |    v                  v                    v     |
+                |  ADB Proxy      Scrcpy Manager       App Catalog |
+                |  (TCP ports)    (app_process +       (icon cache |
+                |                  raw H.264/H.265      + badging) |
+                |                  + control socket)               |
+                |                       |                    |     |
+                |                       +---------+----------+     |
+                |                                 v                |
+                |                      axum HTTP + WS API          |
+                |                      + embedded Preact PWA       |
+                |                      + declaroid runner          |
+                +--------------------------------------------------+
+                     ^                           ^
+                     |                           |
+           Remote `adb connect`        Browser / Android WebAPK
+           clients on mesh             & `adbhub` CLI / TUI
+```
+
+## Subsystems
+
+- **ADB client (`src/adb/`)**: async client for the ADB smart-socket protocol
+  (`0x0000` hex-length-prefixed commands). Tracks live device changes via
+  `host:track-devices-l`, resolves configured device names to active serials
+  (preferring USB over TCP when both exist), runs `shell:` commands, and
+  pushes binaries over `sync:`.
+- **Direct ADB proxy (`src/proxy/`)**: implements the device-side ADB transport
+  protocol (`CNXN`, `AUTH`, `OPEN`, `WRTE`, `OKAY`, `CLSE`) on configured TCP
+  listeners and relays every stream through `host:transport:<serial>` on the
+  local ADB server.
+- **Scrcpy session manager (`src/scrcpy/`)**: pushes `scrcpy-server` to
+  `/data/local/tmp/adbhub-scrcpy-server.jar`, launches it via `app_process`
+  with raw video streaming and control enabled, forwards the `localabstract:`
+  sockets over the ADB server, and bridges them to WebSocket frames for
+  browser WebCodecs decoders.
+- **App catalog (`src/apps/`)**: discovers launchable packages (using `cmd
+  package` / `scrcpy --list-apps` or an optional helper APK) and caches app
+  metadata and PNG icons on disk. Generates device-badged icons on the fly for
+  per-app PWA manifests.
+- **Declaroid runner (`src/declaroid/`)**: invokes the `declaroid` binary with
+  `--serial` / device targeting and streams stdout/stderr over SSE or
+  WebSockets.
+- **Web UI (`web/`)**: Preact + TypeScript + Vite SPA embedded into the binary
+  with `rust-embed`. Uses WebCodecs (`VideoDecoder`) for hardware-accelerated
+  video playback and Pointer Events for touch/mouse input.

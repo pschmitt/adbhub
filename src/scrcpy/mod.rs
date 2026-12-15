@@ -1,0 +1,362 @@
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tracing::{debug, info};
+
+use crate::adb::AdbClient;
+
+pub const REMOTE_SCRCPY_JAR: &str = "/data/local/tmp/adbhub-scrcpy-server.jar";
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ScrcpyOptions {
+    pub max_size: Option<u32>,
+    pub bitrate: Option<u32>,
+    pub fps: Option<u32>,
+    pub start_app: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub dpi: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VideoMeta {
+    pub device_name: String,
+    pub codec: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Control messages sent from the Web UI to the scrcpy control socket.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ControlEvent {
+    Touch {
+        /// 0 = down, 1 = up, 2 = move
+        action: u8,
+        pointer_id: i64,
+        x: i32,
+        y: i32,
+        width: u16,
+        height: u16,
+        pressure: Option<f32>,
+    },
+    Key {
+        /// 0 = down, 1 = up
+        action: u8,
+        keycode: u32,
+        repeat: Option<u32>,
+        metastate: Option<u32>,
+    },
+    Text {
+        text: String,
+    },
+    Scroll {
+        x: i32,
+        y: i32,
+        width: u16,
+        height: u16,
+        hscroll: f32,
+        vscroll: f32,
+    },
+    BackOrScreenOn {
+        action: u8,
+    },
+    Clipboard {
+        text: String,
+        paste: Option<bool>,
+    },
+    Rotate,
+}
+
+impl ControlEvent {
+    /// Encode into the official scrcpy 2.x/3.x binary control protocol.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut buf = Vec::new();
+        match self {
+            ControlEvent::Key {
+                action,
+                keycode,
+                repeat,
+                metastate,
+            } => {
+                buf.push(0); // TYPE_INJECT_KEYCODE
+                buf.push(*action);
+                buf.extend_from_slice(&keycode.to_be_bytes());
+                buf.extend_from_slice(&repeat.unwrap_or(0).to_be_bytes());
+                buf.extend_from_slice(&metastate.unwrap_or(0).to_be_bytes());
+            }
+            ControlEvent::Text { text } => {
+                let bytes = text.as_bytes();
+                buf.push(1); // TYPE_INJECT_TEXT
+                buf.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+                buf.extend_from_slice(bytes);
+            }
+            ControlEvent::Touch {
+                action,
+                pointer_id,
+                x,
+                y,
+                width,
+                height,
+                pressure,
+            } => {
+                buf.push(2); // TYPE_INJECT_TOUCH_EVENT
+                buf.push(*action);
+                buf.extend_from_slice(&pointer_id.to_be_bytes());
+                buf.extend_from_slice(&x.to_be_bytes());
+                buf.extend_from_slice(&y.to_be_bytes());
+                buf.extend_from_slice(&width.to_be_bytes());
+                buf.extend_from_slice(&height.to_be_bytes());
+                let p = (pressure
+                    .unwrap_or(if *action == 1 { 0.0 } else { 1.0 })
+                    .clamp(0.0, 1.0)
+                    * 65535.0) as u16;
+                buf.extend_from_slice(&p.to_be_bytes());
+                buf.extend_from_slice(&0u32.to_be_bytes()); // action_button
+                buf.extend_from_slice(&0u32.to_be_bytes()); // buttons
+            }
+            ControlEvent::Scroll {
+                x,
+                y,
+                width,
+                height,
+                hscroll,
+                vscroll,
+            } => {
+                buf.push(3); // TYPE_INJECT_SCROLL_EVENT
+                buf.extend_from_slice(&x.to_be_bytes());
+                buf.extend_from_slice(&y.to_be_bytes());
+                buf.extend_from_slice(&width.to_be_bytes());
+                buf.extend_from_slice(&height.to_be_bytes());
+                let hs = (hscroll.clamp(-1.0, 1.0) * 32767.0) as i16;
+                let vs = (vscroll.clamp(-1.0, 1.0) * 32767.0) as i16;
+                buf.extend_from_slice(&hs.to_be_bytes());
+                buf.extend_from_slice(&vs.to_be_bytes());
+                buf.extend_from_slice(&0u32.to_be_bytes()); // buttons
+            }
+            ControlEvent::BackOrScreenOn { action } => {
+                buf.push(4); // TYPE_BACK_OR_SCREEN_ON
+                buf.push(*action);
+            }
+            ControlEvent::Clipboard { text, paste } => {
+                let bytes = text.as_bytes();
+                buf.push(9); // TYPE_SET_CLIPBOARD
+                buf.extend_from_slice(&0u64.to_be_bytes()); // sequence
+                buf.push(u8::from(paste.unwrap_or(false)));
+                buf.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+                buf.extend_from_slice(bytes);
+            }
+            ControlEvent::Rotate => {
+                buf.push(11); // TYPE_ROTATE_DEVICE
+            }
+        }
+        buf
+    }
+}
+
+pub struct ScrcpySession {
+    pub meta: VideoMeta,
+    pub video: TcpStream,
+    pub control: TcpStream,
+    /// Keeping the shell stream open keeps `app_process` alive; dropping it stops scrcpy-server.
+    _server_shell: TcpStream,
+}
+
+/// Locate `scrcpy-server` jar from explicit config or common Nix/Linux paths.
+pub fn find_scrcpy_server_jar(configured: Option<&Path>) -> Result<PathBuf> {
+    if let Some(p) = configured {
+        if p.exists() {
+            return Ok(p.to_path_buf());
+        }
+        return Err(anyhow!(
+            "configured scrcpy_server_jar not found: {}",
+            p.display()
+        ));
+    }
+    if let Ok(env_path) = std::env::var("SCRCPY_SERVER_PATH") {
+        let p = PathBuf::from(env_path);
+        if p.exists() {
+            return Ok(p);
+        }
+    }
+    for candidate in [
+        "/run/current-system/sw/share/scrcpy/scrcpy-server",
+        "/usr/share/scrcpy/scrcpy-server",
+        "/usr/local/share/scrcpy/scrcpy-server",
+    ] {
+        let p = PathBuf::from(candidate);
+        if p.exists() {
+            return Ok(p);
+        }
+    }
+    Err(anyhow!(
+        "scrcpy-server jar not found; set scrcpy_server_jar in config or SCRCPY_SERVER_PATH"
+    ))
+}
+
+/// Start a scrcpy-server session on `serial` and return the connected video + control streams.
+pub async fn start_session(
+    adb: &AdbClient,
+    serial: &str,
+    jar_path: &Path,
+    server_version: &str,
+    opts: &ScrcpyOptions,
+) -> Result<ScrcpySession> {
+    let jar_bytes = tokio::fs::read(jar_path)
+        .await
+        .with_context(|| format!("reading scrcpy-server jar {}", jar_path.display()))?;
+    adb.push_bytes(serial, REMOTE_SCRCPY_JAR, &jar_bytes)
+        .await
+        .context("pushing scrcpy-server jar")?;
+
+    let scid: u32 = rand::random::<u32>() & 0x7FFF_FFFF;
+    let scid_hex = format!("{scid:08x}");
+    let socket_name = format!("localabstract:scrcpy_{scid_hex}");
+
+    let mut args = vec![
+        format!("CLASSPATH={REMOTE_SCRCPY_JAR}"),
+        "app_process".to_owned(),
+        "/".to_owned(),
+        "com.genymobile.scrcpy.Server".to_owned(),
+        server_version.to_owned(),
+        format!("scid={scid_hex}"),
+        "log_level=info".to_owned(),
+        "tunnel_forward=true".to_owned(),
+        "video=true".to_owned(),
+        "audio=false".to_owned(),
+        "control=true".to_owned(),
+        "video_codec=h264".to_owned(),
+        "send_device_meta=true".to_owned(),
+        "send_frame_meta=true".to_owned(),
+        "send_dummy_byte=true".to_owned(),
+        "send_codec_meta=true".to_owned(),
+    ];
+
+    if let Some(max_size) = opts.max_size {
+        args.push(format!("max_size={max_size}"));
+    }
+    if let Some(bitrate) = opts.bitrate {
+        args.push(format!("video_bit_rate={bitrate}"));
+    }
+    if let Some(fps) = opts.fps {
+        args.push(format!("max_fps={fps}"));
+    }
+    if let Some(app) = &opts.start_app {
+        let w = opts.width.unwrap_or(1080);
+        let h = opts.height.unwrap_or(2340);
+        let dpi = opts.dpi.unwrap_or(420);
+        args.push(format!("new_display={w}x{h}/{dpi}"));
+        args.push(format!("start_app={app}"));
+        args.push("display_ime_policy=local".to_owned());
+    }
+
+    let cmd = args.join(" ");
+    info!(%serial, scid = %scid_hex, start_app = ?opts.start_app, "starting scrcpy-server");
+    let server_shell = adb
+        .open_device_service(serial, &format!("shell:{cmd}"))
+        .await
+        .context("launching scrcpy-server via app_process")?;
+
+    // Retry connecting to the abstract socket until scrcpy-server binds it.
+    let mut video = None;
+    for attempt in 0..40 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        match adb.open_device_service(serial, &socket_name).await {
+            Ok(mut stream) => {
+                // scrcpy sends a 1-byte dummy byte on the first accepted connection
+                let mut dummy = [0u8; 1];
+                if stream.read_exact(&mut dummy).await.is_ok() {
+                    video = Some(stream);
+                    break;
+                }
+            }
+            Err(err) if attempt < 39 => {
+                debug!(attempt, "waiting for scrcpy socket: {err}");
+            }
+            Err(err) => return Err(anyhow!("failed to connect to scrcpy video socket: {err}")),
+        }
+    }
+    let mut video = video.ok_or_else(|| anyhow!("timed out waiting for scrcpy video socket"))?;
+
+    let control = adb
+        .open_device_service(serial, &socket_name)
+        .await
+        .context("connecting to scrcpy control socket")?;
+
+    // Read 64-byte device name + 12-byte video codec meta (codec_id, width, height)
+    let mut name_buf = [0u8; 64];
+    video.read_exact(&mut name_buf).await?;
+    let device_name =
+        String::from_utf8_lossy(name_buf.split(|&b| b == 0).next().unwrap_or(&name_buf))
+            .into_owned();
+
+    let mut codec_meta = [0u8; 12];
+    video.read_exact(&mut codec_meta).await?;
+    let codec_id = u32::from_be_bytes(codec_meta[0..4].try_into().unwrap());
+    let width = u32::from_be_bytes(codec_meta[4..8].try_into().unwrap());
+    let height = u32::from_be_bytes(codec_meta[8..12].try_into().unwrap());
+    let codec = match codec_id {
+        0x6832_3634 => "h264".to_owned(),
+        0x6832_3635 => "h265".to_owned(),
+        0x0061_7631 => "av1".to_owned(),
+        other => format!("0x{other:08x}"),
+    };
+
+    Ok(ScrcpySession {
+        meta: VideoMeta {
+            device_name,
+            codec,
+            width,
+            height,
+        },
+        video,
+        control,
+        _server_shell: server_shell,
+    })
+}
+
+/// Read one scrcpy video frame packet (`[pts_flags: 8B][size: 4B][payload]`) into `out`.
+pub async fn read_video_packet(video: &mut TcpStream) -> Result<Vec<u8>> {
+    let mut hdr = [0u8; 12];
+    video.read_exact(&mut hdr).await?;
+    let size = u32::from_be_bytes(hdr[8..12].try_into().unwrap()) as usize;
+    if size > 16 * 1024 * 1024 {
+        return Err(anyhow!("scrcpy video packet too large: {size}"));
+    }
+    let mut frame = vec![0u8; 12 + size];
+    frame[..12].copy_from_slice(&hdr);
+    video.read_exact(&mut frame[12..]).await?;
+    Ok(frame)
+}
+
+pub async fn send_control(control: &mut TcpStream, event: &ControlEvent) -> Result<()> {
+    let data = event.encode();
+    control.write_all(&data).await?;
+    control.flush().await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_touch_control_event() {
+        let ev = ControlEvent::Touch {
+            action: 0,
+            pointer_id: 1,
+            x: 100,
+            y: 200,
+            width: 1080,
+            height: 2340,
+            pressure: Some(1.0),
+        };
+        let bytes = ev.encode();
+        assert_eq!(bytes[0], 2);
+        assert_eq!(bytes.len(), 32);
+    }
+}

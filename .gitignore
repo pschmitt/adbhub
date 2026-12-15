@@ -1,0 +1,7 @@
+/target
+/result
+/result-*
+/web/node_modules
+/web/dist
+.direnv/
+*.log

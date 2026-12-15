@@ -1,0 +1,321 @@
+{ self }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  inherit (lib)
+    filterAttrs
+    mapAttrs'
+    mkEnableOption
+    mkIf
+    mkMerge
+    mkOption
+    nameValuePair
+    types
+    ;
+
+  cfg = config.services.adbhub;
+  adb = lib.getExe' cfg.adbPackage "adb";
+  tomlFormat = pkgs.formats.toml { };
+
+  deviceModule =
+    { name, ... }:
+    {
+      options = {
+        enable = mkEnableOption "managing this device in adbhub" // {
+          default = true;
+        };
+
+        match = mkOption {
+          type = types.str;
+          default = name;
+          description = "Case-insensitive substring of serial, model, product, or device codename.";
+        };
+
+        label = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = "Optional display label for the web UI and PWA icon badges.";
+        };
+
+        preferUsb = mkOption {
+          type = types.bool;
+          default = true;
+          description = "Prefer USB transport when the device is connected more than once.";
+        };
+
+        connect = mkOption {
+          type = types.coercedTo types.str lib.singleton (types.listOf types.str);
+          default = [ ];
+          description = "Ordered adb connect fallback targets (Wi-Fi ADB, reverse SSH tunnels).";
+        };
+
+        declaroidConfig = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = "Optional per-device declaroid config path.";
+        };
+
+        proxy = {
+          enable = mkEnableOption "direct ADB TCP proxy for this device" // {
+            default = true;
+          };
+
+          port = mkOption {
+            type = types.nullOr types.port;
+            default = null;
+            description = "TCP port that remote clients `adb connect` to.";
+          };
+
+          address = mkOption {
+            type = types.nullOr types.str;
+            default = null;
+            description = "Bind address for the proxy listener.";
+          };
+
+          interfaces = mkOption {
+            type = types.listOf types.str;
+            default = [ ];
+            description = "Network interfaces to bind with SO_BINDTODEVICE.";
+          };
+
+          openFirewall = mkOption {
+            type = types.bool;
+            default = false;
+            description = "Open proxy port in the firewall.";
+          };
+        };
+
+        reverseTunnel = {
+          port = mkOption {
+            type = types.nullOr types.port;
+            default = null;
+            description = "Loopback port accepted for the device's reverse SSH tunnel.";
+          };
+
+          authorizedKeys = mkOption {
+            type = types.listOf types.str;
+            default = [ ];
+            description = "SSH public keys allowed to open the reverse tunnel.";
+          };
+        };
+      };
+    };
+
+  enabledDevices = filterAttrs (_: d: d.enable) cfg.devices;
+  tunnelDevices = filterAttrs (_: d: d.reverseTunnel.port != null) enabledDevices;
+  tunnelUser = name: "adb-tunnel-${name}";
+  needsNetRaw = lib.any (d: d.proxy.interfaces != [ ]) (lib.attrValues enabledDevices);
+
+  configFile = tomlFormat.generate "adbhub.toml" (
+    {
+      inherit (cfg) listen;
+      adb_addr = cfg.adbAddr;
+      connect_interval = cfg.connectInterval;
+      scrcpy_server_jar = "${cfg.scrcpyPackage}/share/scrcpy/scrcpy-server";
+      scrcpy_server_version = cfg.scrcpyPackage.version;
+      declaroid_bin = cfg.declaroidBin;
+      cache_dir = cfg.cacheDir;
+      devices = lib.mapAttrs (
+        _: d:
+        {
+          match_str = d.match;
+          prefer_usb = d.preferUsb;
+          inherit (d) connect;
+        }
+        // lib.optionalAttrs (d.label != null) { inherit (d) label; }
+        // lib.optionalAttrs (d.declaroidConfig != null) { declaroid_config = d.declaroidConfig; }
+        // lib.optionalAttrs (d.proxy.enable && d.proxy.port != null) {
+          proxy = {
+            enable = true;
+            port = d.proxy.port;
+            interfaces = d.proxy.interfaces;
+          }
+          // lib.optionalAttrs (d.proxy.address != null) { address = d.proxy.address; };
+        }
+      ) enabledDevices;
+    }
+    // lib.optionalAttrs (cfg.authorizedKeysFile != null) {
+      authorized_keys_file = cfg.authorizedKeysFile;
+    }
+    // lib.optionalAttrs (cfg.helperApk != null) {
+      helper_apk = cfg.helperApk;
+    }
+    // lib.optionalAttrs (cfg.declaroidConfig != null) {
+      declaroid_config = cfg.declaroidConfig;
+    }
+  );
+in
+{
+  options.services.adbhub = {
+    enable = mkEnableOption "adbhub ADB device hub, proxy, and web UI";
+
+    package = mkOption {
+      type = types.package;
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.adbhub;
+      description = "The adbhub package to run.";
+    };
+
+    adbPackage = lib.mkPackageOption pkgs "android-tools" { };
+    scrcpyPackage = lib.mkPackageOption pkgs "scrcpy" { };
+
+    user = mkOption {
+      type = types.str;
+      default = "adb";
+      description = "User that runs adb-server and adbhub (needs USB access and ~/.android/adbkey).";
+    };
+
+    manageAdbServer = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Whether to manage adb-server.service on this host.";
+    };
+
+    listen = mkOption {
+      type = types.str;
+      default = "127.0.0.1:8080";
+      description = "HTTP/WebSocket listen address for adbhub.";
+    };
+
+    adbAddr = mkOption {
+      type = types.str;
+      default = "127.0.0.1:5037";
+      description = "Address of the host adb-server.";
+    };
+
+    authorizedKeysFile = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Path to adb_keys file authorizing remote ADB proxy clients.";
+    };
+
+    connectInterval = mkOption {
+      type = types.ints.positive;
+      default = 30;
+      description = "Seconds between background reconnect checks for devices with connect targets.";
+    };
+
+    helperApk = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Optional path to scrapps-helper.apk for rich app labels and adaptive icons.";
+    };
+
+    declaroidBin = mkOption {
+      type = types.str;
+      default = "declaroid";
+      description = "Path or name of the declaroid binary.";
+    };
+
+    declaroidConfig = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Default declaroid config file path.";
+    };
+
+    cacheDir = mkOption {
+      type = types.str;
+      default = "/var/cache/adbhub";
+      description = "Directory used to cache device app lists and PNG icons.";
+    };
+
+    devices = mkOption {
+      type = types.attrsOf (types.submodule deviceModule);
+      default = { };
+      description = "Devices managed and optionally proxied by adbhub.";
+    };
+  };
+
+  config = mkIf cfg.enable (mkMerge [
+    {
+      systemd.services =
+        lib.optionalAttrs cfg.manageAdbServer {
+          adb-server = {
+            description = "ADB server";
+            wantedBy = [ "multi-user.target" ];
+            after = [ "network.target" ];
+            serviceConfig = {
+              User = cfg.user;
+              ExecStartPre = "-${adb} kill-server";
+              ExecStart = "${adb} -L tcp:5037 nodaemon server";
+              Restart = "always";
+              RestartSec = 2;
+            };
+          };
+        }
+        // {
+          adbhub = {
+            description = "adbhub ADB device hub and web UI";
+            wantedBy = [ "multi-user.target" ];
+            after = [ "network-online.target" ] ++ lib.optional cfg.manageAdbServer "adb-server.service";
+            wants = [ "network-online.target" ];
+            requires = lib.optional cfg.manageAdbServer "adb-server.service";
+            serviceConfig = {
+              User = cfg.user;
+              CacheDirectory = "adbhub";
+              ExecStart = "${lib.getExe cfg.package} serve --config ${configFile}";
+              Restart = "always";
+              RestartSec = 3;
+              AmbientCapabilities = lib.optional needsNetRaw "CAP_NET_RAW";
+            };
+          };
+        };
+    }
+
+    (mkIf (tunnelDevices != { }) {
+      users.groups = mapAttrs' (name: _: nameValuePair (tunnelUser name) { }) tunnelDevices;
+      users.users = mapAttrs' (
+        name: d:
+        nameValuePair (tunnelUser name) {
+          isSystemUser = true;
+          group = tunnelUser name;
+          home = "/var/empty";
+          shell = "${pkgs.shadow}/bin/nologin";
+          openssh.authorizedKeys.keys = map (
+            key:
+            ''restrict,port-forwarding,permitlisten="127.0.0.1:${toString d.reverseTunnel.port}",command="${pkgs.coreutils}/bin/false" ''
+            + key
+          ) d.reverseTunnel.authorizedKeys;
+        }
+      ) tunnelDevices;
+
+      services.openssh.extraConfig = lib.mkAfter (
+        lib.concatMapStrings (name: ''
+          Match User ${tunnelUser name}
+            AuthenticationMethods publickey
+            PasswordAuthentication no
+            KbdInteractiveAuthentication no
+            AllowTcpForwarding remote
+            GatewayPorts no
+            AllowStreamLocalForwarding no
+            AllowAgentForwarding no
+            X11Forwarding no
+            PermitTunnel no
+            PermitTTY no
+            PermitUserRC no
+        '') (lib.attrNames tunnelDevices)
+      );
+    })
+
+    {
+      networking.firewall = mkMerge (
+        lib.mapAttrsToList (
+          _: d:
+          mkIf (d.proxy.enable && d.proxy.port != null && d.proxy.openFirewall) (
+            if d.proxy.interfaces == [ ] then
+              { allowedTCPPorts = [ d.proxy.port ]; }
+            else
+              {
+                interfaces = lib.genAttrs d.proxy.interfaces (_: {
+                  allowedTCPPorts = [ d.proxy.port ];
+                });
+              }
+          )
+        ) enabledDevices
+      );
+    }
+  ]);
+}

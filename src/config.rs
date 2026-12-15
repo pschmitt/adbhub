@@ -1,0 +1,166 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// HTTP/WebSocket listen address for the web UI and API.
+    pub listen: String,
+    /// Address of the host's adb-server (e.g. `127.0.0.1:5037`).
+    pub adb_addr: String,
+    /// Optional path to `adb_keys` (adbkey.pub lines) for proxy authentication.
+    pub authorized_keys_file: Option<PathBuf>,
+    /// Seconds between background reconnect attempts for devices with `connect` targets.
+    pub connect_interval: u64,
+    /// Path to `scrcpy-server` jar (auto-detected from common paths if unset).
+    pub scrcpy_server_jar: Option<PathBuf>,
+    /// Version string passed to `com.genymobile.scrcpy.Server` (e.g. `"3.1"`).
+    pub scrcpy_server_version: String,
+    /// Optional path to a `scrapps-helper.apk` for rich app labels and adaptive icons.
+    pub helper_apk: Option<PathBuf>,
+    /// Path to the `declaroid` executable.
+    pub declaroid_bin: String,
+    /// Default declaroid config path (can be overridden per device).
+    pub declaroid_config: Option<PathBuf>,
+    /// Cache directory for app lists and icons.
+    pub cache_dir: PathBuf,
+    /// Optional directory serving the web UI from disk instead of embedded assets.
+    pub web_dir: Option<PathBuf>,
+    /// Named devices managed by this hub.
+    pub devices: BTreeMap<String, DeviceConfig>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            listen: "127.0.0.1:8080".to_owned(),
+            adb_addr: "127.0.0.1:5037".to_owned(),
+            authorized_keys_file: None,
+            connect_interval: 30,
+            scrcpy_server_jar: None,
+            scrcpy_server_version: "3.1".to_owned(),
+            helper_apk: None,
+            declaroid_bin: "declaroid".to_owned(),
+            declaroid_config: None,
+            cache_dir: PathBuf::from("/var/cache/adbhub"),
+            web_dir: None,
+            devices: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceConfig {
+    /// Case-insensitive substring of serial, model, product, or device codename.
+    pub match_str: String,
+    /// Optional display label for UI and PWA icon badges.
+    pub label: Option<String>,
+    /// Prefer USB transport over TCP when both exist.
+    pub prefer_usb: bool,
+    /// Ordered `adb connect` fallback targets (Wi-Fi ADB, reverse SSH tunnels).
+    pub connect: Vec<String>,
+    /// Direct ADB TCP proxy settings.
+    pub proxy: Option<ProxyConfig>,
+    /// Optional per-device declaroid config override.
+    pub declaroid_config: Option<PathBuf>,
+}
+
+impl Default for DeviceConfig {
+    fn default() -> Self {
+        Self {
+            match_str: String::new(),
+            label: None,
+            prefer_usb: true,
+            connect: Vec::new(),
+            proxy: None,
+            declaroid_config: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProxyConfig {
+    pub enable: bool,
+    pub port: u16,
+    /// Bind address (e.g. `0.0.0.0`, `127.0.0.1`). If `None` and `interfaces` is empty, defaults to `0.0.0.0`.
+    pub address: Option<String>,
+    /// Optional interface names for `SO_BINDTODEVICE`.
+    pub interfaces: Vec<String>,
+}
+
+impl Default for ProxyConfig {
+    fn default() -> Self {
+        Self {
+            enable: true,
+            port: 15555,
+            address: None,
+            interfaces: Vec::new(),
+        }
+    }
+}
+
+impl ProxyConfig {
+    pub fn listen_specs(&self) -> Vec<String> {
+        let mut specs = Vec::new();
+        if let Some(addr) = &self.address {
+            specs.push(format!("{addr}:{}", self.port));
+        } else if self.interfaces.is_empty() {
+            specs.push(format!("0.0.0.0:{}", self.port));
+        }
+        for iface in &self.interfaces {
+            specs.push(format!("%{iface}:{}", self.port));
+        }
+        specs
+    }
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Self> {
+        let raw = std::fs::read_to_string(path)
+            .with_context(|| format!("reading config file {}", path.display()))?;
+        let mut cfg: Self = toml::from_str(&raw)
+            .with_context(|| format!("parsing TOML config {}", path.display()))?;
+        for (name, dev) in &mut cfg.devices {
+            if dev.match_str.is_empty() {
+                dev.match_str = name.clone();
+            }
+        }
+        Ok(cfg)
+    }
+
+    pub fn own_proxy_ports(&self) -> Vec<u16> {
+        self.devices
+            .values()
+            .filter_map(|d| d.proxy.as_ref().filter(|p| p.enable).map(|p| p.port))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_minimal_toml() {
+        let raw = r#"
+            listen = "127.0.0.1:9090"
+            [devices.zf10]
+            match_str = "ASUS_AI2302"
+            [devices.zf10.proxy]
+            port = 15555
+        "#;
+        let cfg: Config = toml::from_str(raw).unwrap();
+        assert_eq!(cfg.listen, "127.0.0.1:9090");
+        let dev = cfg.devices.get("zf10").unwrap();
+        assert_eq!(dev.match_str, "ASUS_AI2302");
+        assert_eq!(
+            dev.proxy.as_ref().unwrap().listen_specs(),
+            vec!["0.0.0.0:15555"]
+        );
+    }
+}

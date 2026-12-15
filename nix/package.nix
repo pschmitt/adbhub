@@ -1,0 +1,75 @@
+{
+  lib,
+  runCommand,
+  craneLib,
+  adbhub-web,
+}:
+let
+  cargoToml = lib.importTOML ../Cargo.toml;
+  inherit (cargoToml.package) version;
+
+  normalizedContents =
+    file:
+    builtins.replaceStrings
+      [ "name = \"adbhub\"\nversion = \"${version}\"" ]
+      [ "name = \"adbhub\"\nversion = \"0.0.0\"" ]
+      (builtins.readFile file);
+  normalized = file: builtins.toFile (baseNameOf file) (normalizedContents file);
+  depsLock = normalized ../Cargo.lock;
+
+  common = {
+    pname = "adbhub";
+    inherit version src;
+    strictDeps = true;
+    cargoVendorDir = craneLib.vendorCargoDeps {
+      cargoLockContents = normalizedContents ../Cargo.lock;
+    };
+    cargoExtraArgs = "--locked";
+  };
+
+  depsSrc = runCommand "adbhub-deps-src" { } ''
+    mkdir -p $out/src
+    cp ${normalized ../Cargo.toml} $out/Cargo.toml
+    cp ${depsLock} $out/Cargo.lock
+    echo 'fn main() {}' > $out/src/main.rs
+  '';
+
+  deps = craneLib.buildDepsOnly (
+    builtins.removeAttrs common [ "src" ]
+    // {
+      pname = "adbhub-deps";
+      version = "0";
+      dummySrc = depsSrc;
+    }
+  );
+
+  src = lib.fileset.toSource {
+    root = ./..;
+    fileset = lib.fileset.unions [
+      ../Cargo.toml
+      ../Cargo.lock
+      ../src
+      ../assets/logo.svg
+      ../web/dist/.gitkeep
+    ];
+  };
+in
+craneLib.buildPackage (
+  common
+  // {
+    cargoArtifacts = deps;
+    doCheck = true;
+
+    preBuild = ''
+      mkdir -p web/dist
+      cp -r ${adbhub-web}/. web/dist/
+    '';
+
+    meta = {
+      description = "ADB device hub: TCP proxy, WebCodecs scrcpy UI, PWA remote apps, declaroid integration, and CLI/TUI";
+      homepage = "https://github.com/pschmitt/adbhub";
+      license = lib.licenses.gpl3Only;
+      mainProgram = "adbhub";
+    };
+  }
+)

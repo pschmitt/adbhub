@@ -1,0 +1,97 @@
+<p align="center">
+  <img src="assets/logo.svg" width="128" alt="adbhub logo">
+</p>
+
+<p align="center">
+  <a href="https://build.brkn.lol/badge/adbhub"><img src="https://build.brkn.lol/badge/adbhub.svg" alt="circus"></a>
+</p>
+
+<h1 align="center">adbhub</h1>
+
+<p align="center">
+  ADB device hub: TCP proxy, WebCodecs scrcpy UI, PWA remote apps, declaroid
+  integration, and CLI/TUI backed by a single host ADB server.
+</p>
+
+`adbhub` connects to the host's existing `adb` server (`127.0.0.1:5037`) and
+exposes every attached phone or tablet through one daemon. Other machines can
+`adb connect` through its direct ADB protocol proxy, browsers can mirror
+screens and launch individual remote apps as installable PWAs (WebAPKs on
+Android), and `declaroid` plans and applies run from the same UI or CLI.
+
+## Features
+
+- **Direct ADB TCP proxy**: exposes matched devices on TCP ports or network
+  interfaces (`CNXN`, `AUTH` with `adbkey.pub` authorization, `OPEN`/`WRTE`/
+  `OKAY`/`CLSE` stream relay) without enabling adb-over-TCP on the device, with
+  USB preference and Wi-Fi/tunnel reconnect targets. See [Proxy](docs/proxy.md).
+- **WebCodecs scrcpy UI**: hardware-decoded H.264/H.265 mirroring over
+  WebSockets with touch, keyboard, clipboard, and navigation controls, embedded
+  in the binary. See [Architecture](docs/architecture.md).
+- **PWA remote apps**: lists launchable apps and icons on each device, opens
+  any app in its own scrcpy virtual display, and serves per-app
+  `manifest.webmanifest` and badged icons so Android Chrome installs each
+  remote app as a standalone WebAPK in the launcher. See
+  [Remote apps](docs/remote-apps.md).
+- **Declaroid integration**: runs `declaroid devices`, `diff`, and `apply`
+  against managed devices and streams plan and apply output to the Web UI and
+  CLI. See [Declaroid](docs/declaroid.md).
+- **CLI and TUI**: thin client over the HTTP/WebSocket API for listing devices,
+  browsing apps, running declaroid, and monitoring the fleet in a `ratatui`
+  terminal dashboard. See [CLI and TUI](docs/cli.md).
+- **NixOS module**: configures the daemon, `adb-server`, per-device proxy
+  ports, reverse SSH tunnel accounts, and firewall rules declaratively. See
+  [NixOS](docs/nix.md).
+
+## Install
+
+Add the flake input and enable the NixOS module (see [NixOS](docs/nix.md) for
+all options):
+
+```nix
+{
+  inputs.adbhub.url = "github:pschmitt/adbhub";
+
+  services.adbhub = {
+    enable = true;
+    devices.phone = {
+      match = "Pixel";
+      proxy.port = 15555;
+    };
+  };
+}
+```
+
+Or run directly with Nix:
+
+```sh
+nix run github:pschmitt/adbhub -- --help
+```
+
+## Quick start
+
+```sh
+adbhub serve --config adbhub.toml             # start daemon, proxies and web UI
+adbhub devices                                # list devices via the daemon API
+adbhub apps phone                             # list launchable apps on a device
+adbhub declaroid diff phone                   # check declaroid drift
+adbhub tui                                    # open the terminal dashboard
+```
+
+Open `http://127.0.0.1:8080` in a browser to mirror devices or install remote
+apps as PWAs.
+
+## Documentation
+
+| Topic | |
+|---|---|
+| [Architecture](docs/architecture.md) | Daemon layout, ADB server protocol, WebCodecs scrcpy streaming |
+| [Proxy](docs/proxy.md) | Direct ADB TCP proxy, key auth, reconnect targets, reverse SSH tunnels |
+| [Remote apps](docs/remote-apps.md) | Virtual displays, per-app PWA manifests, Android WebAPK installation |
+| [Declaroid](docs/declaroid.md) | Declarative app provisioning integration and streaming logs |
+| [CLI and TUI](docs/cli.md) | Subcommands, environment variables, terminal dashboard keybindings |
+| [NixOS](docs/nix.md) | Flake outputs, `services.adbhub` module options, nginx reverse proxy |
+
+## License
+
+GPL-3.0-only. See [LICENSE](LICENSE).
