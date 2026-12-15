@@ -1,0 +1,457 @@
+import type { ComponentChildren, JSX } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
+import "./Dashboard.css";
+
+/** The slice of a device the dashboard needs (see `DeviceView` in App.tsx). */
+export interface DashDevice {
+  id: string;
+  label: string;
+  online: boolean;
+  state: string;
+  transport: string | null;
+  transports?: string[];
+  form_factor?: string;
+  image_url?: string | null;
+  model: string | null;
+  proxy_port: number | null;
+  connect_targets: string[];
+}
+
+export type DashTab = "screen" | "shell" | "apps";
+
+interface Props {
+  devices: DashDevice[];
+  backend: "connecting" | "online" | "offline";
+  sidebarOpen: boolean;
+  onToggleSidebar: () => void;
+  onOpen: (id: string, tab: DashTab) => void;
+  onInfo: (id: string) => void;
+  onReconnect: (id: string, label: string) => void;
+  onPair: () => void;
+  onSearch: () => void;
+  renderTransport: (kind: string) => JSX.Element;
+}
+
+interface Glance {
+  battery_level?: number;
+  charging?: boolean;
+  temperature?: number;
+  screen_on?: boolean;
+}
+
+const SVG = {
+  width: 15,
+  height: 15,
+  viewBox: "0 0 24 24",
+  fill: "none",
+  stroke: "currentColor",
+  "stroke-width": 2,
+  "stroke-linecap": "round" as const,
+  "stroke-linejoin": "round" as const,
+};
+
+const ICONS = {
+  screen: (
+    <>
+      <rect x="5" y="2" width="14" height="20" rx="2" />
+      <path d="M12 18h.01" />
+    </>
+  ),
+  shell: (
+    <>
+      <path d="m4 17 6-6-6-6" />
+      <path d="M12 19h8" />
+    </>
+  ),
+  apps: (
+    <>
+      <rect x="3" y="3" width="7" height="7" rx="1.5" />
+      <rect x="14" y="3" width="7" height="7" rx="1.5" />
+      <rect x="14" y="14" width="7" height="7" rx="1.5" />
+      <rect x="3" y="14" width="7" height="7" rx="1.5" />
+    </>
+  ),
+  info: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v5M12 8h.01" />
+    </>
+  ),
+  refresh: <path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5" />,
+  plus: <path d="M12 5v14M5 12h14" />,
+  search: (
+    <>
+      <circle cx="11" cy="11" r="7" />
+      <path d="m20 20-3.5-3.5" />
+    </>
+  ),
+  sidebar: (
+    <>
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      <path d="M9 3v18" />
+    </>
+  ),
+  moon: <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />,
+  bolt: <path d="M13 2 4 14h7l-1 8 9-12h-7z" />,
+  tablet: (
+    <>
+      <rect x="4" y="2" width="16" height="20" rx="2.5" />
+      <path d="M12 18h.01" />
+    </>
+  ),
+  phone: (
+    <>
+      <rect x="6" y="2" width="12" height="20" rx="2.5" />
+      <path d="M12 18h.01" />
+    </>
+  ),
+  offline: (
+    <>
+      <path d="M2 2l20 20" />
+      <path d="M5 12.55a11 11 0 0 1 5.17-2.39M10.71 5.05A16 16 0 0 1 22.58 9M1.42 9a15.9 15.9 0 0 1 4.7-2.88M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01" />
+    </>
+  ),
+};
+
+function Icon({ name, size = 15 }: { name: keyof typeof ICONS; size?: number }) {
+  return (
+    <svg {...SVG} width={size} height={size}>
+      {ICONS[name]}
+    </svg>
+  );
+}
+
+const GLANCE_EVERY = 30_000;
+const SHOT_EVERY = 10_000;
+
+/** Run `fn` now (after `delay`) and then `every` ms after each run ends. */
+function useLoop(fn: () => Promise<void>, every: number, delay: number, enabled: boolean) {
+  const ref = useRef(fn);
+  ref.current = fn;
+  useEffect(() => {
+    if (!enabled) return;
+    let stopped = false;
+    let timer: number | undefined;
+    const tick = async () => {
+      try {
+        await ref.current();
+      } catch {
+        // The next round tries again.
+      }
+      if (!stopped) timer = window.setTimeout(tick, every);
+    };
+    timer = window.setTimeout(tick, delay);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [enabled, every, delay]);
+}
+
+type Shot = { url: string | null; off: boolean };
+
+function BatteryChip({ glance }: { glance: Glance }) {
+  if (glance.battery_level === undefined) return null;
+  const level = glance.battery_level;
+  const cls = glance.charging ? "charging" : level <= 15 ? "low" : "";
+  return (
+    <span class={`dash-battery ${cls}`} title={glance.charging ? "Charging" : "On battery"}>
+      <span class="dash-battery-body">
+        <span class="dash-battery-fill" style={{ width: `${level}%` }} />
+      </span>
+      <span>{level}%</span>
+      {glance.charging && <Icon name="bolt" size={12} />}
+    </span>
+  );
+}
+
+function Placeholder({ device, children }: { device: DashDevice; children?: ComponentChildren }) {
+  return (
+    <div class="dash-ph">
+      {device.image_url && <img class="dash-ph-photo" src={device.image_url} alt="" />}
+      <div class="dash-ph-msg">{children}</div>
+    </div>
+  );
+}
+
+function DeviceCard({
+  device,
+  index,
+  visible,
+  onOpen,
+  onInfo,
+  onReconnect,
+  renderTransport,
+}: {
+  device: DashDevice;
+  index: number;
+  visible: boolean;
+  onOpen: Props["onOpen"];
+  onInfo: Props["onInfo"];
+  onReconnect: Props["onReconnect"];
+  renderTransport: Props["renderTransport"];
+}) {
+  const [glance, setGlance] = useState<Glance>({});
+  const [shot, setShot] = useState<Shot>({ url: null, off: false });
+  const [loaded, setLoaded] = useState(false);
+  const urlRef = useRef<string | null>(null);
+  const alive = useRef(true);
+  const id = encodeURIComponent(device.id);
+  const active = device.online && visible;
+
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+    };
+  }, []);
+
+  // A device that went offline drops its stale picture.
+  useEffect(() => {
+    if (device.online) return;
+    if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+    urlRef.current = null;
+    setShot({ url: null, off: false });
+    setGlance({});
+    setLoaded(false);
+  }, [device.online]);
+
+  useLoop(
+    async () => {
+      const res = await fetch(`/api/devices/${id}/glance`);
+      if (res.ok && alive.current) setGlance((await res.json()) as Glance);
+    },
+    GLANCE_EVERY,
+    index * 250,
+    active,
+  );
+
+  // Staggered, so the devices are not all captured in the same second.
+  useLoop(
+    async () => {
+      const res = await fetch(`/api/devices/${id}/screenshot`);
+      if (!alive.current) return;
+      if (res.status === 409) {
+        setShot((s) => ({ ...s, off: true }));
+        return;
+      }
+      if (!res.ok) return;
+      const url = URL.createObjectURL(await res.blob());
+      if (!alive.current) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      const old = urlRef.current;
+      urlRef.current = url;
+      setShot({ url, off: false });
+      if (old) window.setTimeout(() => URL.revokeObjectURL(old), 1000);
+    },
+    SHOT_EVERY,
+    300 + index * 700,
+    active,
+  );
+
+  const transports =
+    device.transports && device.transports.length > 0
+      ? device.transports
+      : device.transport
+        ? [device.transport]
+        : [];
+  const kind = device.form_factor === "tablet" ? "tablet" : "phone";
+
+  return (
+    <article class={device.online ? "dash-card online" : "dash-card"}>
+      <button
+        class="dash-shot"
+        disabled={!device.online}
+        title={device.online ? `Open the screen of ${device.label}` : `${device.label} is offline`}
+        onClick={() => onOpen(device.id, "screen")}
+      >
+        {!device.online ? (
+          <Placeholder device={device}>
+            <Icon name="offline" size={22} />
+            <span>{device.state === "offline" ? "Offline" : device.state}</span>
+          </Placeholder>
+        ) : shot.off ? (
+          <Placeholder device={device}>
+            <Icon name="moon" size={22} />
+            <span>Screen off</span>
+          </Placeholder>
+        ) : shot.url ? (
+          <img
+            class={loaded ? "dash-img loaded" : "dash-img"}
+            src={shot.url}
+            alt={`Screen of ${device.label}`}
+            onLoad={() => setLoaded(true)}
+          />
+        ) : (
+          <div class="dash-ph dash-loading">
+            <span class="dash-shimmer" />
+          </div>
+        )}
+        <span class="dash-badges">
+          <span class={device.online ? "dash-state online" : "dash-state"}>
+            <span class="dash-dot" />
+            {device.online ? "Online" : "Offline"}
+          </span>
+          {device.online && <BatteryChip glance={glance} />}
+        </span>
+        {device.online && (
+          <span class="dash-play" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+              <path d="m7 4 13 8-13 8z" />
+            </svg>
+          </span>
+        )}
+      </button>
+      <div class="dash-body">
+        <div class="dash-title">
+          <span class="dash-avatar">
+            {device.image_url ? <img src={device.image_url} alt="" /> : <Icon name={kind} size={18} />}
+          </span>
+          <div class="dash-names">
+            <strong>{device.label}</strong>
+            <span>{device.model ?? device.id}</span>
+          </div>
+        </div>
+        <div class="dash-chips">
+          {device.online &&
+            transports.map((t) => (
+              <span key={t} class="dash-chip">
+                {renderTransport(t)}
+                {t}
+              </span>
+            ))}
+          {device.proxy_port && <span class="dash-chip">:{device.proxy_port}</span>}
+          {glance.temperature !== undefined && device.online && (
+            <span class="dash-chip">{glance.temperature.toFixed(1)} °C</span>
+          )}
+        </div>
+        <div class="dash-actions">
+          {device.online ? (
+            <>
+              <button class="btn primary" onClick={() => onOpen(device.id, "screen")}>
+                <Icon name="screen" />
+                Open screen
+              </button>
+              <button class="btn" onClick={() => onOpen(device.id, "shell")}>
+                <Icon name="shell" />
+                Shell
+              </button>
+              <button class="btn" onClick={() => onOpen(device.id, "apps")}>
+                <Icon name="apps" />
+                Apps
+              </button>
+              <button class="btn" onClick={() => onInfo(device.id)}>
+                <Icon name="info" />
+                Info
+              </button>
+            </>
+          ) : device.connect_targets.length > 0 ? (
+            <button class="btn primary" onClick={() => onReconnect(device.id, device.label)}>
+              <Icon name="refresh" />
+              Reconnect
+            </button>
+          ) : (
+            <span class="dash-hint">Plug in the device over USB to bring it online.</span>
+          )}
+        </div>
+      </div>
+    </article>
+  );
+}
+
+const BACKEND_TEXT = {
+  connecting: "Connecting to adbhub…",
+  online: "adbhub is online",
+  offline: "adbhub is offline, reconnecting…",
+};
+
+export function Dashboard({
+  devices,
+  backend,
+  sidebarOpen,
+  onToggleSidebar,
+  onOpen,
+  onInfo,
+  onReconnect,
+  onPair,
+  onSearch,
+  renderTransport,
+}: Props) {
+  const [visible, setVisible] = useState(!document.hidden);
+  useEffect(() => {
+    const on = () => setVisible(!document.hidden);
+    document.addEventListener("visibilitychange", on);
+    return () => document.removeEventListener("visibilitychange", on);
+  }, []);
+  const online = devices.filter((d) => d.online).length;
+  // Online devices first, in their usual order.
+  const sorted = [...devices].sort((a, b) => Number(b.online) - Number(a.online));
+
+  return (
+    <>
+      <header class="topbar">
+        <div class="topbar-left">
+          <button
+            class="btn icon-only sidebar-toggle"
+            title={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+            onClick={onToggleSidebar}
+          >
+            <Icon name="sidebar" size={16} />
+          </button>
+          <h1 class="dash-heading">Dashboard</h1>
+        </div>
+        <div class="topbar-right">
+          <button class="btn icon-only" title="Search actions, apps and devices (Ctrl+K)" onClick={onSearch}>
+            <Icon name="search" size={16} />
+          </button>
+        </div>
+      </header>
+      <section class="stage">
+        <div class="stage-scroll dash">
+          <div class="dash-summary">
+            <span class="dash-count">
+              <strong>{online}</strong>
+              <span>/ {devices.length} online</span>
+            </span>
+            <span class={`dash-backend ${backend}`} title={BACKEND_TEXT[backend]}>
+              <span class="dash-dot" />
+              {BACKEND_TEXT[backend]}
+            </span>
+            <button class="btn dash-pair" onClick={onPair}>
+              <Icon name="plus" />
+              Connect or pair
+            </button>
+          </div>
+          {devices.length === 0 ? (
+            <div class="empty-state">
+              <strong>No devices yet</strong>
+              <span>Plug in a phone or tablet, or pair one over Wi-Fi.</span>
+              <button class="btn primary" onClick={onPair}>
+                <Icon name="plus" />
+                Connect or pair
+              </button>
+            </div>
+          ) : (
+            <div class="dash-grid">
+              {sorted.map((d, i) => (
+                <DeviceCard
+                  key={d.id}
+                  device={d}
+                  index={i}
+                  visible={visible}
+                  onOpen={onOpen}
+                  onInfo={onInfo}
+                  onReconnect={onReconnect}
+                  renderTransport={renderTransport}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+    </>
+  );
+}

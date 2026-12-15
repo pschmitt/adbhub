@@ -7,6 +7,7 @@ import {
   type AdminRequest,
 } from "./components/AppAdmin";
 import { CommandPalette, PaletteEntry } from "./components/CommandPalette";
+import { Dashboard } from "./components/Dashboard";
 import { DeviceInfo } from "./components/DeviceInfo";
 import { DeclaroidPanel } from "./components/DeclaroidPanel";
 import { InstallSheet } from "./components/InstallSheet";
@@ -365,6 +366,14 @@ const MENU_ICONS: Record<string, JSX.Element> = {
     </>
   ),
   plus: <path d="M12 5v14M5 12h14" />,
+  dashboard: (
+    <>
+      <rect x="3" y="3" width="7" height="9" rx="1.5" />
+      <rect x="14" y="3" width="7" height="5" rx="1.5" />
+      <rect x="14" y="12" width="7" height="9" rx="1.5" />
+      <rect x="3" y="16" width="7" height="5" rx="1.5" />
+    </>
+  ),
   sidebar: (
     <>
       <rect x="3" y="3" width="18" height="18" rx="2" />
@@ -467,6 +476,11 @@ function parseDeviceRoute(): { device: string; tab: Tab; app: string | null } | 
   return { device: decodeURIComponent(m[1]), tab, app };
 }
 
+/** `/` and `/dashboard` are the dashboard; deep links select a device. */
+function isDashboardPath(): boolean {
+  return /^\/(dashboard)?\/?$/.test(window.location.pathname);
+}
+
 function routePath(device: string, tab: Tab, app: string | null): string {
   const base = `/device/${encodeURIComponent(device)}/${tab}`;
   return app ? `${base}/${encodeURIComponent(app)}` : base;
@@ -509,6 +523,8 @@ export function App() {
   const initialRoute = parseDeviceRoute();
   const [devices, setDevices] = useState<DeviceView[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(initialRoute?.device ?? null);
+  // The dashboard is the landing view unless the URL selects a device.
+  const [dashboard, setDashboard] = useState(!initialRoute);
   const [tab, setTab] = useState<Tab>(initialRoute?.tab ?? "screen");
   // App list and the device it belongs to: never show one device's apps
   // (and request their icons) while another device is selected.
@@ -712,22 +728,32 @@ export function App() {
   // Keep the URL in step with device, tab and opened app, so a reload lands
   // on the same view. Opening an app pushes a history entry (Back closes it).
   useEffect(() => {
-    if (selectedId) {
+    if (dashboard) {
+      if (window.location.pathname !== "/dashboard") {
+        // The bare `/` start URL is replaced; later visits push, so Back works.
+        if (window.location.pathname === "/") window.history.replaceState(null, "", "/dashboard");
+        else window.history.pushState(null, "", "/dashboard");
+      }
+    } else if (selectedId) {
       const targetPath = activeRemoteApp
         ? routePath(selectedId, "apps", activeRemoteApp)
         : routePath(selectedId, tab, null);
       if (window.location.pathname !== targetPath) {
-        const opening = activeRemoteApp && !parseDeviceRoute()?.app;
+        const opening = (activeRemoteApp && !parseDeviceRoute()?.app) || !parseDeviceRoute();
         if (opening) window.history.pushState(null, "", targetPath);
         else window.history.replaceState(null, "", targetPath);
       }
     }
-  }, [selectedId, tab, activeRemoteApp]);
+  }, [dashboard, selectedId, tab, activeRemoteApp]);
 
   useEffect(() => {
     const onPop = () => {
       const route = parseDeviceRoute();
-      if (!route) return;
+      if (!route) {
+        if (isDashboardPath()) setDashboard(true);
+        return;
+      }
+      setDashboard(false);
       setSelectedId(route.device);
       setTab(route.tab);
       setActiveRemoteApp(route.app);
@@ -767,6 +793,7 @@ export function App() {
   };
 
   const selectDevice = (id: string) => {
+    setDashboard(false);
     setSelectedId(id);
     setActiveRemoteApp(null);
     setCmdStatus(null);
@@ -781,9 +808,23 @@ export function App() {
 
   const installable = useInstallable();
 
+  const openFromDashboard = (id: string, t: Tab) => {
+    selectDevice(id);
+    setTab(t);
+  };
+
   const paletteEntries = (): PaletteEntry[] => {
     const out: PaletteEntry[] = [];
     const icon = (name: keyof typeof MENU_ICONS) => <MenuIcon name={name} />;
+    out.push({
+      id: "go:dashboard",
+      section: "Go to",
+      label: "Dashboard",
+      keywords: "overview home devices grid",
+      hint: dashboard ? "current" : undefined,
+      icon: icon("dashboard"),
+      run: () => setDashboard(true),
+    });
     const dev = selected;
     if (dev) {
       for (const t of TABS) {
@@ -795,6 +836,7 @@ export function App() {
           hint: tab === t.id ? "current" : undefined,
           icon: t.icon,
           run: () => {
+            setDashboard(false);
             setTab(t.id);
             if (t.id === "screen" || t.id === "shell") setActiveRemoteApp(null);
           },
@@ -940,13 +982,29 @@ export function App() {
           </button>
         </div>
         <div class="device-list">
+          <button
+            class={dashboard ? "device-item active" : "device-item"}
+            onClick={() => setDashboard(true)}
+          >
+            <div class="device-avatar">
+              <MenuIcon name="dashboard" />
+            </div>
+            <div class="device-info">
+              <span class="device-label">Dashboard</span>
+              <div class="device-meta">
+                <span>
+                  {devices.filter((d) => d.online).length}/{devices.length} online
+                </span>
+              </div>
+            </div>
+          </button>
           {devices.length === 0 && (
             <div class="device-meta">No devices on adb-server.</div>
           )}
           {devices.map((d) => (
-            <div key={d.id} class={d.id === selectedId ? "device-row active" : "device-row"}>
+            <div key={d.id} class={!dashboard && d.id === selectedId ? "device-row active" : "device-row"}>
             <button
-              class={d.id === selectedId ? "device-item active" : "device-item"}
+              class={!dashboard && d.id === selectedId ? "device-item active" : "device-item"}
               onClick={() => selectDevice(d.id)}
             >
               <DeviceAvatar device={d} />
@@ -997,10 +1055,17 @@ export function App() {
         >
           + Pair
         </button>
+        <button
+          class={dashboard ? "device-chip active" : "device-chip"}
+          onClick={() => setDashboard(true)}
+        >
+          <MenuIcon name="dashboard" />
+          <span>Dashboard</span>
+        </button>
         {devices.map((d) => (
           <button
             key={d.id}
-            class={d.id === selectedId ? "device-chip active" : "device-chip"}
+            class={!dashboard && d.id === selectedId ? "device-chip active" : "device-chip"}
             onClick={() => selectDevice(d.id)}
           >
             <span class={d.online ? "status-dot online" : "status-dot"} />
@@ -1010,7 +1075,20 @@ export function App() {
       </div>
 
       <main class="main">
-        {selected ? (
+        {dashboard ? (
+          <Dashboard
+            devices={devices}
+            backend={backend}
+            sidebarOpen={sidebarOpen}
+            onToggleSidebar={toggleSidebar}
+            onOpen={openFromDashboard}
+            onInfo={setInfoFor}
+            onReconnect={(id, label) => void reconnectDevice(id, label)}
+            onPair={() => setShowConnect(true)}
+            onSearch={() => setShowPalette(true)}
+            renderTransport={(k) => <TransportIcon kind={k} />}
+          />
+        ) : selected ? (
           <>
             <header class="topbar">
               <div class="topbar-left">
