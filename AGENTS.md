@@ -34,6 +34,20 @@ adbhub is a Rust (axum) ADB device hub with a Preact/TypeScript web UI in
 - Long-running states on the stream use the centred overlay
   (`.stream-overlay`), not a small pill.
 
+## Feature parity and completions
+
+- **Every feature ships in the web UI and in the TUI.** A new device
+  action, view or setting is not done until `adbhub tui` offers it too
+  (and the CLI, where it fits a command). Do not land web-only or TUI-only
+  features; if one side truly cannot support it, say why in the commit
+  message and in `docs/`.
+- **Shell completions are always complete and current.** Every subcommand,
+  flag and flag value completes, and arguments that name something live
+  (devices, apps/packages, nodes) complete dynamically from the hub or the
+  node socket, with descriptions. Adding or renaming a command, flag or
+  argument includes its completion in the same commit; a test covers each
+  dynamic completer.
+
 ## Checks
 
 - Web: `cd web && npm ci && npx tsc --noEmit -p . && npm run build`.
