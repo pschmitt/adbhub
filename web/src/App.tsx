@@ -483,6 +483,20 @@ function BrandLogo({ state, class: cls }: { state: BackendState; class?: string 
 
 type Tab = "screen" | "apps" | "shell" | "files" | "notifications" | "declaroid" | "settings";
 
+/**
+ * The dashboard lives under /hub, so its installed app's scope (/hub/) does
+ * not contain the remote apps' (/app/...): Android would otherwise treat
+ * every remote app as "already installed". Old root URLs redirect here.
+ */
+const HUB = "/hub";
+
+/** The dashboard route without the /hub prefix ("/", "/device/...", ...). */
+function hubPath(): string {
+  const p = window.location.pathname;
+  if (p === HUB) return "/";
+  return p.startsWith(`${HUB}/`) ? p.slice(HUB.length) : p;
+}
+
 function parseRemoteAppRoute(): { device: string; pkg: string } | null {
   const m = window.location.pathname.match(/^\/app\/([^/]+)\/([^/]+)\/?$/);
   if (!m) return null;
@@ -502,11 +516,11 @@ function encodeFilesPath(path: string): string {
 
 /** `/device/<id>[/<tab>]`, `/device/<id>/apps/<pkg>` or `/device/<id>/files/<path>`. */
 function parseDeviceRoute(): { device: string; tab: Tab; app: string | null; filesPath: string } | null {
-  const f = window.location.pathname.match(/^\/device\/([^/]+)\/files(?:\/(.*))?$/);
+  const f = hubPath().match(/^\/device\/([^/]+)\/files(?:\/(.*))?$/);
   if (f) {
     return { device: decodeURIComponent(f[1]), tab: "files", app: null, filesPath: decodeFilesPath(f[2]) };
   }
-  const m = window.location.pathname.match(
+  const m = hubPath().match(
     /^\/device\/([^/]+)(?:\/(screen|apps|shell|notifications|declaroid|settings)(?:\/([^/]+))?)?\/?$/,
   );
   if (!m) return null;
@@ -517,7 +531,7 @@ function parseDeviceRoute(): { device: string; tab: Tab; app: string | null; fil
 
 /** The global file explorer: `/files` (drives) or `/files/<device>[/<path>]`. */
 function parseFilesRoute(): { device: string | null; path: string } | null {
-  const m = window.location.pathname.match(/^\/files(?:\/([^/]+)(?:\/(.*))?)?$/);
+  const m = hubPath().match(/^\/files(?:\/([^/]+)(?:\/(.*))?)?$/);
   if (!m) return null;
   return {
     device: m[1] ? decodeURIComponent(m[1]) : null,
@@ -531,7 +545,7 @@ function filesRoutePath(device: string | null, path: string): string {
 
 /** `/` and `/dashboard` are the dashboard; deep links select a device. */
 function isDashboardPath(): boolean {
-  return /^\/(dashboard)?\/?$/.test(window.location.pathname);
+  return /^\/(dashboard)?\/?$/.test(hubPath());
 }
 
 function routePath(device: string, tab: Tab, app: string | null, filesPath = DEFAULT_PATH): string {
@@ -823,16 +837,16 @@ export function App() {
   // on the same view. Opening an app pushes a history entry (Back closes it).
   useEffect(() => {
     if (dashboard) {
-      const target = globalFiles ? filesRoutePath(gf.device, gf.path) : "/dashboard";
+      const target = HUB + (globalFiles ? filesRoutePath(gf.device, gf.path) : "/dashboard");
       if (window.location.pathname !== target) {
-        // The bare `/` start URL is replaced; later visits push, so Back works.
-        if (window.location.pathname === "/") window.history.replaceState(null, "", target);
+        // The bare start URL is replaced; later visits push, so Back works.
+        if (hubPath() === "/") window.history.replaceState(null, "", target);
         else window.history.pushState(null, "", target);
       }
     } else if (selectedId) {
-      const targetPath = activeRemoteApp
-        ? routePath(selectedId, "apps", activeRemoteApp)
-        : routePath(selectedId, tab, null, devPath);
+      const targetPath =
+        HUB +
+        (activeRemoteApp ? routePath(selectedId, "apps", activeRemoteApp) : routePath(selectedId, tab, null, devPath));
       if (window.location.pathname !== targetPath) {
         const opening = (activeRemoteApp && !parseDeviceRoute()?.app) || !parseDeviceRoute();
         if (opening) window.history.pushState(null, "", targetPath);

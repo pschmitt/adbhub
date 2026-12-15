@@ -3,6 +3,10 @@ import { isStandalone } from "../install";
 import { currentSubscription, ensureSubscription, pushCall, pushSupported, saveSubscription } from "../push";
 
 /** Turned off by hand in this installed app: do not switch it back on. */
+/** Subscriptions already sent to the hub in this page's life: the toggle
+ * mounts again whenever the floating nav shows, which re-saved every time. */
+const saved = new Set<string>();
+
 const optOutKey = (deviceId: string, pkg: string) => `adbhub.notify.off.${deviceId}.${pkg}`;
 
 /**
@@ -25,7 +29,11 @@ export function NotifyToggle({ deviceId, pkg }: { deviceId: string; pkg: string 
     void (async () => {
       const sub = await currentSubscription();
       if (sub && Notification.permission === "granted") {
-        await saveSubscription(deviceId, sub, { app: pkg });
+        const k = `${deviceId}\n${pkg}\n${sub.endpoint}`;
+        if (!saved.has(k)) {
+          await saveSubscription(deviceId, sub, { app: pkg });
+          saved.add(k);
+        }
         setOn(true);
         return;
       }

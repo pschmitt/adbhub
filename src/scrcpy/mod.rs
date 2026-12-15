@@ -5,7 +5,7 @@ use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::adb::AdbClient;
 
@@ -79,6 +79,11 @@ pub enum ControlEvent {
     ResetVideo,
     StartApp {
         package: String,
+    },
+    /// Turns the device's physical screen(s) off (or back on) while it
+    /// stays awake.
+    SetDisplayPower {
+        on: bool,
     },
     ResizeDisplay {
         width: u16,
@@ -176,6 +181,10 @@ impl ControlEvent {
                 buf.push(16); // TYPE_START_APP
                 buf.push(len as u8);
                 buf.extend_from_slice(&bytes[..len]);
+            }
+            ControlEvent::SetDisplayPower { on } => {
+                buf.push(10); // TYPE_SET_DISPLAY_POWER
+                buf.push(u8::from(*on));
             }
             ControlEvent::ResizeDisplay { width, height } => {
                 buf.push(21); // TYPE_RESIZE_DISPLAY
@@ -361,6 +370,12 @@ pub async fn start_session(
         }
     }
 
+    // A virtual display follows the device's power state: while the phone
+    // dozes, Android keeps it off and nothing is drawn ("Waiting for
+    // picture" forever). Wake the device first; the physical screen is
+    // switched off again once the stream runs (below).
+    let woke = virtual_size.is_some() && opts.stay_awake.unwrap_or(true) && wake_if_asleep(adb, serial).await;
+
     let cmd = args.join(" ");
     info!(%serial, scid = %scid_hex, start_app = ?opts.start_app, "starting scrcpy-server");
     let mut server_shell = adb
@@ -369,7 +384,14 @@ pub async fn start_session(
         .context("launching scrcpy-server via app_process")?;
 
     match handshake(adb, serial, &socket_name, opts).await {
-        Ok((meta, video, control, is_v5)) => {
+        Ok((meta, video, mut control, is_v5)) => {
+            if woke {
+                // Keep the phone's own screen dark: only the app's display
+                // needs to be on. Harmless if the server ignores it.
+                if let Err(e) = send_control(&mut control, &ControlEvent::SetDisplayPower { on: false }).await {
+                    debug!(%serial, "could not switch the screen off: {e:#}");
+                }
+            }
             let (server_log, encoder) = spawn_server_log(server_shell);
             Ok(ScrcpySession {
                 meta,
@@ -548,6 +570,22 @@ pub async fn send_control(control: &mut TcpStream, event: &ControlEvent) -> Resu
     control.write_all(&data).await?;
     control.flush().await?;
     Ok(())
+}
+
+/// Wakes `serial` when it is asleep or dozing; true if it had to.
+async fn wake_if_asleep(adb: &AdbClient, serial: &str) -> bool {
+    let asleep = match adb.shell(serial, "dumpsys power | grep -m1 'mWakefulness='").await {
+        Ok(out) => !out.contains("Awake"),
+        Err(_) => return false,
+    };
+    if asleep {
+        info!(%serial, "device asleep: waking it for a virtual display");
+        if let Err(e) = adb.shell(serial, "input keyevent KEYCODE_WAKEUP").await {
+            warn!(%serial, "could not wake the device: {e:#}");
+            return false;
+        }
+    }
+    asleep
 }
 
 #[cfg(test)]

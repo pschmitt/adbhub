@@ -203,6 +203,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/app/{device}/{pkg}/icon.png", get(remote_app_icon))
         .route("/app/{device}/{pkg}/sw.js", get(remote_app_sw))
+        // The dashboard moved under /hub (see root_manifest): old links redirect.
+        .route("/", get(to_hub))
+        .route("/dashboard", get(to_hub))
+        .route("/files", get(to_hub))
+        .route("/files/{*rest}", get(to_hub))
+        .route("/device/{*rest}", get(to_hub))
         // Embedded SPA fallback
         .fallback(serve_spa)
         .layer(CorsLayer::permissive())
@@ -1501,18 +1507,36 @@ async fn handle_ws_shell(socket: WebSocket, state: Arc<AppState>, id: String) {
 
 // --- Root & per-remote-app PWA / WebAPK routes ------------------------------
 
+/// `/x?q` -> `/hub/x?q` (and `/` -> `/hub/`).
+fn hub_url(uri: &Uri) -> String {
+    let path = uri.path();
+    let query = uri.query().map(|q| format!("?{q}")).unwrap_or_default();
+    if path == "/" {
+        format!("/hub/{query}")
+    } else {
+        format!("/hub{path}{query}")
+    }
+}
+
+async fn to_hub(uri: Uri) -> Response {
+    axum::response::Redirect::to(&hub_url(&uri)).into_response()
+}
+
 async fn root_manifest() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "application/manifest+json")],
         // Installable in Chrome/Edge (desktop and Android WebAPK): PNG icons
         // at 192 and 512, a separate full-bleed maskable one, and an id.
         Json(json!({
+            // The id stays "/" so installed copies update in place; the
+            // scope is /hub/ so it does not contain the remote apps' scopes
+            // (/app/...), which Android would otherwise call installed.
             "id": "/",
             "name": "adbhub",
             "short_name": "adbhub",
             "description": "Screens, shells and apps of your Android devices",
-            "start_url": "/",
-            "scope": "/",
+            "start_url": "/hub/",
+            "scope": "/hub/",
             "display": "standalone",
             "background_color": "#0f172a",
             "theme_color": "#0f172a",
@@ -1722,4 +1746,19 @@ async fn serve_spa(State(state): State<Arc<AppState>>, uri: Uri) -> Response {
         return page(html);
     }
     (StatusCode::NOT_FOUND, "not found").into_response()
+}
+
+#[cfg(test)]
+mod hub_tests {
+    use super::hub_url;
+    use axum::http::Uri;
+
+    #[test]
+    fn old_paths_move_under_hub() {
+        let u = |s: &str| hub_url(&s.parse::<Uri>().unwrap());
+        assert_eq!(u("/"), "/hub/");
+        assert_eq!(u("/dashboard"), "/hub/dashboard");
+        assert_eq!(u("/device/px5/apps/org.x?install=1"), "/hub/device/px5/apps/org.x?install=1");
+        assert_eq!(u("/files/px5/sdcard"), "/hub/files/px5/sdcard");
+    }
 }
