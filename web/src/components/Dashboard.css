@@ -17,8 +17,10 @@
   flex-wrap: wrap;
 }
 
+/* The count and the backend status share the count's text baseline. */
 .dash-count {
   display: inline-flex;
+  align-self: baseline;
   align-items: baseline;
   gap: 6px;
   color: var(--muted);
@@ -35,6 +37,7 @@
 
 .dash-backend {
   display: inline-flex;
+  align-self: baseline;
   align-items: center;
   gap: 7px;
   font-size: 0.8rem;
@@ -181,15 +184,13 @@
 .dash-battery {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
+  gap: 4px;
+  padding: 3px 10px 3px 7px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--bg) 72%, transparent);
   backdrop-filter: blur(6px);
   border: 1px solid var(--border);
-  font-size: 0.74rem;
-  font-weight: 600;
-  color: var(--muted);
+  color: var(--text);
   font-variant-numeric: tabular-nums;
 }
 
@@ -197,29 +198,57 @@
   color: var(--live);
 }
 
+/* Battery outline with the level drawn over it; red only when low. */
 .dash-battery-body {
   position: relative;
-  width: 22px;
-  height: 11px;
-  border: 1.5px solid currentColor;
-  border-radius: 3px;
-  padding: 1px;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 17px;
+  border: 1.5px solid color-mix(in srgb, var(--text) 70%, transparent);
+  border-radius: 4px;
+}
+
+.dash-battery-body::after {
+  content: "";
+  position: absolute;
+  right: -4px;
+  top: 50%;
+  width: 2px;
+  height: 7px;
+  border-radius: 0 2px 2px 0;
+  background: color-mix(in srgb, var(--text) 70%, transparent);
+  transform: translateY(-50%);
 }
 
 .dash-battery-fill {
-  display: block;
-  height: 100%;
-  border-radius: 1px;
-  background: currentColor;
+  position: absolute;
+  inset: 1.5px auto 1.5px 1.5px;
+  max-width: calc(100% - 3px);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text) 28%, transparent);
+}
+
+.dash-battery-level {
+  position: relative;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1;
+  text-shadow: 0 0 3px rgba(0, 0, 0, 0.8);
+}
+
+.dash-battery.low .dash-battery-body {
+  border-color: var(--danger);
+}
+
+.dash-battery.low .dash-battery-fill {
+  background: color-mix(in srgb, var(--danger) 70%, transparent);
 }
 
 .dash-battery-bolt {
-  position: absolute;
-  inset: -3px 0;
   display: grid;
   place-items: center;
   color: #facc15;
-  filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.9)) drop-shadow(0 0 1px rgba(0, 0, 0, 0.9));
 }
 
 .dash-battery-bolt svg {

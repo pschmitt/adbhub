@@ -197,15 +197,15 @@ function BatteryChip({ glance }: { glance: Glance }) {
       class={low ? "dash-battery low" : "dash-battery"}
       title={`${level}%, ${glance.charging ? "charging" : "on battery"}`}
     >
+      {glance.charging && (
+        <span class="dash-battery-bolt">
+          <Icon name="bolt" size={13} />
+        </span>
+      )}
       <span class="dash-battery-body">
         <span class="dash-battery-fill" style={{ width: `${level}%` }} />
-        {glance.charging && (
-          <span class="dash-battery-bolt">
-            <Icon name="bolt" size={11} />
-          </span>
-        )}
+        <span class="dash-battery-level">{level}</span>
       </span>
-      <span>{level}%</span>
     </span>
   );
 }
