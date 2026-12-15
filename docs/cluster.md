@@ -132,6 +132,50 @@ The `--adb`/`ADBHUB_ADB` and `--scrcpy`/`ADBHUB_SCRCPY` options choose the binar
 the Nix package brings `adb` and `scrcpy` itself. Against a hub's HTTP API (no node
 socket) the device's proxy port on the hub is used instead.
 
+### Plain `adb` on a node
+
+With `cluster.hub.auto_connect` (default on; NixOS `cluster.hub.autoConnect`) the
+node daemon keeps every hub device it may reach, that is online and not
+attached to this node's own adb server, `adb connect`-ed on the local adb
+server, so plain `adb` and everything built on it sees it:
+
+```sh
+adbhub devices                         # LOCAL column: the serial on this host's adb server
+adb -s 127.0.0.1:55558 shell           # zf10
+adb devices                            # lists it next to the USB devices
+```
+
+The relay of a device is the same one `adbhub connect` uses (one transport for
+both). It listens on `127.0.0.1` on `relay_port_base` (default **55555**) plus the
+device's position in the sorted list of **all** the hub's configured device IDs,
+not just the ones that are online or allowed for this node, so adding or removing
+access never shifts a port and every node uses the same numbers. For hub devices
+mp4, p11, px5 and zf10 that is:
+
+| Device | Serial |
+|--------|--------|
+| mp4 | `127.0.0.1:55555` |
+| p11 | `127.0.0.1:55556` |
+| px5 | `127.0.0.1:55557` |
+| zf10 | `127.0.0.1:55558` |
+
+(Adding a configured device shifts the ones after it in the sort order; pin a
+port with `devices.<id>.relay_port` on the hub, sent to the nodes with the
+device list, if a number must never change.) Unconfigured devices have no
+relay, since the hub only serves configured ones. A port that is taken is logged
+and replaced by a free one. This is independent of the hub's proxy port numbers.
+The loop compares the hub's
+device list and the local adb server every 5 s: a device that goes offline or
+away, or gets plugged into this host (then it is used as attached), is
+`adb disconnect`-ed; a transport that died with the hub link is connected
+again. An unreachable hub changes nothing. The hub keeps ignoring these
+connections: the node announces its relay ports (`LOCALPROXY`), including the
+stable ones. A node does this for the devices `cluster.node_devices` allows it, except
+devices with `confirm.connect` (they are only connected by `adbhub connect`,
+which asks).
+The hub side has no counterpart (its proxy ports and `adb connect` to them
+already do the job there).
+
 ## Routes
 
 A node has an ordered list of routes to the hub (for example its NetBird and
@@ -170,6 +214,8 @@ psk_file = "/run/credentials/adbhub.service/cluster-psk"
 name = "gk4"
 routes = ["fnuc.netbird.example:5038", "fnuc.tailnet.example:5038"]
 socket = "/run/adbhub/node.sock"     # local API for the CLI
+auto_connect = true                  # keep reachable hub devices adb-connected here
+relay_port_base = 55555              # first relay port (hub: devices.<id>.relay_port pins one)
 ```
 
 Hub: restrict what a node may reach (default: everything configured):

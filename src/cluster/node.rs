@@ -10,7 +10,7 @@
 //! for, a loopback port that relays adb connections to the hub (`PROXY`).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -23,7 +23,8 @@ use tracing::{debug, info, warn};
 
 use super::handshake::{self, Psk};
 use super::{IDLE_TIMEOUT, PING_INTERVAL, PeerStatus, unix_now};
-use crate::config::{ClusterConfig, DEFAULT_CLUSTER_PORT};
+use crate::adb::DeviceView;
+use crate::config::{ClusterConfig, DEFAULT_CLUSTER_PORT, DEFAULT_RELAY_PORT_BASE};
 
 /// Connect timeout per route.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -51,6 +52,18 @@ pub struct Shared {
     requests: Mutex<HashMap<String, oneshot::Sender<String>>>,
     /// Loopback relay port per device, stable for the daemon's lifetime.
     proxies: tokio::sync::Mutex<HashMap<String, u16>>,
+    /// See `HubConfig::relay_port_base`.
+    relay_port_base: AtomicU16,
+}
+
+/// The loopback port to relay `id` on: the hub's pinned `relay_port` for it, else
+/// `base` plus its position among all of the hub's configured device IDs (sorted).
+/// Both come with the device list, independent of what this node may reach or what
+/// is online, so the port of a device never shifts.
+pub fn preferred_port(devices: &[DeviceView], id: &str, base: u16) -> Option<u16> {
+    let view = devices.iter().find(|d| d.id == id)?;
+    view.relay_port
+        .or_else(|| base.checked_add(view.relay_index?))
 }
 
 fn random_id() -> String {
@@ -232,17 +245,52 @@ impl Shared {
         }
     }
 
+    pub fn set_relay_port_base(&self, base: u16) {
+        self.relay_port_base.store(base, Ordering::Relaxed);
+    }
+
+    /// The relay ports opened so far, by device ID.
+    pub async fn relays(&self) -> HashMap<String, u16> {
+        self.proxies.lock().await.clone()
+    }
+
+    /// The relay port of `device`: the one it already has, else a new one on its
+    /// preferred port (see [`preferred_port`]; needs the hub's device list).
+    pub async fn relay_port(self: &Arc<Self>, device: &str) -> Result<u16> {
+        anyhow::ensure!(valid_device(device), "invalid device id {device:?}");
+        if let Some(port) = self.proxies.lock().await.get(device) {
+            return Ok(*port);
+        }
+        let views: Vec<DeviceView> = serde_json::from_str(&self.devices_json().await?)
+            .context("decoding the hub's device list")?;
+        let base = self.relay_port_base.load(Ordering::Relaxed);
+        self.proxy_port(device, preferred_port(&views, device, base))
+            .await
+    }
+
     /// The loopback port that relays adb connections to `device` on the hub through the
-    /// authenticated cluster channel; the same port for the daemon's lifetime.
-    pub async fn proxy_port(self: &Arc<Self>, device: &str) -> Result<u16> {
+    /// authenticated cluster channel; the same port for the daemon's lifetime. It is
+    /// bound on `preferred` when that is free, else on an ephemeral port.
+    pub async fn proxy_port(self: &Arc<Self>, device: &str, preferred: Option<u16>) -> Result<u16> {
         anyhow::ensure!(valid_device(device), "invalid device id {device:?}");
         let mut proxies = self.proxies.lock().await;
         if let Some(port) = proxies.get(device) {
             return Ok(*port);
         }
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .context("binding the loopback relay")?;
+        let listener = match preferred {
+            Some(port) => match TcpListener::bind(("127.0.0.1", port)).await {
+                Ok(l) => l,
+                Err(err) => {
+                    warn!(%device, port, "relay port unavailable ({err}); using another one");
+                    TcpListener::bind("127.0.0.1:0")
+                        .await
+                        .context("binding the loopback relay")?
+                }
+            },
+            None => TcpListener::bind("127.0.0.1:0")
+                .await
+                .context("binding the loopback relay")?,
+        };
         let port = listener.local_addr()?.port();
         proxies.insert(device.to_owned(), port);
         let _ = self.outbox.try_send(format!("LOCALPROXY {port}\n"));
@@ -394,6 +442,7 @@ pub fn spawn_shared(
         outbox_rx: tokio::sync::Mutex::new(outbox_rx),
         requests: Mutex::new(HashMap::new()),
         proxies: tokio::sync::Mutex::new(HashMap::new()),
+        relay_port_base: AtomicU16::new(DEFAULT_RELAY_PORT_BASE),
     });
     let tasks = vec![
         tokio::spawn(shared.clone().run()),
@@ -611,6 +660,61 @@ mod tests {
         );
     }
 
+    fn view(id: &str, index: Option<u16>, pinned: Option<u16>) -> DeviceView {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "label": id, "configured": index.is_some(), "online": true,
+            "state": "device", "transports": [], "form_factor": "phone",
+            "connect_targets": [], "commands": [],
+            "can_unlock": false, "usb_stuck": false,
+            "relay_index": index, "relay_port": pinned,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn relay_ports_are_stable() {
+        // mp4 p11 px5 zf10: the hub's sorted configured IDs; this node sees only some.
+        let devices = vec![
+            view("zf10", Some(3), None),
+            view("px5", Some(2), None),
+            view("p11", Some(1), Some(60000)),
+        ];
+        assert_eq!(preferred_port(&devices, "px5", 55555), Some(55557));
+        assert_eq!(preferred_port(&devices, "zf10", 55555), Some(55558));
+        // A pinned port wins.
+        assert_eq!(preferred_port(&devices, "p11", 55555), Some(60000));
+        // Unknown, or unconfigured (no slot): none.
+        assert_eq!(preferred_port(&devices, "nope", 55555), None);
+        let extra = vec![view("gk4-ABC", None, None)];
+        assert_eq!(preferred_port(&extra, "gk4-ABC", 55555), None);
+        assert_eq!(preferred_port(&devices, "zf10", u16::MAX), None);
+    }
+
+    #[tokio::test]
+    async fn busy_preferred_port_falls_back_to_another() {
+        let adb = fake_adb().await;
+        let hub = hub_with("127.0.0.0/8", &["n1"]).await;
+        let (_h, node) = spawn_shared(
+            "n1",
+            std::slice::from_ref(&hub.addr),
+            psk(),
+            &adb,
+            PROBE_INTERVAL,
+        );
+        let busy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let busy_port = busy.local_addr().unwrap().port();
+        let port = node.proxy_port("a", Some(busy_port)).await.unwrap();
+        assert_ne!(port, busy_port);
+        // A free preferred port is used, and kept.
+        let free = {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            l.local_addr().unwrap().port()
+        };
+        assert_eq!(node.proxy_port("b", Some(free)).await.unwrap(), free);
+        assert_eq!(node.proxy_port("b", None).await.unwrap(), free);
+        assert_eq!(node.relays().await.len(), 2);
+    }
+
     #[test]
     fn device_ids_are_validated() {
         assert!(valid_device("zf10"));
@@ -655,8 +759,8 @@ mod tests {
         assert_eq!(node.devices_json().await.unwrap(), "[\"for n1\"]");
 
         // An allowed device is relayed through a stable loopback port.
-        let port = node.proxy_port("zf10").await.unwrap();
-        assert_eq!(node.proxy_port("zf10").await.unwrap(), port);
+        let port = node.proxy_port("zf10", None).await.unwrap();
+        assert_eq!(node.proxy_port("zf10", None).await.unwrap(), port);
         let mut conn = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let mut got = String::new();
         conn.read_to_string(&mut got).await.unwrap();
@@ -671,7 +775,7 @@ mod tests {
         .expect("hub learns the relay port");
 
         // A denied device is dropped without a byte.
-        let denied = node.proxy_port("secret").await.unwrap();
+        let denied = node.proxy_port("secret", None).await.unwrap();
         let mut conn = TcpStream::connect(("127.0.0.1", denied)).await.unwrap();
         let mut got = String::new();
         conn.read_to_string(&mut got).await.unwrap();

@@ -471,6 +471,13 @@ pub struct DeviceView {
     /// Confirmations the user asked for (`devices.<id>.confirm`).
     #[serde(default)]
     pub confirm: ConfirmConfig,
+    /// Position among all configured device IDs, sorted (configured devices only):
+    /// with the node's relay port base it gives the loopback port of the node's relay.
+    #[serde(default)]
+    pub relay_index: Option<u16>,
+    /// `devices.<id>.relay_port`: the pinned relay port.
+    #[serde(default)]
+    pub relay_port: Option<u16>,
 }
 
 /// Name of the view ID of an unconfigured device: its serial, prefixed with the peer for remote ones.
@@ -578,6 +585,11 @@ impl DeviceRegistry {
         let views = self.snapshot().await;
         let _ = self.events.send(views.clone());
         views
+    }
+
+    /// Position of a configured device among all configured IDs (sorted).
+    fn relay_index(&self, id: &str) -> Option<u16> {
+        u16::try_from(self.configured.keys().position(|k| k == id)?).ok()
     }
 
     /// Whether `dev` is a connection of ours rather than a device: a tcp serial on one
@@ -872,6 +884,8 @@ impl DeviceRegistry {
                     usb_stuck: crate::usbheal::is_usb_stuck(name),
                     server: dev.server.clone(),
                     confirm: cfg.confirm,
+                    relay_index: self.relay_index(name),
+                    relay_port: cfg.relay_port,
                 });
             } else {
                 let form_factor = detect_form_factor(name, Some(&cfg.match_str), None, None);
@@ -896,6 +910,8 @@ impl DeviceRegistry {
                     usb_stuck: crate::usbheal::is_usb_stuck(name),
                     server: cfg.server.clone(),
                     confirm: cfg.confirm,
+                    relay_index: self.relay_index(name),
+                    relay_port: cfg.relay_port,
                 });
             }
         }
@@ -954,6 +970,8 @@ impl DeviceRegistry {
                 usb_stuck: false,
                 server: dev.server.clone(),
                 confirm: ConfirmConfig::default(),
+                relay_index: None,
+                relay_port: None,
             });
         }
 
@@ -1179,5 +1197,29 @@ ABC12345               device usb:1-2 product:clover model:MI_PAD_4 device:clove
         assert_eq!(views.len(), 1);
         assert_eq!(views[0].id, "gk4-10.0.0.7:5555");
         assert!(reg.resolve("gk4-hub.example:15555").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn views_carry_a_stable_relay_slot() {
+        let mut configured = BTreeMap::new();
+        for id in ["zf10", "mp4", "px5", "p11"] {
+            configured.insert(id.to_owned(), DeviceConfig::default());
+        }
+        configured.get_mut("px5").unwrap().relay_port = Some(60000);
+        let reg = DeviceRegistry::new(
+            AdbClient::new("127.0.0.1:1"),
+            BTreeMap::new(),
+            configured,
+            Vec::new(),
+        );
+        let views = reg.snapshot().await;
+        let slot = |id: &str| {
+            let v = views.iter().find(|v| v.id == id).unwrap();
+            (v.relay_index, v.relay_port)
+        };
+        assert_eq!(slot("mp4"), (Some(0), None));
+        assert_eq!(slot("p11"), (Some(1), None));
+        assert_eq!(slot("px5"), (Some(2), Some(60000)));
+        assert_eq!(slot("zf10"), (Some(3), None));
     }
 }

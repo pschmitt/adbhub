@@ -118,6 +118,15 @@ let
           description = "Least-privilege rbw Remote Field API reference for device PIN unlock.";
         };
 
+        relayPort = mkOption {
+          type = types.nullOr types.port;
+          default = null;
+          description = ''
+            Hub side: pin the loopback port cluster nodes relay this device on (default:
+            `cluster.hub.relayPortBase` plus the device's position among all configured IDs).
+          '';
+        };
+
         confirm = {
           connect = mkOption {
             type = types.bool;
@@ -272,6 +281,7 @@ let
           }
           // lib.optionalAttrs (d.rbwPin.account != null) { inherit (d.rbwPin) account; };
         }
+        // lib.optionalAttrs (d.relayPort != null) { relay_port = d.relayPort; }
         // lib.optionalAttrs (d.confirm.connect || d.confirm.unlock) {
           confirm = { inherit (d.confirm) connect unlock; };
         }
@@ -313,6 +323,10 @@ let
       // lib.optionalAttrs nodeMode {
         hub = {
           inherit (cluster.hub) name routes;
+        }
+        // {
+          auto_connect = cluster.hub.autoConnect;
+          relay_port_base = cluster.hub.relayPortBase;
         }
         // lib.optionalAttrs (cluster.hub.socket != null) { inherit (cluster.hub) socket; }
         // lib.optionalAttrs (cluster.hub.socketGroup != null) {
@@ -614,6 +628,29 @@ in
           description = ''
             Node side: unix socket of the local API the `adbhub` CLI uses (`connect`, `scrcpy`,
             `shell`, `devices`). The CLI finds the default path by itself. Null: no local API.
+          '';
+        };
+
+        autoConnect = mkOption {
+          type = types.bool;
+          default = true;
+          description = ''
+            Node side: keep every hub device this node may reach (`cluster.nodeDevices` on the
+            hub) that is online and not attached to this host's own adb server `adb connect`-ed
+            on the local adb server, so plain `adb` sees it: `adb -s 127.0.0.1:15555 shell`. A
+            device that goes away, or is plugged into this host, is disconnected again.
+          '';
+        };
+
+        relayPortBase = mkOption {
+          type = types.port;
+          default = 55555;
+          description = ''
+            Node side: loopback port of the relay of a hub device: this plus the device's
+            position in the sorted list of all of the hub's configured device IDs, so the
+            first device is 55555, the next 55556, and so on, on every node and across
+            restarts. `devices.<id>.relayPort` on the hub pins one. A port that is taken is
+            replaced by a free one.
           '';
         };
 

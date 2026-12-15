@@ -103,8 +103,11 @@ impl Default for ClusterConfig {
     }
 }
 
+/// First of the stable loopback relay ports nodes use for hub devices.
+pub const DEFAULT_RELAY_PORT_BASE: u16 = 55555;
+
 /// Node side: how to reach the hub.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HubConfig {
     /// This node's name, as the hub lists it in `cluster.nodes`.
@@ -119,6 +122,27 @@ pub struct HubConfig {
     /// Group that may use the socket (mode 0660); the daemon must be a member.
     /// Unset: the daemon's primary group.
     pub socket_group: Option<String>,
+    /// Keep every hub device this node may reach (and that is not attached to this
+    /// node's own adb server) `adb connect`-ed on the local adb server, so plain `adb`
+    /// sees it, as `127.0.0.1:<port>` (see `relay_port_base`).
+    pub auto_connect: bool,
+    /// Loopback port of the relay of a hub device: this plus the device's position in
+    /// the sorted list of all of the hub's configured device IDs (the hub's
+    /// `devices.<id>.relay_port` pins one).
+    pub relay_port_base: u16,
+}
+
+impl Default for HubConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            routes: Vec::new(),
+            socket: None,
+            socket_group: None,
+            auto_connect: true,
+            relay_port_base: DEFAULT_RELAY_PORT_BASE,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -232,6 +256,9 @@ pub struct DeviceConfig {
     pub commands: BTreeMap<String, CommandConfig>,
     /// Confirmations before connecting and/or auto-unlocking this device.
     pub confirm: ConfirmConfig,
+    /// Pin the loopback port cluster nodes relay this device on (default: the node's
+    /// `relay_port_base` plus this device's position among all configured device IDs).
+    pub relay_port: Option<u16>,
 }
 
 /// Per-device confirmations the user wants before something happens on their own.
@@ -271,6 +298,7 @@ impl Default for DeviceConfig {
             rbw_pin: None,
             commands: BTreeMap::new(),
             confirm: ConfirmConfig::default(),
+            relay_port: None,
         }
     }
 }
@@ -390,6 +418,20 @@ mod tests {
             }
         );
         assert_eq!(cfg.devices["px5"].confirm, ConfirmConfig::default());
+    }
+
+    #[test]
+    fn hub_auto_connect_defaults() {
+        let cfg: Config = toml::from_str("[cluster.hub]\nname = \"gk4\"\n").unwrap();
+        let hub = cfg.cluster.hub.unwrap();
+        assert!(hub.auto_connect);
+        assert_eq!(hub.relay_port_base, 55555);
+        let cfg: Config =
+            toml::from_str("[cluster.hub]\nauto_connect = false\nrelay_port_base = 16000\n")
+                .unwrap();
+        let hub = cfg.cluster.hub.unwrap();
+        assert!(!hub.auto_connect);
+        assert_eq!(hub.relay_port_base, 16000);
     }
 
     #[test]

@@ -9,6 +9,7 @@
 //!
 //! See `docs/cluster.md`.
 
+pub mod autoconnect;
 pub mod handshake;
 pub mod hub;
 pub mod local_api;

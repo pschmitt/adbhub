@@ -197,16 +197,31 @@ async fn main() -> Result<()> {
         Commands::Devices { json } => {
             let client = HubClient::new(&url, &cli.token_file);
             let devices = client.devices().await?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&devices)?);
+            // On a node: the serial each device has on this host's adb server.
+            let serials = if client.is_node() {
+                let session = connect::Session::new(client, tools, false).await?;
+                session.local_serials(&devices).await.ok()
             } else {
-                println!(
+                None
+            };
+            let serial_of = |i: usize| serials.as_ref().and_then(|s| s[i].clone());
+            if json {
+                let mut out = serde_json::to_value(&devices)?;
+                if let Some(list) = out.as_array_mut() {
+                    for (i, entry) in list.iter_mut().enumerate() {
+                        entry["local_serial"] = serde_json::json!(serial_of(i));
+                    }
+                }
+                println!("{}", serde_json::to_string_pretty(&out)?);
+            } else {
+                print!(
                     "{:<14} {:<10} {:<10} {:<18} {:<8} SERIAL",
                     "DEVICE", "STATE", "TRANSPORT", "MODEL", "PROXY"
                 );
-                for d in devices {
-                    println!(
-                        "{:<14} {:<10} {:<10} {:<18} {:<8} {}",
+                println!("{}", if serials.is_some() { "  LOCAL" } else { "" });
+                for (i, d) in devices.iter().enumerate() {
+                    print!(
+                        "{:<14} {:<10} {:<10} {:<18} {:<8} {:<20}",
                         d.id,
                         d.state,
                         d.transport.as_deref().unwrap_or("-"),
@@ -216,6 +231,10 @@ async fn main() -> Result<()> {
                             .unwrap_or_else(|| "-".to_owned()),
                         d.serial.as_deref().unwrap_or("-"),
                     );
+                    if serials.is_some() {
+                        print!(" {}", serial_of(i).as_deref().unwrap_or("-"));
+                    }
+                    println!();
                 }
             }
             Ok(())
@@ -300,15 +319,20 @@ async fn run_server(cfg: Config) -> Result<()> {
 
     // Node side: dial the hub and serve this host's adb server to it.
     let node = cluster::node::start(&cfg.cluster, &cfg.adb_addr)?;
-    if let (Some((_, client)), Some(hub)) = (&node, &cfg.cluster.hub)
-        && let Some(socket) = hub.socket.clone()
-    {
-        let (client, group) = (client.clone(), hub.socket_group.clone());
-        tokio::spawn(async move {
-            if let Err(err) = cluster::local_api::serve(&socket, group.as_deref(), client).await {
-                tracing::error!("node local API failed: {err:#}");
-            }
-        });
+    if let (Some((_, client)), Some(hub)) = (&node, &cfg.cluster.hub) {
+        client.set_relay_port_base(hub.relay_port_base);
+        if let Some(socket) = hub.socket.clone() {
+            let (client, group) = (client.clone(), hub.socket_group.clone());
+            tokio::spawn(async move {
+                if let Err(err) = cluster::local_api::serve(&socket, group.as_deref(), client).await
+                {
+                    tracing::error!("node local API failed: {err:#}");
+                }
+            });
+        }
+        if hub.auto_connect {
+            tokio::spawn(cluster::autoconnect::run(client.clone()));
+        }
     }
     if !cfg.web.enable {
         info!(adb = %cfg.adb_addr, "adbhub running as a cluster node only (web UI disabled)");

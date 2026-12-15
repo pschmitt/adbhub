@@ -199,6 +199,12 @@ impl HubClient {
         Ok(self.socket_json::<Port>(socket, "POST", &path).await?.port)
     }
 
+    /// The relay ports open on this node, by device ID (node socket only).
+    pub async fn relays(&self) -> Result<std::collections::HashMap<String, u16>> {
+        let socket = self.socket.as_deref().context("not a node socket")?;
+        self.socket_json(socket, "GET", "/api/relays").await
+    }
+
     fn require_http(&self) -> Result<()> {
         anyhow::ensure!(
             self.socket.is_none(),

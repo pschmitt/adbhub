@@ -409,6 +409,25 @@ impl Session {
         Ok(serial)
     }
 
+    /// For each device, its serial on this host's adb server: where it is attached,
+    /// else its relay (`127.0.0.1:<port>`) when that is connected.
+    pub async fn local_serials(&self, devices: &[DeviceView]) -> Result<Vec<Option<String>>> {
+        let locals = self.adb.list_devices().await?;
+        let relays = self.client.relays().await.unwrap_or_default();
+        Ok(devices
+            .iter()
+            .map(|d| {
+                local_serial(d, devices, &locals).or_else(|| {
+                    let target = format!("127.0.0.1:{}", relays.get(&d.id)?);
+                    locals
+                        .iter()
+                        .any(|l| l.serial == target && l.is_online())
+                        .then_some(target)
+                })
+            })
+            .collect())
+    }
+
     async fn wait_online(&self, serial: &str) -> Result<()> {
         let mut state = String::from("missing");
         for _ in 0..20 {
@@ -600,6 +619,8 @@ mod tests {
             usb_stuck: false,
             server: server.map(str::to_owned),
             confirm: Default::default(),
+            relay_index: None,
+            relay_port: None,
         }
     }
 

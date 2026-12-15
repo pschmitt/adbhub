@@ -10,6 +10,10 @@
 //!   scrcpy needs the device on the local adb server (its forward/reverse
 //!   tunnels); it listens on 127.0.0.1 only.
 //!
+//! * `GET /api/relays`: `{device id: port}` of the relays open so far. The port is
+//!   the hub's proxy port for the device when it has one, else a stable one (see
+//!   `cluster.hub.relay_port_base`), so `adb -s 127.0.0.1:<port>` can be scripted.
+//!
 //! The socket is mode 0660, owned by the daemon's user and `socket_group`.
 
 use std::path::Path;
@@ -50,10 +54,14 @@ async fn devices(State(node): State<Arc<Shared>>) -> Response {
 }
 
 async fn proxy(State(node): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> Response {
-    match node.proxy_port(&id).await {
+    match node.relay_port(&id).await {
         Ok(port) => Json(json!({ "port": port })).into_response(),
         Err(err) => error(StatusCode::BAD_REQUEST, err),
     }
+}
+
+async fn relays(State(node): State<Arc<Shared>>) -> Response {
+    Json(node.relays().await).into_response()
 }
 
 pub fn router(node: Arc<Shared>) -> Router {
@@ -62,6 +70,7 @@ pub fn router(node: Arc<Shared>) -> Router {
         .route("/api/node", get(node_info))
         .route("/api/devices", get(devices))
         .route("/api/devices/{id}/proxy", post(proxy))
+        .route("/api/relays", get(relays))
         .with_state(node)
 }
 
