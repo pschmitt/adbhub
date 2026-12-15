@@ -10,9 +10,33 @@ interface DeviceView {
   serial: string | null;
   state: string;
   transport: string | null;
+  transports?: string[];
+  form_factor?: string;
+  image_url?: string | null;
   model: string | null;
   proxy_port: number | null;
   connect_targets: string[];
+}
+
+function DeviceAvatar({ device }: { device: DeviceView }) {
+  return (
+    <div class="device-avatar">
+      {device.image_url ? (
+        <img src={device.image_url} alt={device.label} />
+      ) : device.form_factor === "tablet" ? (
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="4" y="2" width="16" height="20" rx="2.5" />
+          <line x1="12" y1="18" x2="12.01" y2="18" />
+        </svg>
+      ) : (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="6" y="2" width="12" height="20" rx="2.5" />
+          <line x1="12" y1="18" x2="12.01" y2="18" />
+        </svg>
+      )}
+      <span class={device.online ? "avatar-dot online" : "avatar-dot"} />
+    </div>
+  );
 }
 
 interface RemoteApp {
@@ -155,14 +179,19 @@ export function App() {
               class={d.id === selectedId ? "device-item active" : "device-item"}
               onClick={() => selectDevice(d.id)}
             >
-              <div class="device-item-top">
-                <span class={d.online ? "status-dot online" : "status-dot"} />
+              <DeviceAvatar device={d} />
+              <div class="device-info">
                 <span class="device-label">{d.label}</span>
-              </div>
-              <div class="device-meta">
-                <span>{d.online ? (d.transport ?? "online") : d.state}</span>
-                {d.proxy_port && <span>:{d.proxy_port}</span>}
-                {d.model && d.model !== d.label && <span>{d.model}</span>}
+                <div class="device-meta">
+                  <span>
+                    {d.online
+                      ? d.transports && d.transports.length > 0
+                        ? d.transports.join(" + ")
+                        : (d.transport ?? "online")
+                      : d.state}
+                  </span>
+                  {d.proxy_port && <span>:{d.proxy_port}</span>}
+                </div>
               </div>
             </button>
           ))}

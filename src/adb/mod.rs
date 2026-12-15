@@ -312,6 +312,9 @@ pub struct DeviceView {
     pub serial: Option<String>,
     pub state: String,
     pub transport: Option<String>,
+    pub transports: Vec<String>,
+    pub form_factor: String,
+    pub image_url: Option<String>,
     pub model: Option<String>,
     pub product: Option<String>,
     pub device: Option<String>,
@@ -412,10 +415,36 @@ impl DeviceRegistry {
         let mut claimed_serials = Vec::new();
 
         for (name, cfg) in &self.configured {
+            // Claim every live transport belonging to this configured device (USB, Wi-Fi, tunnel)
+            let mut transports = Vec::new();
+            for dev in live {
+                if let Some((_, port_str)) = dev.serial.rsplit_once(':')
+                    && let Ok(port) = port_str.parse::<u16>()
+                    && self.own_proxy_ports.contains(&port)
+                {
+                    continue;
+                }
+                let matches_target = cfg.connect.iter().any(|t| t == &dev.serial);
+                if dev.matches(&cfg.match_str) || matches_target {
+                    claimed_serials.push(dev.serial.clone());
+                    if dev.is_online() {
+                        let kind = dev.transport_kind().to_owned();
+                        if !transports.contains(&kind) {
+                            transports.push(kind);
+                        }
+                    }
+                }
+            }
+
             let matched =
                 select_device(live, &cfg.match_str, cfg.prefer_usb, &self.own_proxy_ports);
             if let Some(dev) = matched {
-                claimed_serials.push(dev.serial.clone());
+                let form_factor = detect_form_factor(
+                    name,
+                    dev.model.as_deref(),
+                    dev.product.as_deref(),
+                    dev.device.as_deref(),
+                );
                 views.push(DeviceView {
                     id: name.clone(),
                     label: cfg
@@ -428,6 +457,9 @@ impl DeviceRegistry {
                     serial: Some(dev.serial.clone()),
                     state: dev.state.clone(),
                     transport: Some(dev.transport_kind().to_owned()),
+                    transports,
+                    form_factor,
+                    image_url: cfg.image_url.clone(),
                     model: dev.model.clone(),
                     product: dev.product.clone(),
                     device: dev.device.clone(),
@@ -435,6 +467,7 @@ impl DeviceRegistry {
                     connect_targets: cfg.connect.clone(),
                 });
             } else {
+                let form_factor = detect_form_factor(name, Some(&cfg.match_str), None, None);
                 views.push(DeviceView {
                     id: name.clone(),
                     label: cfg.label.clone().unwrap_or_else(|| name.clone()),
@@ -443,6 +476,9 @@ impl DeviceRegistry {
                     serial: None,
                     state: "offline".to_owned(),
                     transport: None,
+                    transports: Vec::new(),
+                    form_factor,
+                    image_url: cfg.image_url.clone(),
                     model: None,
                     product: None,
                     device: None,
@@ -452,17 +488,41 @@ impl DeviceRegistry {
             }
         }
 
-        // Include any extra online/offline ADB devices not explicitly configured
-        for dev in live {
-            if claimed_serials.contains(&dev.serial) {
-                continue;
+        // Deduplicate extra unconfigured ADB devices (USB preferred over TCP for the same model/device)
+        let mut seen_extra_models: Vec<(String, String)> = Vec::new();
+        let mut extras: Vec<&AdbDevice> = live
+            .iter()
+            .filter(|dev| {
+                if claimed_serials.contains(&dev.serial) {
+                    return false;
+                }
+                if let Some((_, port_str)) = dev.serial.rsplit_once(':')
+                    && let Ok(port) = port_str.parse::<u16>()
+                    && self.own_proxy_ports.contains(&port)
+                {
+                    return false;
+                }
+                true
+            })
+            .collect();
+        // Sort USB transports first so USB wins deduplication
+        extras.sort_by_key(|d| !d.is_usb());
+
+        for dev in extras {
+            if let (Some(m), Some(d)) = (&dev.model, &dev.device) {
+                let key = (m.clone(), d.clone());
+                if seen_extra_models.contains(&key) {
+                    continue;
+                }
+                seen_extra_models.push(key);
             }
-            if let Some((_, port_str)) = dev.serial.rsplit_once(':')
-                && let Ok(port) = port_str.parse::<u16>()
-                && self.own_proxy_ports.contains(&port)
-            {
-                continue;
-            }
+            let kind = dev.transport_kind().to_owned();
+            let form_factor = detect_form_factor(
+                &dev.serial,
+                dev.model.as_deref(),
+                dev.product.as_deref(),
+                dev.device.as_deref(),
+            );
             views.push(DeviceView {
                 id: dev.serial.clone(),
                 label: dev.model.clone().unwrap_or_else(|| dev.serial.clone()),
@@ -470,7 +530,10 @@ impl DeviceRegistry {
                 online: dev.is_online(),
                 serial: Some(dev.serial.clone()),
                 state: dev.state.clone(),
-                transport: Some(dev.transport_kind().to_owned()),
+                transport: Some(kind.clone()),
+                transports: if dev.is_online() { vec![kind] } else { Vec::new() },
+                form_factor,
+                image_url: None,
                 model: dev.model.clone(),
                 product: dev.product.clone(),
                 device: dev.device.clone(),
@@ -480,6 +543,27 @@ impl DeviceRegistry {
         }
 
         views
+    }
+}
+
+fn detect_form_factor(
+    name: &str,
+    model: Option<&str>,
+    product: Option<&str>,
+    device: Option<&str>,
+) -> String {
+    let hay = format!(
+        "{} {} {} {}",
+        name,
+        model.unwrap_or(""),
+        product.unwrap_or(""),
+        device.unwrap_or("")
+    )
+    .to_lowercase();
+    if hay.contains("pad") || hay.contains("tab") || hay.contains("clover") || hay.contains("mp4") {
+        "tablet".to_owned()
+    } else {
+        "phone".to_owned()
     }
 }
 

@@ -155,29 +155,31 @@ export function ScrcpyViewer({
   return (
     <div ref={wrapRef} class={standalone ? "viewer-wrap standalone" : "viewer-wrap"}>
       {status && <div class="status-pill">{status}</div>}
-      <canvas
-        ref={canvasRef}
-        class="viewer-canvas"
-        onPointerDown={onPointer(0)}
-        onPointerMove={onPointer(2)}
-        onPointerUp={onPointer(1)}
-        onPointerCancel={onPointer(1)}
-        onWheel={(e: WheelEvent) => {
-          e.preventDefault();
-          const canvas = canvasRef.current;
-          if (!canvas) return;
-          const rect = canvas.getBoundingClientRect();
-          sendControl({
-            type: "scroll",
-            x: Math.round(((e.clientX - rect.left) / rect.width) * canvas.width),
-            y: Math.round(((e.clientY - rect.top) / rect.height) * canvas.height),
-            width: canvas.width,
-            height: canvas.height,
-            hscroll: Math.max(-1, Math.min(1, -e.deltaX / 120)),
-            vscroll: Math.max(-1, Math.min(1, -e.deltaY / 120)),
-          });
-        }}
-      />
+      <div class="viewer-stage">
+        <canvas
+          ref={canvasRef}
+          class="viewer-canvas"
+          onPointerDown={onPointer(0)}
+          onPointerMove={onPointer(2)}
+          onPointerUp={onPointer(1)}
+          onPointerCancel={onPointer(1)}
+          onWheel={(e: WheelEvent) => {
+            e.preventDefault();
+            const canvas = canvasRef.current;
+            if (!canvas) return;
+            const rect = canvas.getBoundingClientRect();
+            sendControl({
+              type: "scroll",
+              x: Math.round(((e.clientX - rect.left) / rect.width) * canvas.width),
+              y: Math.round(((e.clientY - rect.top) / rect.height) * canvas.height),
+              width: canvas.width,
+              height: canvas.height,
+              hscroll: Math.max(-1, Math.min(1, -e.deltaX / 120)),
+              vscroll: Math.max(-1, Math.min(1, -e.deltaY / 120)),
+            });
+          }}
+        />
+      </div>
       <div class="viewer-dock">
         <button class="btn icon-only" title="Back" onClick={() => sendKey(4)}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>

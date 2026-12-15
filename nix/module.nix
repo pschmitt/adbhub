@@ -41,6 +41,12 @@ let
           description = "Optional display label for the web UI and PWA icon badges.";
         };
 
+        imageUrl = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = "Optional device photo URL shown in the web UI device list.";
+        };
+
         preferUsb = mkOption {
           type = types.bool;
           default = true;
@@ -127,6 +133,7 @@ let
           inherit (d) connect;
         }
         // lib.optionalAttrs (d.label != null) { inherit (d) label; }
+        // lib.optionalAttrs (d.imageUrl != null) { image_url = d.imageUrl; }
         // lib.optionalAttrs (d.declaroidConfig != null) { declaroid_config = d.declaroidConfig; }
         // lib.optionalAttrs (d.proxy.enable && d.proxy.port != null) {
           proxy = {

@@ -59,6 +59,8 @@ pub struct DeviceConfig {
     pub match_str: String,
     /// Optional display label for UI and PWA icon badges.
     pub label: Option<String>,
+    /// Optional device photo URL (shown in the device list like Google Play Store).
+    pub image_url: Option<String>,
     /// Prefer USB transport over TCP when both exist.
     pub prefer_usb: bool,
     /// Ordered `adb connect` fallback targets (Wi-Fi ADB, reverse SSH tunnels).
@@ -74,6 +76,7 @@ impl Default for DeviceConfig {
         Self {
             match_str: String::new(),
             label: None,
+            image_url: None,
             prefer_usb: true,
             connect: Vec::new(),
             proxy: None,

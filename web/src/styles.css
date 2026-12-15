@@ -232,12 +232,71 @@ input:focus-visible {
   background: transparent;
   border: 1px solid transparent;
   border-radius: var(--radius);
-  padding: 10px 12px;
+  padding: 8px 10px;
   cursor: pointer;
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  align-items: center;
+  gap: 11px;
   transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.device-avatar {
+  position: relative;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.device-item.active .device-avatar {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.device-avatar img {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+  border-radius: 7px;
+}
+
+.avatar-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--muted);
+  border: 2px solid var(--surface);
+  opacity: 0.6;
+}
+
+.avatar-dot.online {
+  background: var(--live);
+  opacity: 1;
+}
+
+.device-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.device-meta {
+  display: flex;
+  gap: 8px;
+  font-size: 0.76rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  flex-wrap: wrap;
 }
 
 .device-item:hover {
@@ -430,11 +489,19 @@ input:focus-visible {
   background: #000;
 }
 
-.viewer-canvas {
-  flex: 1 1 auto;
+.viewer-stage {
+  flex: 1 1 0;
   min-height: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.viewer-canvas {
   max-width: 100%;
-  max-height: calc(100% - 54px);
+  max-height: 100%;
   width: 100%;
   height: 100%;
   object-fit: contain;
@@ -447,7 +514,6 @@ input:focus-visible {
 
 .viewer-wrap.standalone .viewer-canvas {
   border-radius: 0;
-  max-height: calc(100% - 46px);
   filter: none;
 }
 
