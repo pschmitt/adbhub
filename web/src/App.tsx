@@ -6,6 +6,7 @@ import {
   BulkBar,
   type AdminRequest,
 } from "./components/AppAdmin";
+import { AppInfoDialog } from "./components/AppInfo";
 import { CommandPalette, PaletteEntry } from "./components/CommandPalette";
 import { Dashboard } from "./components/Dashboard";
 import { DEFAULT_PATH, FileExplorer, FilesPage, FxIcon } from "./components/FileExplorer";
@@ -426,6 +427,7 @@ function reconnectDevice(id: string, label: string) {
       const why = results.map((r) => r.message).filter(Boolean).join("; ");
       return { ok: false, text: `${label}: ${why || "no connect target answered"}` };
     },
+    "screen",
   );
 }
 
@@ -601,6 +603,11 @@ export function App() {
   // A long press ends with a click on the tile: swallow it.
   const menuOpenedAt = useRef(0);
   const [appFilter, setAppFilter] = useState("");
+  const [streamSize, setStreamSize] = useState<{ width: number; height: number } | null>(null);
+  const [infoApp, setInfoApp] = useState<{ package: string; label: string } | null>(null);
+  const [showSystemApps, setShowSystemApps] = useState(
+    () => localStorage.getItem("adbhub.showSystemApps") !== "0",
+  );
   const [selectMode, setSelectMode] = useState(false);
   const [selectedApps, setSelectedApps] = useState<Set<string>>(new Set());
   const [adminRequest, setAdminRequest] = useState<AdminRequest | null>(null);
@@ -1027,10 +1034,12 @@ export function App() {
     }
   }, [showPalette, selected?.id, selected?.online]);
 
+  const systemAppCount = apps.filter((a) => a.system).length;
   const filteredApps = apps.filter(
     (a) =>
-      a.label.toLowerCase().includes(appFilter.toLowerCase()) ||
-      a.package.toLowerCase().includes(appFilter.toLowerCase()),
+      (showSystemApps || !a.system) &&
+      (a.label.toLowerCase().includes(appFilter.toLowerCase()) ||
+        a.package.toLowerCase().includes(appFilter.toLowerCase())),
   );
 
   return (
@@ -1184,7 +1193,6 @@ export function App() {
           />
         ) : dashboard ? (
           <Dashboard
-            onFiles={() => showGlobalFiles()}
             devices={devices}
             backend={backend}
             sidebarOpen={sidebarOpen}
@@ -1338,7 +1346,15 @@ export function App() {
                             <>
                               <div class="menu-sep" />
                               <div class="menu-row">
-                                <span class="menu-item-icon menu-row-title"><MenuIcon name="resize" />Resize to</span>
+                                <span class="menu-item-icon menu-row-title">
+                                  <MenuIcon name="resize" />
+                                  Resize to
+                                  {streamSize && (
+                                    <span class="menu-row-hint" title="Current screen size">
+                                      {streamSize.width}×{streamSize.height}
+                                    </span>
+                                  )}
+                                </span>
                                 <div class="menu-chips">
                                   {(
                                     [
@@ -1470,6 +1486,7 @@ export function App() {
                   autoResizeFs={autoResizeFs}
                   showTouches={showTouches}
                   actionsRef={viewerActionsRef}
+                  onSize={setStreamSize}
                   onExitRemoteApp={() => setActiveRemoteApp(null)}
                 />
               ) : tab === "screen" ? (
@@ -1486,6 +1503,7 @@ export function App() {
                   autoResizeFs={autoResizeFs}
                   showTouches={showTouches}
                   actionsRef={viewerActionsRef}
+                  onSize={setStreamSize}
                 />
               ) : tab === "shell" ? (
                 <ShellPane
@@ -1546,7 +1564,24 @@ export function App() {
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m8 12 3 3 5-6"/></svg>
                       <span>{selectMode ? "Done" : "Select"}</span>
                     </button>
-                    <span class="apps-count">{filteredApps.length} apps</span>
+                    <button
+                      class="btn apps-system-toggle"
+                      role="switch"
+                      aria-checked={showSystemApps}
+                      title={showSystemApps ? "Hide preinstalled system apps" : "Show preinstalled system apps"}
+                      onClick={() => {
+                        const next = !showSystemApps;
+                        setShowSystemApps(next);
+                        localStorage.setItem("adbhub.showSystemApps", next ? "1" : "0");
+                      }}
+                    >
+                      <Switch on={showSystemApps} />
+                      <span>System apps</span>
+                    </button>
+                    <span class="apps-count">
+                      {filteredApps.length} apps
+                      {!showSystemApps && systemAppCount > 0 && ` · ${systemAppCount} system hidden`}
+                    </span>
                   </div>
                   <div class="apps-grid">
                     {filteredApps.map((app) => (
@@ -1596,6 +1631,7 @@ export function App() {
                             openAtRef={tileMenu(app.package)}
                             onAction={setAdminRequest}
                             onOpen={() => setActiveRemoteApp(app.package)}
+                            onInfo={() => setInfoApp({ package: app.package, label: app.label })}
                             pwaHref={`/app/${encodeURIComponent(selected.id)}/${encodeURIComponent(app.package)}/`}
                           />
                         )}
@@ -1632,6 +1668,18 @@ export function App() {
                       onAction={(action) =>
                         setAdminRequest({ action, packages: [...selectedApps] })
                       }
+                    />
+                  )}
+                  {infoApp && (
+                    <AppInfoDialog
+                      deviceId={selected.id}
+                      app={infoApp}
+                      onClose={() => setInfoApp(null)}
+                      onOpen={() => {
+                        setActiveRemoteApp(infoApp.package);
+                        setInfoApp(null);
+                      }}
+                      onOpenOnDevice={() => setAdminRequest({ action: "app_info", packages: [infoApp.package] })}
                     />
                   )}
                   <AppAdminDialog

@@ -30,7 +30,6 @@ interface Props {
   onReconnect: (id: string, label: string) => void;
   onPair: () => void;
   onSearch: () => void;
-  onFiles: () => void;
   renderTransport: (kind: string) => JSX.Element;
 }
 
@@ -441,7 +440,6 @@ export function Dashboard({
   onReconnect,
   onPair,
   onSearch,
-  onFiles,
   renderTransport,
 }: Props) {
   const [visible, setVisible] = useState(!document.hidden);
@@ -487,10 +485,6 @@ export function Dashboard({
             <button class="btn dash-pair" onClick={onPair}>
               <Icon name="plus" />
               Connect or pair
-            </button>
-            <button class="btn" onClick={onFiles} title="Browse the files of all devices">
-              <Icon name="folder" />
-              Files
             </button>
           </div>
           {devices.length === 0 ? (

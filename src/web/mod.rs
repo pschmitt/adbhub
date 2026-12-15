@@ -30,6 +30,7 @@ use crate::declaroid::{DeclaroidAction, Plan, parse_event_line, spawn_declaroid,
 use crate::push::{Push, Subscription};
 use crate::scrcpy::{self, ControlEvent, ScrcpyOptions};
 
+mod app_details;
 mod apps_admin;
 mod device_info;
 mod files;
@@ -158,6 +159,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(apps_admin::app_actions),
         )
         .route("/api/devices/{id}/apps/{pkg}/icon.png", get(app_icon))
+        .route(
+            "/api/devices/{id}/apps/{pkg}/details",
+            get(app_details::app_details),
+        )
         // Ad-hoc ADB connect / disconnect / pairing (code & QR)
         .route("/api/adb/connect", post(adb_connect))
         .route("/api/adb/disconnect", post(adb_disconnect))

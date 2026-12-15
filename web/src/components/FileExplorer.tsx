@@ -120,6 +120,7 @@ const ICONS = {
   root: <path d="M5 9h14M5 15h14M10 3 8 21M16 3l-2 18" />,
   chev: <path d="m9 6 6 6-6 6" />,
   check: <path d="M20 6 9 17l-5-5" />,
+  move: <path d="M5 12h14M13 6l6 6-6 6M5 6v12" />,
   sidebar: (
     <>
       <rect x="3" y="3" width="18" height="18" rx="2" />
@@ -395,6 +396,33 @@ function ColHandle({
   );
 }
 
+/** The bits of the File and Directory Entries API a folder drop needs. */
+interface FsEntry {
+  isFile: boolean;
+  isDirectory: boolean;
+  name: string;
+  file?: (ok: (f: File) => void, err: (e: unknown) => void) => void;
+  createReader?: () => { readEntries: (ok: (e: FsEntry[]) => void, err: (e: unknown) => void) => void };
+}
+
+/** Walk a dropped entry; files land in `files` with their folder (relative) in `rel`. */
+async function collect(e: FsEntry, dir: string, files: File[], rel: string[]): Promise<void> {
+  if (e.isFile && e.file) {
+    files.push(await new Promise<File>((ok, err) => e.file!(ok, err)));
+    rel.push(dir);
+    return;
+  }
+  if (!e.isDirectory || !e.createReader) return;
+  const sub = dir ? `${dir}/${e.name}` : e.name;
+  const reader = e.createReader();
+  // readEntries returns batches until an empty one.
+  for (;;) {
+    const batch = await new Promise<FsEntry[]>((ok, err) => reader.readEntries(ok, err));
+    if (batch.length === 0) break;
+    for (const c of batch) await collect(c, sub, files, rel);
+  }
+}
+
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
   const body = await res.json().catch(() => ({}));
@@ -566,56 +594,72 @@ function CopyDialog({
   dir: string;
   devices: ExplorerDevice[];
   onClose: () => void;
-  onRun: (to: string, toDir: string) => void;
+  onRun: (to: string, toDir: string, move: boolean) => void;
 }) {
-  const targets = devices.filter((d) => d.online && d.id !== from);
-  const [to, setTo] = useState(targets[0]?.id ?? "");
-  const [toDir, setToDir] = useState("/sdcard/Download");
-  const files = entries.filter((e) => e.type !== "dir");
+  const targets = devices.filter((d) => d.online);
+  const others = targets.filter((d) => d.id !== from);
+  const [to, setTo] = useState(others[0]?.id ?? from);
+  const [toDir, setToDir] = useState(others.length ? "/sdcard/Download" : dir);
+  const [move, setMove] = useState(false);
+  const folders = entries.filter((e) => e.type === "dir").length;
+  const what =
+    entries.length === 1
+      ? entries[0].name
+      : `${entries.length} items${folders ? ` (${folders} folder${folders === 1 ? "" : "s"})` : ""}`;
   return (
-    <Modal title="Copy to device" onClose={onClose}>
-      <div class="modal-msg">
-        {files.length} file{files.length === 1 ? "" : "s"} from <strong>{dir}</strong> are streamed through adbhub to the
-        other device.
-        {files.length < entries.length && " Folders cannot be copied between devices and are skipped."}
+    <Modal title={move ? "Move" : "Copy"} onClose={onClose}>
+      <div class="fx-field">
+        <span class="fx-field-label">Action</span>
+        <div class="fx-chips">
+          <button class={move ? "fx-chip" : "fx-chip active"} onClick={() => setMove(false)}>
+            <FxIcon name="copy" />
+            Copy
+          </button>
+          <button class={move ? "fx-chip active" : "fx-chip"} onClick={() => setMove(true)}>
+            <FxIcon name="move" />
+            Move
+          </button>
+        </div>
       </div>
-      {targets.length === 0 ? (
-        <div class="modal-msg err">No other device is online.</div>
-      ) : (
-        <>
-          <div class="fx-field">
-            <span class="fx-field-label">Device</span>
-            <div class="fx-chips">
-              {targets.map((d) => (
-                <button key={d.id} class={to === d.id ? "fx-chip active" : "fx-chip"} onClick={() => setTo(d.id)}>
-                  <FxIcon name={d.form_factor === "tablet" ? "tablet" : "phone"} />
-                  {d.label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div class="fx-field">
-            <span class="fx-field-label">Folder</span>
-            <input
-              class="search-input fx-input"
-              value={toDir}
-              spellcheck={false}
-              onInput={(e) => setToDir((e.target as HTMLInputElement).value)}
-            />
-          </div>
-        </>
-      )}
+      <div class="fx-field">
+        <span class="fx-field-label">Device</span>
+        <div class="fx-chips">
+          {targets.map((d) => (
+            <button key={d.id} class={to === d.id ? "fx-chip active" : "fx-chip"} onClick={() => setTo(d.id)}>
+              <FxIcon name={d.form_factor === "tablet" ? "tablet" : "phone"} />
+              {d.label}
+              {d.id === from && " (this one)"}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div class="fx-field">
+        <span class="fx-field-label">Folder</span>
+        <input
+          class="search-input fx-input"
+          value={toDir}
+          spellcheck={false}
+          onInput={(e) => setToDir((e.target as HTMLInputElement).value)}
+        />
+      </div>
+      <div class="modal-msg">
+        <strong>{what}</strong> from {dir}{" "}
+        {to === from
+          ? "are copied on the device itself."
+          : "are streamed through adbhub to the other device (folders as an archive that is unpacked there)."}
+        {move && " The originals are removed once the copy is in place."}
+      </div>
       <div class="modal-actions">
         <button class="btn" onClick={onClose}>
           Cancel
         </button>
         <button
           class="btn primary"
-          disabled={!to || files.length === 0 || !toDir.trim()}
-          onClick={() => onRun(to, normalize(toDir.trim(), "/sdcard"))}
+          disabled={!to || entries.length === 0 || !toDir.trim()}
+          onClick={() => onRun(to, normalize(toDir.trim(), "/sdcard"), move)}
         >
-          <FxIcon name="copy" />
-          Copy
+          <FxIcon name={move ? "move" : "copy"} />
+          {move ? "Move" : "Copy"}
         </button>
       </div>
     </Modal>
@@ -1008,22 +1052,25 @@ function DeviceFiles({ devices, deviceId, path, global, onNavigate }: Props & { 
     void load(true);
   };
 
-  const copyToDevice = async (list: Entry[], to: string, toDir: string) => {
+  const copyToDevice = async (list: Entry[], to: string, toDir: string, move: boolean) => {
     setCopying(null);
-    const target = devices.find((d) => d.id === to)?.label ?? to;
-    for (const e of list.filter((x) => x.type !== "dir")) {
+    const target = to === deviceId ? toDir : (devices.find((d) => d.id === to)?.label ?? to);
+    const verb = move ? "Mov" : "Copy";
+    for (const e of list) {
       const body = (overwrite: boolean) => ({
         from_device: deviceId,
         from_path: joinPath(path, e.name),
         to_device: to,
         to_dir: toDir,
         overwrite,
+        move,
       });
       await withToast(
-        `Copying ${e.name} to ${target}…`,
+        `${verb}ing ${e.name} to ${target}…`,
         async () => {
+          let r: unknown;
           try {
-            return await postJson("/api/files/copy", body(false));
+            r = await postJson("/api/files/copy", body(false));
           } catch (err) {
             if ((err as Error & { status?: number }).status !== 409) throw err;
             const yes = await askUser({
@@ -1031,15 +1078,24 @@ function DeviceFiles({ devices, deviceId, path, global, onNavigate }: Props & { 
               title: `Replace ${e.name}?`,
               confirm: "Replace",
               danger: true,
-              body: <div class="modal-msg">{toDir} on {target} already has a file with this name.</div>,
+              body: (
+                <div class="modal-msg">
+                  {toDir} on {target} already has {e.type === "dir" ? "something" : "a file"} with this name. Replacing
+                  it removes what is there now.
+                </div>
+              ),
             });
             if (yes !== true) throw new Error(`${e.name}: skipped`);
-            return postJson("/api/files/copy", body(true));
+            r = await postJson("/api/files/copy", body(true));
           }
+          const warning = (r as { warning?: string } | null)?.warning;
+          if (warning) toast(`${e.name}: ${warning}`, "err");
+          return r;
         },
-        () => ({ ok: true, text: `Copied ${e.name} to ${target}` }),
+        () => ({ ok: true, text: `${move ? "Moved" : "Copied"} ${e.name} to ${target}` }),
       );
     }
+    if (move || to === deviceId) void load(true);
   };
 
   // --- uploads ------------------------------------------------------------
@@ -1047,18 +1103,24 @@ function DeviceFiles({ devices, deviceId, path, global, onNavigate }: Props & { 
   const patch = (id: number, p: Partial<Transfer>) =>
     setTransfers((ts) => ts.map((t) => (t.id === id ? { ...t, ...p } : t)));
 
-  const upload = (files: File[]) => {
+  /** Upload files; `rel` is a sub-folder (from a dropped folder) per file. */
+  const upload = (files: File[], rel: string[] = []) => {
     if (files.length === 0) return;
-    const dir = path;
-    const items = files.map((f) => ({ id: transferId++, file: f }));
+    const base = path;
+    const items = files.map((f, i) => ({
+      id: transferId++,
+      file: f,
+      dir: rel[i] ? joinPath(base, rel[i]) : base,
+      label: rel[i] ? `${rel[i]}/${f.name}` : f.name,
+    }));
     setTransfers((ts) => [
       ...ts.filter((t) => t.status === "wait" || t.status === "up"),
-      ...items.map<Transfer>((i) => ({ id: i.id, name: i.file.name, sent: 0, total: i.file.size, status: "wait" })),
+      ...items.map<Transfer>((i) => ({ id: i.id, name: i.label, sent: 0, total: i.file.size, status: "wait" })),
     ]);
     queue.current = queue.current.then(async () => {
       let okCount = 0;
       let failed = "";
-      for (const { id, file } of items) {
+      for (const { id, file, dir } of items) {
         patch(id, { status: "up" });
         const url = (overwrite: boolean) =>
           `${dev(deviceId)}/files/upload?${q(dir)}&name=${encodeURIComponent(file.name)}${overwrite ? "&overwrite=1" : ""}`;
@@ -1090,7 +1152,7 @@ function DeviceFiles({ devices, deviceId, path, global, onNavigate }: Props & { 
       }
       if (failed) toast(failed, "err");
       else toast(okCount === 1 ? `Uploaded ${items[0].file.name}` : `Uploaded ${okCount} files`, "ok");
-      if (pathRef.current === dir) void load(true);
+      if (pathRef.current === base) void load(true);
     });
   };
 
@@ -1100,18 +1162,39 @@ function DeviceFiles({ devices, deviceId, path, global, onNavigate }: Props & { 
     setDragging(false);
     const dt = ev.dataTransfer;
     if (!dt) return;
-    const files: File[] = [];
-    let skipped = 0;
+    // Entries must be taken synchronously, before the event ends.
+    const dirs: FsEntry[] = [];
+    const plain: File[] = [];
     for (let i = 0; i < dt.items.length; i++) {
       const it = dt.items[i];
       if (it.kind !== "file") continue;
-      const entry = (it as DataTransferItem & { webkitGetAsEntry?: () => { isFile: boolean } | null }).webkitGetAsEntry?.();
+      const entry = (it as DataTransferItem & { webkitGetAsEntry?: () => FsEntry | null }).webkitGetAsEntry?.();
+      if (entry?.isDirectory) {
+        dirs.push(entry);
+        continue;
+      }
       const f = it.getAsFile();
-      if (entry && !entry.isFile) skipped++;
-      else if (f) files.push(f);
+      if (f) plain.push(f);
     }
-    if (skipped) toast("Folders cannot be dropped; upload their files instead", "info");
-    upload(files);
+    if (dirs.length === 0) {
+      upload(plain);
+      return;
+    }
+    void (async () => {
+      const files: File[] = [...plain];
+      const rel: string[] = plain.map(() => "");
+      try {
+        for (const e of dirs) await collect(e, "", files, rel);
+      } catch (err) {
+        toast(`Could not read the dropped folder: ${err instanceof Error ? err.message : String(err)}`, "err");
+        return;
+      }
+      if (files.length === 0) {
+        toast("The dropped folders are empty", "info");
+        return;
+      }
+      upload(files, rel);
+    })();
   };
 
   // --- selection ----------------------------------------------------------
@@ -1326,7 +1409,7 @@ function DeviceFiles({ devices, deviceId, path, global, onNavigate }: Props & { 
               </button>
               <button class="btn" onClick={() => setCopying(chosen)}>
                 <FxIcon name="copy" />
-                <span class="fx-lbl">Copy to device…</span>
+                <span class="fx-lbl">Copy / move…</span>
               </button>
               <button class="btn danger" onClick={() => void remove(chosen)} title="Delete (Del)">
                 <FxIcon name="trash" />
@@ -1512,7 +1595,7 @@ function DeviceFiles({ devices, deviceId, path, global, onNavigate }: Props & { 
                 <button class="menu-item" onClick={() => setCopying(menuTargets)}>
                   <span class="menu-item-icon">
                     <FxIcon name="copy" />
-                    Copy to device…
+                    Copy / move…
                   </span>
                 </button>
                 <div class="menu-sep" />
@@ -1564,7 +1647,7 @@ function DeviceFiles({ devices, deviceId, path, global, onNavigate }: Props & { 
           dir={path}
           devices={devices}
           onClose={() => setCopying(null)}
-          onRun={(to, toDir) => void copyToDevice(copying, to, toDir)}
+          onRun={(to, toDir, move) => void copyToDevice(copying, to, toDir, move)}
         />
       )}
     </div>

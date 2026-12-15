@@ -1,7 +1,7 @@
 import { createPortal } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { createDecoder, VideoMeta } from "../scrcpy";
-import { done as toastDone, toast } from "../toast";
+import { done as toastDone, toast, ToastIcon, useToastSink } from "../toast";
 import { BarIcon, FloatIcon, FloatingNav, NavStyle, loadNavStyle, saveNavStyle } from "./FloatingNav";
 import { NotifyToggle } from "./NotifyToggle";
 
@@ -44,6 +44,8 @@ interface Props {
   showTouches?: boolean;
   actionsRef?: { current: ViewerActions | null };
   onExitRemoteApp?: () => void;
+  /** The stream's current size (shown in the page menu). */
+  onSize?: (size: { width: number; height: number } | null) => void;
 }
 
 interface BeforeInstallPromptEvent extends Event {
@@ -88,8 +90,12 @@ export function ScrcpyViewer({
   showTouches: showTouchesProp,
   actionsRef,
   onExitRemoteApp,
+  onSize,
 }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
+  const onSizeRef = useRef(onSize);
+  onSizeRef.current = onSize;
+  useEffect(() => () => onSizeRef.current?.(null), []);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const [meta, setMeta] = useState<VideoMeta | null>(null);
@@ -148,23 +154,44 @@ export function ScrcpyViewer({
   const autoAttemptedRef = useRef(false);
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
 
+  // Actions the stream answers with new meta (resize, rotate): a notice
+  // over the picture until it arrives.
   const pendingResizeRef = useRef<{ id: number; timer: number } | null>(null);
-  const resizeVirtualDisplay = (w: number, h: number) => {
-    const cw = Math.max(320, Math.min(3840, Math.round(w) & ~7));
-    const ch = Math.max(320, Math.min(3840, Math.round(h) & ~7));
-    sendControl({ type: "resize_display", width: cw, height: ch });
-    // The stream answers with new meta once the device has resized.
+  const expectMeta = (busy: string, fail: string) => {
     const pending = pendingResizeRef.current;
     if (pending) window.clearTimeout(pending.timer);
-    const id = pending?.id ?? toast(`Resizing to ${cw}×${ch}…`, "busy");
+    const id = pending?.id ?? toast(busy, "busy", "screen");
     pendingResizeRef.current = {
       id,
       timer: window.setTimeout(() => {
         pendingResizeRef.current = null;
-        toastDone(id, false, "The device did not resize the screen");
+        toastDone(id, false, fail);
       }, 6000),
     };
   };
+  const resizeVirtualDisplay = (w: number, h: number) => {
+    const cw = Math.max(320, Math.min(3840, Math.round(w) & ~7));
+    const ch = Math.max(320, Math.min(3840, Math.round(h) & ~7));
+    sendControl({ type: "resize_display", width: cw, height: ch });
+    expectMeta(`Resizing to ${cw}×${ch}…`, "The device did not resize the screen");
+  };
+  const rotate = () => {
+    sendControl({ type: "rotate" });
+    expectMeta("Rotating…", "The device did not rotate the screen");
+  };
+  // In fullscreen the page's toaster is hidden behind the stream: show
+  // every toast here then, not only the screen ones.
+  const [inFullscreen, setInFullscreen] = useState(false);
+  useEffect(() => {
+    const check = () => {
+      const fs = document.fullscreenElement;
+      setInFullscreen(!!fs && !!wrapRef.current && (fs === wrapRef.current || fs.contains(wrapRef.current)));
+    };
+    check();
+    document.addEventListener("fullscreenchange", check);
+    return () => document.removeEventListener("fullscreenchange", check);
+  }, []);
+  const notices = useToastSink("screen", inFullscreen);
 
   const resizeToViewport = () => {
     const dpr = Math.min(window.devicePixelRatio || 1.5, 2);
@@ -206,7 +233,7 @@ export function ScrcpyViewer({
   useEffect(() => {
     if (!actionsRef) return;
     actionsRef.current = {
-      rotate: () => sendControl({ type: "rotate" }),
+      rotate,
       unlock: triggerUnlock,
       resize: resizeVirtualDisplay,
       resizeToViewport,
@@ -413,6 +440,7 @@ export function ScrcpyViewer({
         if (msg.type === "meta") {
           const m = msg.meta as VideoMeta;
           setMeta(m);
+          onSizeRef.current?.({ width: m.width, height: m.height });
           const pending = pendingResizeRef.current;
           if (pending) {
             window.clearTimeout(pending.timer);
@@ -666,6 +694,16 @@ export function ScrcpyViewer({
           </div>
         </div>
       )}
+      {notices.length > 0 && (
+        <div class="stream-notices" aria-live="polite">
+          {notices.map((t) => (
+            <div key={t.id} class={`stream-notice toast-${t.kind}${t.leaving ? " leaving" : ""}`}>
+              <ToastIcon kind={t.kind} />
+              <span>{t.text}</span>
+            </div>
+          ))}
+        </div>
+      )}
       {!status && locked && (
         <div class="status-pill" style={{ display: "flex", alignItems: "center", gap: "8px" }}>
           <span>Screen locked</span>
@@ -738,7 +776,7 @@ export function ScrcpyViewer({
                       ?.readText()
                       .then((text) => text && sendControl({ type: "clipboard", text, paste: true })),
                 ],
-                ["rotate", "Rotate", "", () => sendControl({ type: "rotate" })],
+                ["rotate", "Rotate", "", rotate],
                 ...(displayPreset !== "device" || startApp
                   ? [["fit", "Fit the window", "", resizeToViewport] as const]
                   : []),
@@ -783,6 +821,18 @@ export function ScrcpyViewer({
         <FloatingNav>
           {navKeys}
           {startApp && <NotifyToggle deviceId={deviceId} pkg={startApp} />}
+          <button
+            class="btn icon-only"
+            title="Reconnect the stream"
+            aria-label="Reconnect the stream"
+            onClick={() => {
+              setStatus("Connecting...");
+              autoRetryRef.current = 0;
+              setAttempt((n) => n + 1);
+            }}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5" /></svg>
+          </button>
           <button class="btn icon-only" title="Use the bottom bar" onClick={() => switchNavStyle("bar")}>
             <BarIcon />
           </button>
@@ -805,7 +855,7 @@ export function ScrcpyViewer({
             <FloatIcon />
           </button>
         )}
-        {meta && (
+        {meta && standalone && (
           <span class="dock-meta">
             {meta.width}x{meta.height}
           </span>

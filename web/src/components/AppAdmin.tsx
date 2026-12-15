@@ -72,6 +72,8 @@ interface MenuProps {
   app: AdminApp;
   onAction: (req: AdminRequest) => void;
   onOpen: () => void;
+  /** Show the app info in the web UI. */
+  onInfo: () => void;
   pwaHref: string;
   /** Set to a function that opens the menu at a point (right-click, long press). */
   openAtRef?: { current: ((x: number, y: number, from: Element) => void) | null };
@@ -120,7 +122,7 @@ async function installPwa(href: string) {
   window.open(`${href}?install=1`, "_blank", "noopener");
 }
 
-export function AppTileMenu({ app, onAction, onOpen, pwaHref, openAtRef }: MenuProps) {
+export function AppTileMenu({ app, onAction, onOpen, onInfo, pwaHref, openAtRef }: MenuProps) {
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<Element | null>(null);
@@ -196,7 +198,7 @@ export function AppTileMenu({ app, onAction, onOpen, pwaHref, openAtRef }: MenuP
         >
           <div class="menu-label app-menu-title">{app.label}</div>
           <button class="menu-item" onClick={() => { setPos(null); onOpen(); }}><span class="menu-item-icon"><Icon name="open" />Open</span></button>
-          <button class="menu-item" onClick={() => act("app_info")}><span class="menu-item-icon"><Icon name="info" />App info (on device)</span></button>
+          <button class="menu-item" onClick={() => { setPos(null); onInfo(); }}><span class="menu-item-icon"><Icon name="info" />App info</span></button>
           <button class="menu-item" onClick={() => { setPos(null); void installPwa(pwaHref); }}>
             <span class="menu-item-icon"><Icon name="pwa" />Install as app / PWA</span>
           </button>

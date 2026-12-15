@@ -7,12 +7,24 @@ import { useEffect, useState } from "preact/hooks";
  */
 export type ToastKind = "busy" | "ok" | "err" | "info";
 
+/**
+ * Where a toast belongs. "screen" toasts are about the stream (resize,
+ * rotate, reconnect): an open screen view shows them over the picture
+ * (`useToastSink`), otherwise they are ordinary toasts.
+ */
+export type ToastScope = "screen";
+
 interface Toast {
   id: number;
   kind: ToastKind;
   text: string;
+  scope?: ToastScope;
   leaving?: boolean;
 }
+
+/** Mounted views showing a scope's toasts themselves ("*": all toasts,
+ * e.g. a fullscreen stream that would hide the normal toaster). */
+const sinks = new Map<ToastScope | "*", number>();
 
 let toasts: Toast[] = [];
 let nextId = 1;
@@ -45,9 +57,9 @@ export function dismiss(id: number) {
 }
 
 /** Show a toast; returns its id (for `done`). */
-export function toast(text: string, kind: ToastKind = "info"): number {
+export function toast(text: string, kind: ToastKind = "info", scope?: ToastScope): number {
   const id = nextId++;
-  toasts = [...toasts.slice(-3), { id, kind, text }];
+  toasts = [...toasts.slice(-3), { id, kind, text, scope }];
   emit();
   schedule(id, kind);
   return id;
@@ -55,12 +67,13 @@ export function toast(text: string, kind: ToastKind = "info"): number {
 
 /** Turn a busy toast into its outcome. */
 export function done(id: number, ok: boolean, text: string) {
-  if (!toasts.some((t) => t.id === id)) {
+  const old = toasts.find((t) => t.id === id);
+  if (!old) {
     toast(text, ok ? "ok" : "err");
     return;
   }
   const kind: ToastKind = ok ? "ok" : "err";
-  toasts = toasts.map((t) => (t.id === id ? { id, kind, text } : t));
+  toasts = toasts.map((t) => (t.id === id ? { id, kind, text, scope: old.scope } : t));
   emit();
   schedule(id, kind);
 }
@@ -70,8 +83,9 @@ export async function withToast<T>(
   busy: string,
   run: () => Promise<T>,
   outcome: (v: T) => { ok: boolean; text: string },
+  scope?: ToastScope,
 ): Promise<T | undefined> {
-  const id = toast(busy, "busy");
+  const id = toast(busy, "busy", scope);
   try {
     const v = await run();
     const o = outcome(v);
@@ -89,6 +103,36 @@ const ICONS: Record<Exclude<ToastKind, "busy">, string> = {
   info: "M12 11v5 M12 7.5h.01 M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z",
 };
 
+/**
+ * Take over a scope's toasts while mounted (all toasts while `all`, e.g.
+ * in fullscreen, where the normal toaster is not visible); returns them.
+ */
+export function useToastSink(scope: ToastScope, all = false): Toast[] {
+  const [list, setList] = useState<Toast[]>(toasts);
+  const key: ToastScope | "*" = all ? "*" : scope;
+  useEffect(() => {
+    sinks.set(key, (sinks.get(key) ?? 0) + 1);
+    listeners.add(setList);
+    emit();
+    return () => {
+      listeners.delete(setList);
+      sinks.set(key, (sinks.get(key) ?? 1) - 1);
+      emit();
+    };
+  }, [key]);
+  return all ? list : list.filter((t) => t.scope === scope);
+}
+
+export function ToastIcon({ kind }: { kind: ToastKind }) {
+  return kind === "busy" ? (
+    <span class="toast-spinner" />
+  ) : (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d={ICONS[kind]} />
+    </svg>
+  );
+}
+
 export function Toaster() {
   const [list, setList] = useState<Toast[]>(toasts);
   useEffect(() => {
@@ -97,9 +141,10 @@ export function Toaster() {
       listeners.delete(setList);
     };
   }, []);
+  const shown = sinks.get("*") ? [] : list.filter((t) => !t.scope || !sinks.get(t.scope));
   return (
     <div class="toaster" aria-live="polite">
-      {list.map((t) => (
+      {shown.map((t) => (
         <div
           key={t.id}
           class={`toast toast-${t.kind}${t.leaving ? " leaving" : ""}`}

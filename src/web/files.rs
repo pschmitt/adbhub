@@ -22,6 +22,8 @@ use super::AppState;
 
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_DELETE_BATCH: usize = 500;
+/// Unpacking or moving a folder on the device.
+const LONG_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// A JSON error with a status code.
 pub struct ApiError(StatusCode, String);
@@ -269,6 +271,16 @@ async fn serial_of(state: &AppState, id: &str) -> ApiResult<String> {
 
 /// Run a shell script on the device; returns its output and exit status.
 async fn run(state: &AppState, serial: &str, script: &str) -> ApiResult<(String, i32)> {
+    run_for(state, serial, script, SCRIPT_TIMEOUT).await
+}
+
+/// [`run`] with its own time limit (unpacking a large folder takes a while).
+async fn run_for(
+    state: &AppState,
+    serial: &str,
+    script: &str,
+    limit: Duration,
+) -> ApiResult<(String, i32)> {
     let cmd = format!("exec:(\n{script}\n); echo \"@@rc=$?\"");
     let fut = async {
         let mut s = state
@@ -280,7 +292,7 @@ async fn run(state: &AppState, serial: &str, script: &str) -> ApiResult<(String,
         s.read_to_end(&mut out).await?;
         Ok::<_, crate::adb::AdbError>(out)
     };
-    let out = tokio::time::timeout(SCRIPT_TIMEOUT, fut)
+    let out = tokio::time::timeout(limit, fut)
         .await
         .map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "device did not answer in time"))?
         .map_err(ApiError::device)?;
@@ -648,10 +660,56 @@ fn inline_ok(mime: &str) -> bool {
         || mime == "text/plain"
 }
 
+/// A single `bytes=` range resolved against the file size: `(start, end)`
+/// inclusive. `None` for no or an unsupported header (serve everything),
+/// `Some(Err(()))` when it cannot be satisfied.
+pub fn parse_range(header: Option<&str>, size: u64) -> Option<Result<(u64, u64), ()>> {
+    let spec = header?.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') {
+        return None;
+    }
+    let (a, b) = spec.split_once('-')?;
+    let (a, b) = (a.trim(), b.trim());
+    if size == 0 {
+        return Some(Err(()));
+    }
+    let r = if a.is_empty() {
+        // Suffix: the last N bytes.
+        let n: u64 = b.parse().ok()?;
+        if n == 0 {
+            return Some(Err(()));
+        }
+        (size.saturating_sub(n), size - 1)
+    } else {
+        let start: u64 = a.parse().ok()?;
+        let end = if b.is_empty() {
+            size - 1
+        } else {
+            b.parse::<u64>().ok()?.min(size - 1)
+        };
+        if start > end || start >= size {
+            return Some(Err(()));
+        }
+        (start, end)
+    };
+    Some(Ok(r))
+}
+
+/// Device command printing bytes `start..=end` of a file.
+fn range_cmd(path: &str, start: u64, end: u64) -> String {
+    let len = end - start + 1;
+    format!(
+        "exec:tail -c +{} -- {} | head -c {len}",
+        start + 1,
+        shell_quote(path)
+    )
+}
+
 pub async fn download(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Query(q): Query<PathQuery>,
+    headers: axum::http::HeaderMap,
 ) -> ApiResult<Response> {
     let serial = serial_of(&state, &id).await?;
     let path = path_arg(
@@ -681,15 +739,37 @@ pub async fn download(
                     header::CONTENT_DISPOSITION,
                     content_disposition(if inline { "inline" } else { "attachment" }, name),
                 );
-            if size > 0 {
-                resp = resp.header(header::CONTENT_LENGTH, size);
+            resp = resp.header(header::ACCEPT_RANGES, "bytes");
+            let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+            match parse_range(range, size) {
+                Some(Err(())) => {
+                    return resp
+                        .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                        .header(header::CONTENT_RANGE, format!("bytes */{size}"))
+                        .body(Body::empty())
+                        .map_err(|e| {
+                            ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+                        });
+                }
+                Some(Ok((start, end))) => {
+                    resp = resp
+                        .status(StatusCode::PARTIAL_CONTENT)
+                        .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"))
+                        .header(header::CONTENT_LENGTH, end - start + 1);
+                    stream_service(&state, &serial, &range_cmd(&path, start, end)).await?
+                }
+                None => {
+                    if size > 0 {
+                        resp = resp.header(header::CONTENT_LENGTH, size);
+                    }
+                    stream_service(
+                        &state,
+                        &serial,
+                        &format!("exec:cat -- {}", shell_quote(&path)),
+                    )
+                    .await?
+                }
             }
-            stream_service(
-                &state,
-                &serial,
-                &format!("exec:cat -- {}", shell_quote(&path)),
-            )
-            .await?
         }
         Kind::Dir => {
             resp = resp
@@ -837,9 +917,14 @@ pub struct CopyBody {
     pub to_dir: String,
     #[serde(default)]
     pub overwrite: bool,
+    /// Remove the source once the copy is in place.
+    #[serde(default, rename = "move")]
+    pub move_: bool,
 }
 
-/// Copy one file from a device to another, streamed through the server.
+/// Copy or move a file or folder, on one device or between two. Between
+/// devices the data is streamed through the server (a folder as a tar
+/// that is unpacked next to its destination).
 pub async fn copy(
     State(state): State<Arc<AppState>>,
     Json(b): Json<CopyBody>,
@@ -849,24 +934,105 @@ pub async fn copy(
     let from = path_arg(&b.from_path)?;
     let dir = path_arg(&b.to_dir)?;
     let name = name_arg(base_name(&from))?;
-    match stat_kind(&state, &from_serial, &from).await? {
-        Kind::Dir => {
-            return Err(ApiError::bad(
-                "copying folders between devices is not supported",
-            ));
-        }
-        Kind::File(_) => {}
+    let dest = join_path(&dir, name);
+    if b.move_ && is_protected(&from) {
+        return Err(ApiError::bad("refusing to move a storage root"));
     }
-    let data = stream_service(
-        &state,
-        &from_serial,
-        &format!("exec:cat -- {}", shell_quote(&from)),
-    )
-    .await?;
-    let size = put_stream(&state, &to_serial, &dir, name, b.overwrite, data).await?;
-    Ok(Json(
-        json!({ "ok": true, "path": join_path(&dir, name), "size": size }),
-    ))
+    let same_device = from_serial == to_serial;
+    if same_device && (dest == from || dest.starts_with(&format!("{from}/"))) {
+        return Err(ApiError::bad("cannot copy a folder into itself"));
+    }
+    let kind = stat_kind(&state, &from_serial, &from).await?;
+    if !b.overwrite && exists(&state, &to_serial, &dest).await? {
+        return Err(ApiError::new(StatusCode::CONFLICT, "exists"));
+    }
+    let (src_q, dest_q, dir_q) = (shell_quote(&from), shell_quote(&dest), shell_quote(&dir));
+
+    if same_device {
+        let script = match (&kind, b.move_) {
+            (_, true) if b.overwrite => {
+                format!("rm -rf -- {dest_q} && mv -- {src_q} {dir_q}/")
+            }
+            (_, true) => format!("mv -- {src_q} {dir_q}/"),
+            (Kind::Dir, false) => format!("cp -R -- {src_q} {dir_q}/"),
+            (Kind::File(_), false) => format!("cp -- {src_q} {dest_q}"),
+        };
+        let (out, rc) = run_for(&state, &to_serial, &script, LONG_TIMEOUT).await?;
+        if rc != 0 {
+            return Err(ApiError::bad(failure(&out, rc)));
+        }
+        return Ok(Json(json!({ "ok": true, "path": dest })));
+    }
+
+    let size = match kind {
+        Kind::File(_) => {
+            let data =
+                stream_service(&state, &from_serial, &format!("exec:cat -- {src_q}")).await?;
+            put_stream(&state, &to_serial, &dir, name, true, data).await?
+        }
+        Kind::Dir => {
+            // Stream a tar of the folder into a hidden file next to the
+            // destination, then unpack it there.
+            let data = stream_service(
+                &state,
+                &from_serial,
+                &format!(
+                    "exec:tar -cf - -C {} {}",
+                    shell_quote(&parent_of(&from)),
+                    shell_quote(name)
+                ),
+            )
+            .await?;
+            let tar = format!(
+                ".adbhub-copy-{}.tar",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or_default()
+            );
+            let n = put_stream(&state, &to_serial, &dir, &tar, true, data).await?;
+            let tar_q = shell_quote(&join_path(&dir, &tar));
+            let clear = if b.overwrite {
+                format!("rm -rf -- {dest_q} && ")
+            } else {
+                String::new()
+            };
+            let script =
+                format!("{clear}tar -xf {tar_q} -C {dir_q}; rc=$?; rm -f -- {tar_q}; exit $rc");
+            let (out, rc) = run_for(&state, &to_serial, &script, LONG_TIMEOUT).await?;
+            if rc != 0 {
+                return Err(ApiError::bad(failure(&out, rc)));
+            }
+            n
+        }
+    };
+    if b.move_ {
+        let (out, rc) = run_for(
+            &state,
+            &from_serial,
+            &format!("rm -rf -- {src_q}"),
+            LONG_TIMEOUT,
+        )
+        .await?;
+        if rc != 0 {
+            return Ok(Json(json!({
+                "ok": true,
+                "path": dest,
+                "size": size,
+                "warning": format!("copied, but the original could not be removed: {}", failure(&out, rc)),
+            })));
+        }
+    }
+    Ok(Json(json!({ "ok": true, "path": dest, "size": size })))
+}
+
+fn failure(out: &str, rc: i32) -> String {
+    let msg = out.trim();
+    if msg.is_empty() {
+        format!("command failed (status {rc})")
+    } else {
+        msg.to_owned()
+    }
 }
 
 #[cfg(test)]
@@ -882,6 +1048,24 @@ mod tests {
         let t = image::load_from_memory(&jpeg).unwrap();
         assert_eq!((t.width(), t.height()), (112, 56));
         assert!(make_thumbnail(b"not a picture", 112).is_err());
+    }
+
+    #[test]
+    fn ranges() {
+        assert_eq!(parse_range(None, 100), None);
+        assert_eq!(parse_range(Some("bytes=0-"), 100), Some(Ok((0, 99))));
+        assert_eq!(parse_range(Some("bytes=10-19"), 100), Some(Ok((10, 19))));
+        assert_eq!(parse_range(Some("bytes=90-500"), 100), Some(Ok((90, 99))));
+        assert_eq!(parse_range(Some("bytes=-10"), 100), Some(Ok((90, 99))));
+        assert_eq!(parse_range(Some("bytes=-500"), 100), Some(Ok((0, 99))));
+        assert_eq!(parse_range(Some("bytes=100-"), 100), Some(Err(())));
+        assert_eq!(parse_range(Some("bytes=5-2"), 100), Some(Err(())));
+        assert_eq!(parse_range(Some("bytes=0-1,5-6"), 100), None);
+        assert_eq!(parse_range(Some("items=0-1"), 100), None);
+        assert_eq!(
+            range_cmd("/a b", 10, 19),
+            "exec:tail -c +11 -- '/a b' | head -c 10"
+        );
     }
 
     #[test]
