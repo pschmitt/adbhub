@@ -1,4 +1,5 @@
 pub mod admin;
+pub mod secure;
 
 use std::collections::BTreeMap;
 use std::io::Cursor;
@@ -23,6 +24,9 @@ pub struct RemoteApp {
     pub activity: Option<String>,
     pub label: String,
     pub has_icon: bool,
+    /// Blocks screenshots, so it streams black (see `secure`).
+    #[serde(default)]
+    pub secure: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -38,6 +42,8 @@ struct HelperAppLine {
 pub struct AppCatalog {
     cache_dir: PathBuf,
     scrcpy_jar: Option<PathBuf>,
+    /// serial -> (screenshot module installed, checked at)
+    module_cache: std::sync::Mutex<std::collections::HashMap<String, (bool, std::time::Instant)>>,
 }
 
 impl AppCatalog {
@@ -45,6 +51,7 @@ impl AppCatalog {
         Self {
             cache_dir,
             scrcpy_jar,
+            module_cache: Default::default(),
         }
     }
 
@@ -289,6 +296,7 @@ async fn parse_helper_output(out: &str, icons_dir: &Path) -> (Vec<RemoteApp>, us
             activity: entry.activity,
             label: entry.label,
             has_icon,
+            secure: false,
         });
     }
     apps.sort_by_key(|a| a.label.to_lowercase());
@@ -318,6 +326,7 @@ pub fn parse_pm_activities(raw: &str) -> Vec<RemoteApp> {
             package,
             activity,
             has_icon: false,
+            secure: false,
         })
         .collect();
     apps.sort_by_key(|a| a.label.to_lowercase());

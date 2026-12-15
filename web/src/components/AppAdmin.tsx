@@ -1,3 +1,4 @@
+import { createPortal } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
 import "./AppAdmin.css";
 
@@ -150,7 +151,10 @@ export function AppTileMenu({ app, onAction, onOpen, pwaHref, openAtRef }: MenuP
       >
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" /></svg>
       </button>
-      {pos && (
+      {/* In <body>: a fixed menu inside the grid was offset by an ancestor
+          that acts as its containing block. */}
+      {pos &&
+        createPortal(
         <div
           ref={menuRef}
           class="menu-dropdown app-menu"
@@ -172,7 +176,9 @@ export function AppTileMenu({ app, onAction, onOpen, pwaHref, openAtRef }: MenuP
           <button class="menu-item danger" onClick={() => act("disable")}><span class="menu-item-icon"><Icon name="disable" />Disable…</span></button>
           <button class="menu-item danger" onClick={() => act("uninstall")}><span class="menu-item-icon"><Icon name="uninstall" />Uninstall…</span></button>
         </div>
-      )}
+          ,
+          document.body,
+        )}
     </>
   );
 }

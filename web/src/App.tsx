@@ -7,6 +7,7 @@ import {
   BulkBar,
   type AdminRequest,
 } from "./components/AppAdmin";
+import { CommandPalette, PaletteEntry } from "./components/CommandPalette";
 import { ConnectModal } from "./components/ConnectModal";
 import { BellIcon } from "./components/NotifyToggle";
 import { NotifySettings } from "./components/NotifySettings";
@@ -145,6 +146,8 @@ interface RemoteApp {
   activity: string | null;
   label: string;
   has_icon: boolean;
+  /** Blocks screenshots: streams black (unless the screenshot module is on). */
+  secure?: boolean;
 }
 
 const TABS: PickerOption<Tab>[] = [
@@ -319,6 +322,19 @@ const MENU_ICONS: Record<string, JSX.Element> = {
       <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
     </>
   ),
+  plus: <path d="M12 5v14M5 12h14" />,
+  sidebar: (
+    <>
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      <path d="M9 3v18" />
+    </>
+  ),
+  search: (
+    <>
+      <circle cx="11" cy="11" r="7" />
+      <path d="m20 20-3.5-3.5" />
+    </>
+  ),
   play: <path d="m7 4 13 8-13 8z" />,
 };
 
@@ -426,6 +442,19 @@ export function App() {
   const [declaroidRunning, setDeclaroidRunning] = useState(false);
   const [showConnect, setShowConnect] = useState(false);
   const [showNotify, setShowNotify] = useState(false);
+  const [showPalette, setShowPalette] = useState(false);
+  // Ctrl/Cmd-K anywhere, ahead of the stream and shell (capture phase).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowPalette((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
   const switchTransport = (id: string, transport: string) =>
     fetch(`/api/devices/${encodeURIComponent(id)}/transport`, {
       method: "POST",
@@ -681,6 +710,126 @@ export function App() {
     }
   };
 
+  const paletteEntries = (): PaletteEntry[] => {
+    const out: PaletteEntry[] = [];
+    const icon = (name: keyof typeof MENU_ICONS) => <MenuIcon name={name} />;
+    const dev = selected;
+    if (dev) {
+      for (const t of TABS) {
+        out.push({
+          id: `tab:${t.id}`,
+          section: "Go to",
+          label: t.label,
+          keywords: "tab view",
+          hint: tab === t.id ? "current" : undefined,
+          icon: t.icon,
+          run: () => {
+            setTab(t.id);
+            if (t.id === "screen" || t.id === "shell") setActiveRemoteApp(null);
+          },
+        });
+      }
+    }
+    if (dev?.online) {
+      const a = (id: string, label: string, ic: keyof typeof MENU_ICONS, run: () => void, hint?: string, keywords?: string) =>
+        out.push({ id: `act:${id}`, section: `Actions · ${dev.label}`, label, icon: icon(ic), run, hint, keywords });
+      a("rotate", "Rotate screen", "rotate", () => viewerActionsRef.current?.rotate(), undefined, "orientation landscape portrait");
+      a("awake", "Keep screen awake", "sun", toggleStayAwake, stayAwake ? "On" : "Off", "stay on");
+      if (dev.can_unlock) {
+        a("unlock", "Unlock device", "unlock", () => void viewerActionsRef.current?.unlock(), undefined, "pin password");
+        a("autounlock", "Auto-unlock", "key", toggleAutoUnlock, autoUnlock ? "On" : "Off");
+      }
+      a("screen-mode", "Display mode: physical / virtual", "monitor", () => {
+        setTab("screen");
+        setActiveRemoteApp(null);
+        setScreenVirtual((v) => !v);
+      }, screenVirtual ? "Virtual" : "Physical");
+      a("refresh-apps", "Refresh app list", "refresh", () => {
+        setTab("apps");
+        void loadApps(dev.id, true);
+      });
+      if (dev.configured) a("notify", "Notification forwarding…", "bell", () => setShowNotify(true), undefined, "push");
+      for (const t of dev.transports ?? []) {
+        if (t !== dev.transport)
+          a(`transport:${t}`, `Switch ADB transport to ${t.toUpperCase()}`, "refresh", () => void switchTransport(dev.id, t), undefined, "usb tcp wifi");
+      }
+    }
+    if (dev) {
+      for (const cmd of dev.commands ?? []) {
+        out.push({ id: `cmd:${cmd.id}`, section: `Actions · ${dev.label}`, label: cmd.label, icon: icon("play"), run: () => void runDeviceCommand(dev.id, cmd) });
+      }
+      if (dev.connect_targets.length > 0) {
+        out.push({
+          id: "reconnect",
+          section: `Actions · ${dev.label}`,
+          label: "Reconnect device",
+          icon: icon("refresh"),
+          run: () => void fetch(`/api/devices/${encodeURIComponent(dev.id)}/reconnect`, { method: "POST" }),
+        });
+      }
+    }
+    for (const d of devices) {
+      out.push({
+        id: `dev:${d.id}`,
+        section: "Devices",
+        label: d.label,
+        keywords: `${d.id} ${d.model ?? ""}`,
+        hint: d.id === selectedId ? "current" : d.online ? "online" : "offline",
+        icon: icon(d.form_factor === "tablet" ? "tablet" : "phone"),
+        run: () => selectDevice(d.id),
+      });
+    }
+    out.push(
+      { id: "general:connect", section: "General", label: "Connect or pair a device…", icon: icon("plus"), keywords: "pair add wireless", run: () => setShowConnect(true) },
+      { id: "general:sidebar", section: "General", label: sidebarOpen ? "Hide sidebar" : "Show sidebar", icon: icon("sidebar"), run: toggleSidebar },
+    );
+    if (dev?.online) {
+      for (const p of ["phone", "tablet", "window", "device"] as const) {
+        out.push({
+          id: `preset:${p}`,
+          section: "Display size for apps",
+          label: { phone: "Phone", tablet: "Tablet", window: "Window", device: "Device screen" }[p],
+          hint: displayPreset === p ? "current" : undefined,
+          keywords: "resolution preset size",
+          icon: <PresetIcon preset={p} />,
+          run: () => {
+            setDisplayPreset(p);
+            localStorage.setItem("adbhub.displayPreset", p);
+          },
+        });
+      }
+      for (const app of apps) {
+        out.push({
+          id: `app:${app.package}`,
+          section: `Apps · ${dev.label}`,
+          label: app.label,
+          keywords: app.package,
+          hint: app.package,
+          icon: (
+            <img
+              class="palette-app-icon"
+              src={`/api/devices/${encodeURIComponent(dev.id)}/apps/${encodeURIComponent(app.package)}/icon.png?v=2`}
+              alt=""
+              loading="lazy"
+            />
+          ),
+          run: () => {
+            setTab("apps");
+            setActiveRemoteApp(app.package);
+          },
+        });
+      }
+    }
+    return out;
+  };
+
+  // The palette lists the selected device's apps: load them on open.
+  useEffect(() => {
+    if (showPalette && selected?.online && appsState?.device !== selected.id && !appsLoading) {
+      void loadApps(selected.id);
+    }
+  }, [showPalette, selected?.id, selected?.online]);
+
   const filteredApps = apps.filter(
     (a) =>
       a.label.toLowerCase().includes(appFilter.toLowerCase()) ||
@@ -782,6 +931,13 @@ export function App() {
                 />
               </div>
               <div class="topbar-right">
+                <button
+                  class="btn icon-only"
+                  title="Search actions, apps and devices (Ctrl+K)"
+                  onClick={() => setShowPalette(true)}
+                >
+                  <MenuIcon name="search" />
+                </button>
                 <div class="menu-wrap" ref={menuRef}>
                   <button
                     class="btn icon-only"
@@ -1121,6 +1277,15 @@ export function App() {
                             loading="lazy"
                           />
                           <span class="app-name">{app.label}</span>
+                          {app.secure && (
+                            <span
+                              class="app-private"
+                              title="This app blocks screenshots, so it shows black here. The Enable Screenshot (LSPosed) module lifts that."
+                            >
+                              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>
+                              Private
+                            </span>
+                          )}
                           <span class="app-pkg">{app.package}</span>
                         </button>
                       </div>
@@ -1205,6 +1370,9 @@ export function App() {
         )}
       </main>
       {showConnect && <ConnectModal onClose={() => setShowConnect(false)} />}
+      {showPalette && (
+        <CommandPalette entries={paletteEntries()} onClose={() => setShowPalette(false)} />
+      )}
       {showNotify && selected && (
         <NotifySettings
           deviceId={selected.id}

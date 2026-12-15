@@ -820,7 +820,13 @@ async fn list_apps(
         )
         .await
     {
-        Ok(apps) => Json(apps).into_response(),
+        Ok(mut apps) => {
+            state
+                .apps
+                .mark_private(state.registry.adb(), &id, &dev.serial, &mut apps)
+                .await;
+            Json(apps).into_response()
+        }
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": err.to_string() })),
@@ -1096,6 +1102,25 @@ async fn handle_ws_scrcpy(
     let ws_tx = Arc::new(tokio::sync::Mutex::new(ws_tx));
     let video_tx = ws_tx.clone();
     let mut video = session.video;
+    // Note apps that block screenshots while they are on screen.
+    let secure_scan = {
+        let state = state.clone();
+        let (id, serial) = (id.clone(), dev.serial.clone());
+        tokio::spawn(async move {
+            let mut wait = Duration::from_secs(3);
+            loop {
+                tokio::time::sleep(wait).await;
+                if let Err(err) = state
+                    .apps
+                    .scan_secure(state.registry.adb(), &id, &serial)
+                    .await
+                {
+                    debug!(%serial, "secure window scan failed: {err:#}");
+                }
+                wait = Duration::from_secs(20);
+            }
+        })
+    };
     let video_task = tokio::spawn(async move {
         let ws_tx = video_tx;
         loop {
@@ -1195,6 +1220,7 @@ async fn handle_ws_scrcpy(
     };
 
     video_task.abort();
+    secure_scan.abort();
     let _ = video_task.await;
     if taken_over {
         let _ = ws_tx

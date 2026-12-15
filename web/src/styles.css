@@ -954,6 +954,19 @@ input:focus-visible {
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
 }
 
+.app-private {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: #fbbf24;
+  background: rgba(251, 191, 36, 0.12);
+  border: 1px solid rgba(251, 191, 36, 0.28);
+}
+
 .app-name {
   font-size: 0.84rem;
   font-weight: 600;
@@ -1277,4 +1290,144 @@ input:focus-visible {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* Command palette (Ctrl-K) */
+.palette-backdrop {
+  align-items: flex-start;
+}
+
+.palette {
+  width: min(94vw, 640px);
+  margin-top: 12vh;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.palette-input {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.palette-input input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-size: 1rem;
+  outline: none;
+}
+
+.palette-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: min(56dvh, 460px);
+  padding: 6px;
+  overflow-y: auto;
+}
+
+.palette-section {
+  padding: 10px 10px 4px;
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.palette-item {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+
+.palette-item[aria-selected="true"] {
+  background: var(--accent-soft);
+}
+
+.palette-icon {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+
+.palette-item[aria-selected="true"] .palette-icon {
+  color: var(--accent);
+}
+
+.palette-app-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+}
+
+.palette-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-hint {
+  color: var(--muted);
+  font-size: 0.75rem;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-empty {
+  padding: 24px;
+  text-align: center;
+  color: var(--muted);
+}
+
+.palette-foot {
+  display: flex;
+  gap: 16px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+.palette kbd {
+  display: inline-block;
+  min-width: 18px;
+  padding: 1px 5px;
+  margin-right: 3px;
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  font-family: inherit;
+  font-size: 0.7rem;
+  color: var(--muted);
+  text-align: center;
+}
+
+@media (max-width: 860px) {
+  .palette-foot {
+    display: none;
+  }
 }
