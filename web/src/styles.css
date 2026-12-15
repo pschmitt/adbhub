@@ -2191,3 +2191,55 @@ html {
 .menu-row-title:has(.menu-row-hint) {
   flex: 1 0 100%;
 }
+
+/* Stats for nerds */
+.nerd-stats {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 16;
+  max-width: calc(100% - 16px);
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.62);
+  color: #e8e8e8;
+  font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  pointer-events: none;
+  user-select: none;
+  animation: nerd-in 0.15s ease-out;
+}
+
+.nerd-row {
+  display: flex;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.nerd-label {
+  flex: none;
+  width: 70px;
+  color: #9ab;
+}
+
+.nerd-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@keyframes nerd-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nerd-stats {
+    animation: none;
+  }
+}
+
+.viewer-dock .btn.icon-only[aria-pressed="true"],
+.float-nav-panel .btn.icon-only[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--accent);
+}

@@ -24,6 +24,7 @@ import {
   ViewerActions,
   loadOrientation,
 } from "./components/ScrcpyViewer";
+import { loadStatsForNerds, saveStatsForNerds } from "./components/StatsForNerds";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { ShellPane } from "./components/ShellPane";
 import { withToast } from "./toast";
@@ -286,6 +287,7 @@ const MENU_ICONS: Record<string, JSX.Element> = {
       <path d="M12 7v7M9 11l3 3 3-3M9 18h6" />
     </>
   ),
+  stats: <path d="M3 12h4l3-8 4 16 3-8h4" />,
   touch: (
     <>
       <circle cx="12" cy="12" r="3" />
@@ -681,6 +683,14 @@ export function App() {
     });
   };
 
+  const [statsForNerds, setStatsForNerds] = useState(loadStatsForNerds);
+  const toggleStatsForNerds = () => {
+    setStatsForNerds((prev) => {
+      saveStatsForNerds(!prev);
+      return !prev;
+    });
+  };
+
   const toggleStayAwake = () => {
     setStayAwake((prev) => {
       const next = !prev;
@@ -935,6 +945,7 @@ export function App() {
       }
       a("awake", "Keep screen awake", "sun", toggleStayAwake, stayAwake ? "On" : "Off", "stay on");
       a("touches", "Show touches", "touch", toggleShowTouches, showTouches ? "On" : "Off", "taps pointer indicator");
+      a("nerds", "Stats for nerds", "stats", toggleStatsForNerds, statsForNerds ? "On" : "Off", "fps bitrate codec decoder encoder latency overlay debug");
       if (dev.can_unlock) {
         a("unlock", "Unlock device", "unlock", () => void viewerActionsRef.current?.unlock(), undefined, "pin password");
         a("autounlock", "Auto-unlock", "key", toggleAutoUnlock, autoUnlock ? "On" : "Off");
@@ -1306,6 +1317,10 @@ export function App() {
                             <span class="menu-item-icon"><MenuIcon name="touch" />Show touches</span>
                             <Switch on={showTouches} />
                           </button>
+                          <button class="menu-item" role="switch" aria-checked={statsForNerds} onClick={toggleStatsForNerds}>
+                            <span class="menu-item-icon"><MenuIcon name="stats" />Stats for nerds</span>
+                            <Switch on={statsForNerds} />
+                          </button>
                           {selected.can_unlock && (
                             <div class="menu-split">
                               <button
@@ -1485,6 +1500,8 @@ export function App() {
                   autoUnlock={autoUnlock}
                   autoResizeFs={autoResizeFs}
                   showTouches={showTouches}
+                  statsForNerds={statsForNerds}
+                  transport={selected.transport}
                   actionsRef={viewerActionsRef}
                   onSize={setStreamSize}
                   onExitRemoteApp={() => setActiveRemoteApp(null)}
@@ -1502,6 +1519,8 @@ export function App() {
                   autoUnlock={autoUnlock}
                   autoResizeFs={autoResizeFs}
                   showTouches={showTouches}
+                  statsForNerds={statsForNerds}
+                  transport={selected.transport}
                   actionsRef={viewerActionsRef}
                   onSize={setStreamSize}
                 />

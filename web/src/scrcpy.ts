@@ -130,6 +130,11 @@ export class ScrcpyDecoder {
   private onError?: (msg: string) => void;
   private lastFrameAt = 0;
   private lastPacketAt = 0;
+  /** Arrival time of the packet being fed (or replayed: the replay's). */
+  private arrivedAt = 0;
+  private nerd = emptyNerdStats("WebCodecs");
+  /** Arrival time of chunks in the decoder, by timestamp. */
+  private arrivals = new Map<number, number>();
 
   constructor(canvas: HTMLCanvasElement, onError?: (msg: string) => void) {
     this.canvas = canvas;
@@ -171,11 +176,21 @@ export class ScrcpyDecoder {
           this.canvas.height = frame.displayHeight;
         }
         this.ctx.drawImage(frame, 0, 0, this.canvas.width, this.canvas.height);
+        const ts = frame.timestamp;
         frame.close();
         this.lastFrameAt = performance.now();
+        this.nerd.decoded += 1;
+        const arrived = this.arrivals.get(ts);
+        if (arrived !== undefined) {
+          this.arrivals.delete(ts);
+          this.nerd.latencyMs += this.lastFrameAt - arrived;
+          this.nerd.latencySamples += 1;
+        }
       },
       error: (err) => {
         console.error("WebCodecs decode error:", err);
+        this.nerd.dropped += 1;
+        this.arrivals.clear();
         // The browser took the decoder back (Chrome does that to pages in
         // the background). The config was fine: rebuild the same one and
         // let the viewer ask for a keyframe.
@@ -184,6 +199,7 @@ export class ScrcpyDecoder {
           return;
         }
         // Automatically fall back to next decoder config candidate and replay last keyframe
+        this.nerd.restarts += 1;
         this.configured = false;
         this.hasKeyframe = false;
         this.candidateIdx++;
@@ -309,6 +325,10 @@ export class ScrcpyDecoder {
             this.candidateIdx = i;
             this.useAnnexB = annexB;
             this.decoder.configure(cfg);
+            this.nerd.codec = cfg.codec;
+            this.nerd.path = `WebCodecs, ${
+              cfg.hardwareAcceleration === "prefer-software" ? "software" : "hardware preferred"
+            }, ${annexB ? "Annex-B" : "AVCC"}`;
             this.configured = true;
             this.flushPending();
             return;
@@ -333,7 +353,10 @@ export class ScrcpyDecoder {
 
   private decodeNalus(isKey: boolean, pts: number, nalus: Uint8Array[]) {
     if (!this.decoder || !this.configured || this.decoder.state !== "configured") return;
-    if (!this.hasKeyframe && !isKey) return;
+    if (!this.hasKeyframe && !isKey) {
+      this.nerd.dropped += 1;
+      return;
+    }
     if (isKey) this.hasKeyframe = true;
 
     const data = this.useAnnexB
@@ -342,6 +365,12 @@ export class ScrcpyDecoder {
     if (data.byteLength === 0) return;
 
     try {
+      this.arrivals.set(pts, this.arrivedAt);
+      if (this.arrivals.size > 120) {
+        // Frames that never came out (dropped by the decoder): forget the oldest.
+        const oldest = this.arrivals.keys().next().value;
+        if (oldest !== undefined) this.arrivals.delete(oldest);
+      }
       this.decoder.decode(
         new EncodedVideoChunk({
           type: isKey ? "key" : "delta",
@@ -351,6 +380,7 @@ export class ScrcpyDecoder {
       );
     } catch (err) {
       console.warn("dropping frame:", err);
+      this.nerd.dropped += 1;
     }
   }
 
@@ -368,6 +398,8 @@ export class ScrcpyDecoder {
    * SPS/PPS and keyframe, which the viewer requests (reset_video).
    */
   restart() {
+    this.nerd.restarts += 1;
+    this.arrivals.clear();
     if (!this.sps || !this.pps) return;
     this.configured = false;
     this.configuring = false;
@@ -377,9 +409,19 @@ export class ScrcpyDecoder {
     void this.configureFromSpsPps();
   }
 
+  nerdStats(): NerdStats {
+    return {
+      ...this.nerd,
+      queue: this.decoder && this.decoder.state !== "closed" ? this.decoder.decodeQueueSize : 0,
+    };
+  }
+
   feedPacket(buffer: ArrayBuffer) {
     if (!this.decoder || buffer.byteLength < 12) return;
     this.lastPacketAt = performance.now();
+    this.arrivedAt = this.lastPacketAt;
+    this.nerd.packets += 1;
+    this.nerd.bytes += buffer.byteLength - 12;
     const view = new DataView(buffer);
     const ptsFlags = view.getBigUint64(0, false);
     const payload = new Uint8Array(buffer, 12);
@@ -387,6 +429,7 @@ export class ScrcpyDecoder {
     const isConfig = (ptsFlags & FLAG_CONFIG) !== 0n;
     const isKey = (ptsFlags & FLAG_KEYFRAME) !== 0n;
     const pts = Number(ptsFlags & PTS_MASK);
+    if (isKey && !isConfig) this.nerd.keyframes += 1;
 
     const nalus = splitAnnexBNalus(payload);
     if (nalus.length === 0) return;
@@ -448,10 +491,71 @@ export interface SinkStats {
   broken: boolean;
 }
 
+/** Cumulative counters for the "Stats for nerds" overlay. */
+export interface NerdStats {
+  /** Video bytes received (payload, without the 12-byte packet header). */
+  bytes: number;
+  packets: number;
+  keyframes: number;
+  /** Frames decoded and drawn. */
+  decoded: number;
+  /** Frames discarded or failed to decode. */
+  dropped: number;
+  /** Pending chunks in the decoder (0 where unknown). */
+  queue: number;
+  /** Sum of the time from packet arrival to frame output, in ms, over `latencySamples`. */
+  latencyMs: number;
+  latencySamples: number;
+  /** Decoder rebuilds (restart() calls and fallbacks to another config). */
+  restarts: number;
+  /** The H.264 codec string the decoder was configured with ("" before). */
+  codec: string;
+  /** How the stream is decoded. */
+  path: string;
+}
+
+export function emptyNerdStats(path: string): NerdStats {
+  return {
+    bytes: 0,
+    packets: 0,
+    keyframes: 0,
+    decoded: 0,
+    dropped: 0,
+    queue: 0,
+    latencyMs: 0,
+    latencySamples: 0,
+    restarts: 0,
+    codec: "",
+    path,
+  };
+}
+
+const PROFILES: Record<number, string> = {
+  0x42: "Baseline",
+  0x4d: "Main",
+  0x58: "Extended",
+  0x64: "High",
+  0x6e: "High 10",
+  0x7a: "High 4:2:2",
+  0xf4: "High 4:4:4",
+};
+
+/** "avc1.64002a" as "High, level 4.2". */
+export function describeAvc(codec: string): string {
+  const m = /^avc1\.([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(codec);
+  if (!m) return "";
+  const profile = PROFILES[parseInt(m[1], 16)] ?? `profile 0x${m[1]}`;
+  const lvl = parseInt(m[3], 16);
+  const level = lvl % 10 === 0 ? String(lvl / 10) : (lvl / 10).toFixed(1);
+  return `${profile}, level ${level}`;
+}
+
 export interface VideoSink {
   configure(meta: VideoMeta): void;
   feedPacket(buffer: ArrayBuffer): void;
   stats(): SinkStats;
+  /** Counters for the "Stats for nerds" overlay. */
+  nerdStats(): NerdStats;
   /** Rebuild the decoder; the caller then asks the device for a keyframe. */
   restart(): void;
   close(): void;

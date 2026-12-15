@@ -11,7 +11,7 @@
 // the screen changes, and real timestamps would leave gaps that stall
 // playback. Playback is kept at the live edge by seeking when it falls behind.
 
-import type { VideoMeta } from "./scrcpy";
+import { emptyNerdStats, type NerdStats, type VideoMeta } from "./scrcpy";
 
 const FLAG_CONFIG = 1n << 63n;
 const FLAG_KEYFRAME = 1n << 62n;
@@ -254,6 +254,10 @@ export class MseDecoder {
   private lastPacketAt = 0;
   private lastFrameAt = 0;
   private lastTime = -1;
+  private nerd = emptyNerdStats("MSE fallback (<video>)");
+  /** Frames the <video> showed / dropped before the last pipeline reset. */
+  private baseDecoded = 0;
+  private baseDropped = 0;
 
   constructor(canvas: HTMLCanvasElement, onError?: (msg: string) => void) {
     this.canvas = canvas;
@@ -289,6 +293,7 @@ export class MseDecoder {
 
   /** Tears the media pipeline down; the next SPS/PPS and key frame start it again. */
   private reset() {
+    this.collectQuality();
     this.sourceBuffer = null;
     this.queue = [];
     this.needKeyframe = true;
@@ -388,8 +393,27 @@ export class MseDecoder {
     };
   }
 
+  /** Banks the <video> frame counters, which restart with each new source. */
+  private collectQuality() {
+    const q = this.video.getVideoPlaybackQuality?.();
+    if (!q) return;
+    this.baseDecoded += q.totalVideoFrames;
+    this.baseDropped += q.droppedVideoFrames;
+  }
+
+  nerdStats(): NerdStats {
+    const q = this.video.getVideoPlaybackQuality?.();
+    return {
+      ...this.nerd,
+      decoded: this.baseDecoded + (q?.totalVideoFrames ?? 0),
+      dropped: this.nerd.dropped + this.baseDropped + (q?.droppedVideoFrames ?? 0),
+      queue: this.queue.length,
+    };
+  }
+
   /** Drops the pipeline; the next SPS/PPS (reset_video) rebuilds it. */
   restart() {
+    this.nerd.restarts += 1;
     this.reset();
     this.sps = null;
     this.pps = null;
@@ -399,10 +423,13 @@ export class MseDecoder {
   feedPacket(buffer: ArrayBuffer) {
     if (this.closed || buffer.byteLength < 12) return;
     this.lastPacketAt = performance.now();
+    this.nerd.packets += 1;
+    this.nerd.bytes += buffer.byteLength - 12;
     const view = new DataView(buffer);
     const ptsFlags = view.getBigUint64(0, false);
     const isConfig = (ptsFlags & FLAG_CONFIG) !== 0n;
     const isKey = (ptsFlags & FLAG_KEYFRAME) !== 0n;
+    if (isKey && !isConfig) this.nerd.keyframes += 1;
 
     const nalus = splitAnnexB(new Uint8Array(buffer, 12));
     const media: Uint8Array[] = [];
@@ -422,6 +449,7 @@ export class MseDecoder {
       const changed = (sps && !sameBytes(this.sps, sps)) || (pps && !sameBytes(this.pps, pps));
       this.sps = nextSps;
       this.pps = nextPps;
+      if (nextSps) this.nerd.codec = codecString(nextSps);
       if (changed && nextSps && nextPps) this.start(nextSps, nextPps);
     }
     if (isConfig || media.length === 0 || !this.mediaSource) return;
@@ -434,6 +462,7 @@ export class MseDecoder {
     this.decodeTime += FRAME_DURATION;
     // A backlog means the browser cannot keep up: skip to the next key frame.
     if (this.queue.length > 120) {
+      this.nerd.dropped += this.queue.length;
       this.queue = [];
       this.needKeyframe = true;
       return;

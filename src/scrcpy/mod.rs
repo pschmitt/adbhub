@@ -193,8 +193,58 @@ pub struct ScrcpySession {
     pub control: TcpStream,
     /// True when the server uses scrcpy 4+/5.x session packets (bit 63 = session, 62 = config, 61 = keyframe).
     pub is_v5: bool,
-    /// Keeping the shell stream open keeps `app_process` alive; dropping it stops scrcpy-server.
-    pub server_shell: TcpStream,
+    /// Keeps the server's shell stream open (that keeps `app_process` alive;
+    /// dropping it stops scrcpy-server) and drains its output.
+    pub server_log: ServerLog,
+    /// The video encoder the server picked, once it logged it (after the handshake).
+    pub encoder: tokio::sync::watch::Receiver<Option<String>>,
+}
+
+/// Background reader of the scrcpy-server shell output. The task owns the
+/// shell stream: dropping this guard aborts it and so stops the server.
+pub struct ServerLog(tokio::task::JoinHandle<()>);
+
+impl Drop for ServerLog {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// The encoder name in a server log line (`Using video encoder: 'c2.qti.avc.encoder'`).
+pub fn parse_encoder_line(line: &str) -> Option<String> {
+    let rest = line.split_once("Using video encoder: '")?.1;
+    let name = rest.split_once('\'')?.0.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// Reads the shell output until it ends, publishing the encoder name.
+fn spawn_server_log(
+    mut shell: TcpStream,
+) -> (ServerLog, tokio::sync::watch::Receiver<Option<String>>) {
+    let (tx, rx) = tokio::sync::watch::channel(None);
+    let task = tokio::spawn(async move {
+        let mut buf = vec![0u8; 4096];
+        let mut line: Vec<u8> = Vec::new();
+        loop {
+            let n = match shell.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            for &b in &buf[..n] {
+                if b == b'\n' {
+                    let text = String::from_utf8_lossy(&line);
+                    if let Some(name) = parse_encoder_line(&text) {
+                        debug!(encoder = %name, "scrcpy-server encoder");
+                        let _ = tx.send(Some(name));
+                    }
+                    line.clear();
+                } else if line.len() < 8192 {
+                    line.push(b);
+                }
+            }
+        }
+    });
+    (ServerLog(task), rx)
 }
 
 pub enum VideoPacket {
@@ -260,7 +310,7 @@ pub async fn start_session(
         "com.genymobile.scrcpy.Server".to_owned(),
         server_version.to_owned(),
         format!("scid={scid_hex}"),
-        "log_level=info".to_owned(),
+        "log_level=debug".to_owned(),
         "tunnel_forward=true".to_owned(),
         "video=true".to_owned(),
         "audio=false".to_owned(),
@@ -319,13 +369,17 @@ pub async fn start_session(
         .context("launching scrcpy-server via app_process")?;
 
     match handshake(adb, serial, &socket_name, opts).await {
-        Ok((meta, video, control, is_v5)) => Ok(ScrcpySession {
-            meta,
-            video,
-            control,
-            is_v5,
-            server_shell,
-        }),
+        Ok((meta, video, control, is_v5)) => {
+            let (server_log, encoder) = spawn_server_log(server_shell);
+            Ok(ScrcpySession {
+                meta,
+                video,
+                control,
+                is_v5,
+                server_log,
+                encoder,
+            })
+        }
         Err(err) => {
             // The server's own output says why it quit (encoder busy, ...).
             let mut out = vec![0u8; 4096];
@@ -499,6 +553,20 @@ pub async fn send_control(control: &mut TcpStream, event: &ControlEvent) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_encoder_line() {
+        assert_eq!(
+            parse_encoder_line("[server] DEBUG: Using video encoder: 'c2.qti.avc.encoder'"),
+            Some("c2.qti.avc.encoder".to_owned())
+        );
+        assert_eq!(
+            parse_encoder_line("DEBUG: Using video encoder: 'OMX.qcom.video.encoder.avc'\r"),
+            Some("OMX.qcom.video.encoder.avc".to_owned())
+        );
+        assert_eq!(parse_encoder_line("INFO: Device: [Google] Pixel"), None);
+        assert_eq!(parse_encoder_line("Using video encoder: ''"), None);
+    }
 
     #[test]
     fn encodes_touch_control_event() {

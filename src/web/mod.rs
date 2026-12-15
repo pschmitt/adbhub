@@ -1276,6 +1276,28 @@ async fn handle_ws_scrcpy(
             }
         })
     };
+    // The encoder name shows up in the server log after the handshake.
+    let encoder_task = {
+        let ws_tx = ws_tx.clone();
+        let mut encoder = session.encoder.clone();
+        tokio::spawn(async move {
+            while encoder.changed().await.is_ok() {
+                let Some(name) = encoder.borrow_and_update().clone() else {
+                    continue;
+                };
+                let msg = json!({ "type": "encoder", "encoder": name }).to_string();
+                if ws_tx
+                    .lock()
+                    .await
+                    .send(Message::Text(msg.into()))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+    };
     let video_task = tokio::spawn(async move {
         let ws_tx = video_tx;
         loop {
@@ -1376,6 +1398,7 @@ async fn handle_ws_scrcpy(
 
     video_task.abort();
     secure_scan.abort();
+    encoder_task.abort();
     let _ = video_task.await;
     if taken_over {
         let _ = ws_tx
@@ -1390,7 +1413,7 @@ async fn handle_ws_scrcpy(
     }
     // Stop scrcpy-server before the next viewer may start one.
     drop(session.control);
-    drop(session.server_shell);
+    drop(session.server_log);
     info!(%id, taken_over, "scrcpy session closed");
 }
 

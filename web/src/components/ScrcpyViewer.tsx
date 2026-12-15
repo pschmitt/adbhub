@@ -1,9 +1,14 @@
 import { createPortal } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { createDecoder, VideoMeta } from "../scrcpy";
+import { createDecoder, VideoMeta, VideoSink } from "../scrcpy";
 import { done as toastDone, toast, ToastIcon, useToastSink } from "../toast";
 import { BarIcon, FloatIcon, FloatingNav, NavStyle, loadNavStyle, saveNavStyle } from "./FloatingNav";
 import { NotifyToggle } from "./NotifyToggle";
+import { loadStatsForNerds, saveStatsForNerds, StatsForNerds } from "./StatsForNerds";
+
+/** What the stream is asked for (the "Stats for nerds" overlay shows both). */
+const REQUESTED_FPS = 60;
+const REQUESTED_BITRATE = 8_000_000;
 
 export type Orientation = "auto" | "0" | "90" | "180" | "270";
 
@@ -42,6 +47,10 @@ interface Props {
   autoResizeFs?: boolean;
   /** Draw a dot where the pointer touches the stream (default: localStorage). */
   showTouches?: boolean;
+  /** Show the "Stats for nerds" overlay (default: localStorage, with a dock button when standalone). */
+  statsForNerds?: boolean;
+  /** The device's current ADB transport, shown in the stats. */
+  transport?: string | null;
   actionsRef?: { current: ViewerActions | null };
   onExitRemoteApp?: () => void;
   /** The stream's current size (shown in the page menu). */
@@ -88,6 +97,8 @@ export function ScrcpyViewer({
   autoUnlock: autoUnlockProp,
   autoResizeFs: autoResizeFsProp,
   showTouches: showTouchesProp,
+  statsForNerds: statsForNerdsProp,
+  transport,
   actionsRef,
   onExitRemoteApp,
   onSize,
@@ -123,6 +134,16 @@ export function ScrcpyViewer({
     autoUnlockProp ?? localStorage.getItem("adbhub.autoUnlock") !== "false";
   const showTouches =
     showTouchesProp ?? localStorage.getItem("adbhub.showTouches") === "true";
+  const [statsLocal, setStatsLocal] = useState(loadStatsForNerds);
+  const statsForNerds = statsForNerdsProp ?? statsLocal;
+  const toggleStatsLocal = () => {
+    const next = !statsLocal;
+    saveStatsForNerds(next);
+    setStatsLocal(next);
+  };
+  const decoderRef = useRef<VideoSink | null>(null);
+  const startedAtRef = useRef(0);
+  const [encoder, setEncoder] = useState<string | null>(null);
   const touchLayerRef = useRef<HTMLDivElement>(null);
   const touchDots = useRef(new Map<number, HTMLDivElement>());
   const drawTouch = (action: number, e: PointerEvent) => {
@@ -291,11 +312,14 @@ export function ScrcpyViewer({
     if (!canvas) return;
 
     const decoder = createDecoder(canvas, (msg) => setStatus(msg));
+    decoderRef.current = decoder;
+    startedAtRef.current = performance.now();
+    setEncoder(null);
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const params = new URLSearchParams();
     params.set("max_size", "1920");
-    params.set("bitrate", "8000000");
-    params.set("fps", "60");
+    params.set("bitrate", String(REQUESTED_BITRATE));
+    params.set("fps", String(REQUESTED_FPS));
     params.set("stay_awake", stayAwake ? "true" : "false");
     if (orientation !== "auto") params.set("orientation", orientation);
     if (startApp) {
@@ -459,6 +483,8 @@ export function ScrcpyViewer({
           } catch (err) {
             setStatus(String(err));
           }
+        } else if (msg.type === "encoder") {
+          setEncoder(String(msg.encoder));
         } else if (msg.type === "error") {
           serverError = true;
           setStatus(msg.message);
@@ -475,6 +501,7 @@ export function ScrcpyViewer({
       window.removeEventListener("pageshow", onVisible);
       ws.close();
       decoder.close();
+      if (decoderRef.current === decoder) decoderRef.current = null;
       wsRef.current = null;
     };
   }, [deviceId, startApp, displayPreset, standalone, stayAwake, orientation, attempt, floating]);
@@ -749,6 +776,19 @@ export function ScrcpyViewer({
         />
       </div>
       {showTouches && <div class="touch-layer" ref={touchLayerRef} aria-hidden="true" />}
+      {statsForNerds && (
+        <StatsForNerds
+          decoder={() => decoderRef.current}
+          canvas={() => canvasRef.current}
+          meta={meta}
+          encoder={encoder}
+          virtual={virtualDisplay}
+          transport={transport}
+          requestedFps={REQUESTED_FPS}
+          requestedBitrate={REQUESTED_BITRATE}
+          startedAt={() => startedAtRef.current}
+        />
+      )}
       {ctxMenu &&
         createPortal(
           <div
@@ -833,6 +873,15 @@ export function ScrcpyViewer({
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5" /></svg>
           </button>
+          <button
+            class="btn icon-only"
+            title="Stats for nerds"
+            aria-label="Stats for nerds"
+            aria-pressed={statsLocal}
+            onClick={toggleStatsLocal}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4" /></svg>
+          </button>
           <button class="btn icon-only" title="Use the bottom bar" onClick={() => switchNavStyle("bar")}>
             <BarIcon />
           </button>
@@ -850,6 +899,17 @@ export function ScrcpyViewer({
           </>
         )}
         {standalone && startApp && <NotifyToggle deviceId={deviceId} pkg={startApp} />}
+        {standalone && (
+          <button
+            class="btn icon-only"
+            title="Stats for nerds"
+            aria-label="Stats for nerds"
+            aria-pressed={statsLocal}
+            onClick={toggleStatsLocal}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4" /></svg>
+          </button>
+        )}
         {standalone && (
           <button class="btn icon-only" title="Use a floating button" onClick={() => switchNavStyle("float")}>
             <FloatIcon />
