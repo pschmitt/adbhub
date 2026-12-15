@@ -185,12 +185,10 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 3px 10px 3px 7px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--bg) 72%, transparent);
-  backdrop-filter: blur(6px);
-  border: 1px solid var(--border);
+  padding: 3px 2px;
   color: var(--text);
+  /* No pill: plain text over the picture, kept legible by a soft shadow. */
+  text-shadow: 0 1px 3px color-mix(in srgb, var(--bg) 80%, transparent);
   font-variant-numeric: tabular-nums;
 }
 

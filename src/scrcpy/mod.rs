@@ -374,7 +374,9 @@ pub async fn start_session(
     // dozes, Android keeps it off and nothing is drawn ("Waiting for
     // picture" forever). Wake the device first; the physical screen is
     // switched off again once the stream runs (below).
-    let woke = virtual_size.is_some() && opts.stay_awake.unwrap_or(true) && wake_if_asleep(adb, serial).await;
+    let woke = virtual_size.is_some()
+        && opts.stay_awake.unwrap_or(true)
+        && wake_if_asleep(adb, serial).await;
 
     let cmd = args.join(" ");
     info!(%serial, scid = %scid_hex, start_app = ?opts.start_app, "starting scrcpy-server");
@@ -388,7 +390,9 @@ pub async fn start_session(
             if woke {
                 // Keep the phone's own screen dark: only the app's display
                 // needs to be on. Harmless if the server ignores it.
-                if let Err(e) = send_control(&mut control, &ControlEvent::SetDisplayPower { on: false }).await {
+                if let Err(e) =
+                    send_control(&mut control, &ControlEvent::SetDisplayPower { on: false }).await
+                {
                     debug!(%serial, "could not switch the screen off: {e:#}");
                 }
             }
@@ -574,7 +578,10 @@ pub async fn send_control(control: &mut TcpStream, event: &ControlEvent) -> Resu
 
 /// Wakes `serial` when it is asleep or dozing; true if it had to.
 async fn wake_if_asleep(adb: &AdbClient, serial: &str) -> bool {
-    let asleep = match adb.shell(serial, "dumpsys power | grep -m1 'mWakefulness='").await {
+    let asleep = match adb
+        .shell(serial, "dumpsys power | grep -m1 'mWakefulness='")
+        .await
+    {
         Ok(out) => !out.contains("Awake"),
         Err(_) => return false,
     };

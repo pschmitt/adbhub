@@ -1842,7 +1842,10 @@ mod hub_tests {
         let u = |s: &str| hub_url(&s.parse::<Uri>().unwrap());
         assert_eq!(u("/"), "/hub/");
         assert_eq!(u("/dashboard"), "/hub/dashboard");
-        assert_eq!(u("/device/px5/apps/org.x?install=1"), "/hub/device/px5/apps/org.x?install=1");
+        assert_eq!(
+            u("/device/px5/apps/org.x?install=1"),
+            "/hub/device/px5/apps/org.x?install=1"
+        );
         assert_eq!(u("/files/px5/sdcard"), "/hub/files/px5/sdcard");
     }
 }
