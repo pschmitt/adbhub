@@ -339,11 +339,24 @@ async fn handle_ws_scrcpy(
         return;
     }
 
+    let is_v5 = session.is_v5;
+    let mut current_meta = session.meta.clone();
     let video_task = tokio::spawn(async move {
         loop {
-            match scrcpy::read_video_packet(&mut session.video).await {
-                Ok(packet) => {
+            match scrcpy::read_video_packet(&mut session.video, is_v5).await {
+                Ok(scrcpy::VideoPacket::Media(packet)) => {
                     if ws_tx.send(Message::Binary(packet.into())).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(scrcpy::VideoPacket::Resize { width, height }) => {
+                    current_meta.width = width;
+                    current_meta.height = height;
+                    if let Ok(meta_json) = serde_json::to_string(&json!({
+                        "type": "meta",
+                        "meta": current_meta,
+                    })) && ws_tx.send(Message::Text(meta_json.into())).await.is_err()
+                    {
                         break;
                     }
                 }

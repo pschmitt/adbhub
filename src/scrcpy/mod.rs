@@ -162,8 +162,15 @@ pub struct ScrcpySession {
     pub meta: VideoMeta,
     pub video: TcpStream,
     pub control: TcpStream,
+    /// True when the server uses scrcpy 4+/5.x session packets (bit 63 = session, 62 = config, 61 = keyframe).
+    pub is_v5: bool,
     /// Keeping the shell stream open keeps `app_process` alive; dropping it stops scrcpy-server.
     _server_shell: TcpStream,
+}
+
+pub enum VideoPacket {
+    Resize { width: u32, height: u32 },
+    Media(Vec<u8>),
 }
 
 /// Locate `scrcpy-server` jar from explicit config or common Nix/Linux paths.
@@ -233,7 +240,6 @@ pub async fn start_session(
         "send_device_meta=true".to_owned(),
         "send_frame_meta=true".to_owned(),
         "send_dummy_byte=true".to_owned(),
-        "send_codec_meta=true".to_owned(),
     ];
 
     if let Some(max_size) = opts.max_size {
@@ -287,23 +293,40 @@ pub async fn start_session(
         .await
         .context("connecting to scrcpy control socket")?;
 
-    // Read 64-byte device name + 12-byte video codec meta (codec_id, width, height)
+    // Read 64-byte device name + 4-byte codec id
     let mut name_buf = [0u8; 64];
     video.read_exact(&mut name_buf).await?;
     let device_name =
         String::from_utf8_lossy(name_buf.split(|&b| b == 0).next().unwrap_or(&name_buf))
             .into_owned();
 
-    let mut codec_meta = [0u8; 12];
-    video.read_exact(&mut codec_meta).await?;
-    let codec_id = u32::from_be_bytes(codec_meta[0..4].try_into().unwrap());
-    let width = u32::from_be_bytes(codec_meta[4..8].try_into().unwrap());
-    let height = u32::from_be_bytes(codec_meta[8..12].try_into().unwrap());
+    let mut codec_buf = [0u8; 4];
+    video.read_exact(&mut codec_buf).await?;
+    let codec_id = u32::from_be_bytes(codec_buf);
     let codec = match codec_id {
         0x6832_3634 => "h264".to_owned(),
         0x6832_3635 => "h265".to_owned(),
         0x0061_7631 => "av1".to_owned(),
         other => format!("0x{other:08x}"),
+    };
+
+    // scrcpy 4+/5.x follows codec_id with a 12-byte Session packet (bit 63 set:
+    // [flags: 4B][width: 4B][height: 4B]). Older scrcpy 2.x/3.x sent 8 bytes
+    // [width: 4B][height: 4B] directly.
+    let mut first4 = [0u8; 4];
+    video.read_exact(&mut first4).await?;
+    let (width, height, is_v5) = if (first4[0] & 0x80) != 0 {
+        let mut dims = [0u8; 8];
+        video.read_exact(&mut dims).await?;
+        let w = u32::from_be_bytes(dims[0..4].try_into().unwrap());
+        let h = u32::from_be_bytes(dims[4..8].try_into().unwrap());
+        (w, h, true)
+    } else {
+        let mut h_buf = [0u8; 4];
+        video.read_exact(&mut h_buf).await?;
+        let w = u32::from_be_bytes(first4);
+        let h = u32::from_be_bytes(h_buf);
+        (w, h, false)
     };
 
     Ok(ScrcpySession {
@@ -315,22 +338,51 @@ pub async fn start_session(
         },
         video,
         control,
+        is_v5,
         _server_shell: server_shell,
     })
 }
 
-/// Read one scrcpy video frame packet (`[pts_flags: 8B][size: 4B][payload]`) into `out`.
-pub async fn read_video_packet(video: &mut TcpStream) -> Result<Vec<u8>> {
+/// Read one scrcpy video packet. In scrcpy 5.x, normalizes media header flags
+/// so the WebSocket wire format is always:
+/// - bit 63 = CONFIG_PACKET
+/// - bit 62 = KEY_FRAME
+/// - bits 0..61 = PTS
+pub async fn read_video_packet(video: &mut TcpStream, is_v5: bool) -> Result<VideoPacket> {
     let mut hdr = [0u8; 12];
     video.read_exact(&mut hdr).await?;
+
+    if is_v5 && (hdr[0] & 0x80) != 0 {
+        let width = u32::from_be_bytes(hdr[4..8].try_into().unwrap());
+        let height = u32::from_be_bytes(hdr[8..12].try_into().unwrap());
+        return Ok(VideoPacket::Resize { width, height });
+    }
+
     let size = u32::from_be_bytes(hdr[8..12].try_into().unwrap()) as usize;
     if size > 16 * 1024 * 1024 {
         return Err(anyhow!("scrcpy video packet too large: {size}"));
     }
+
+    // Normalize scrcpy 5.x flags (bit 62=config, bit 61=keyframe) -> bit 63=config, bit 62=keyframe
+    if is_v5 {
+        let raw_pts_flags = u64::from_be_bytes(hdr[0..8].try_into().unwrap());
+        let is_config = (raw_pts_flags & (1u64 << 62)) != 0;
+        let is_key = (raw_pts_flags & (1u64 << 61)) != 0;
+        let pts = raw_pts_flags & ((1u64 << 61) - 1);
+        let mut norm = pts;
+        if is_config {
+            norm |= 1u64 << 63;
+        }
+        if is_key {
+            norm |= 1u64 << 62;
+        }
+        hdr[0..8].copy_from_slice(&norm.to_be_bytes());
+    }
+
     let mut frame = vec![0u8; 12 + size];
     frame[..12].copy_from_slice(&hdr);
     video.read_exact(&mut frame[12..]).await?;
-    Ok(frame)
+    Ok(VideoPacket::Media(frame))
 }
 
 pub async fn send_control(control: &mut TcpStream, event: &ControlEvent) -> Result<()> {

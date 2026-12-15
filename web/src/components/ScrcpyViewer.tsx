@@ -40,8 +40,8 @@ export function ScrcpyViewer({
     const decoder = new ScrcpyDecoder(canvas);
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const params = new URLSearchParams();
-    params.set("max_size", standalone ? "1600" : "1280");
-    params.set("bitrate", "6000000");
+    params.set("max_size", standalone ? "1920" : "1920");
+    params.set("bitrate", "8000000");
     params.set("fps", "60");
     if (startApp) {
       const dpr = Math.min(window.devicePixelRatio || 2, 3);
@@ -96,10 +96,24 @@ export function ScrcpyViewer({
 
   const toDeviceCoords = (e: PointerEvent) => {
     const canvas = canvasRef.current;
-    if (!canvas) return null;
+    if (!canvas || !canvas.width || !canvas.height) return null;
     const rect = canvas.getBoundingClientRect();
-    const x = Math.round(((e.clientX - rect.left) / rect.width) * canvas.width);
-    const y = Math.round(((e.clientY - rect.top) / rect.height) * canvas.height);
+    // Account for `object-fit: contain` letterboxing inside the canvas box
+    const canvasAspect = canvas.width / canvas.height;
+    const rectAspect = rect.width / rect.height;
+    let drawW = rect.width;
+    let drawH = rect.height;
+    let offsetX = 0;
+    let offsetY = 0;
+    if (rectAspect > canvasAspect) {
+      drawW = rect.height * canvasAspect;
+      offsetX = (rect.width - drawW) / 2;
+    } else {
+      drawH = rect.width / canvasAspect;
+      offsetY = (rect.height - drawH) / 2;
+    }
+    const x = Math.round(((e.clientX - rect.left - offsetX) / drawW) * canvas.width);
+    const y = Math.round(((e.clientY - rect.top - offsetY) / drawH) * canvas.height);
     return {
       x: Math.max(0, Math.min(canvas.width, x)),
       y: Math.max(0, Math.min(canvas.height, y)),

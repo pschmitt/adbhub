@@ -206,6 +206,8 @@ input {
 .viewer-wrap {
   flex: 1;
   min-height: 0;
+  height: 100%;
+  width: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -222,8 +224,13 @@ input {
 }
 
 .viewer-canvas {
+  flex: 1 1 auto;
+  min-height: 0;
   max-width: 100%;
-  max-height: 100%;
+  max-height: calc(100% - 52px);
+  width: auto;
+  height: 100%;
+  object-fit: contain;
   background: #000;
   border-radius: 10px;
   touch-action: none;
