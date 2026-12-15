@@ -62,6 +62,13 @@ function parseRemoteAppRoute(): { device: string; pkg: string } | null {
   return { device: decodeURIComponent(m[1]), pkg: decodeURIComponent(m[2]) };
 }
 
+function parseDeviceRoute(): { device: string; tab: Tab } | null {
+  const m = window.location.pathname.match(/^\/device\/([^/]+)(?:\/(screen|apps|shell|declaroid))?\/?$/);
+  if (!m) return null;
+  const tab = (m[2] as Tab | undefined) ?? "screen";
+  return { device: decodeURIComponent(m[1]), tab };
+}
+
 export function App() {
   const remoteRoute = parseRemoteAppRoute();
   if (remoteRoute) {
@@ -74,9 +81,10 @@ export function App() {
     );
   }
 
+  const initialRoute = parseDeviceRoute();
   const [devices, setDevices] = useState<DeviceView[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>("screen");
+  const [selectedId, setSelectedId] = useState<string | null>(initialRoute?.device ?? null);
+  const [tab, setTab] = useState<Tab>(initialRoute?.tab ?? "screen");
   const [apps, setApps] = useState<RemoteApp[]>([]);
   const [appsLoading, setAppsLoading] = useState(false);
   const [appFilter, setAppFilter] = useState("");
@@ -126,6 +134,15 @@ export function App() {
       setAppsLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (selectedId) {
+      const targetPath = `/device/${encodeURIComponent(selectedId)}/${tab}`;
+      if (window.location.pathname !== targetPath) {
+        window.history.replaceState(null, "", targetPath);
+      }
+    }
+  }, [selectedId, tab]);
 
   useEffect(() => {
     if (tab === "apps" && selected?.online) {

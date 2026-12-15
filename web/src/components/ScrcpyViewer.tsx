@@ -26,7 +26,18 @@ export function ScrcpyViewer({
   const [locked, setLocked] = useState(false);
   const [canUnlock, setCanUnlock] = useState(false);
   const [unlocking, setUnlocking] = useState(false);
+  const [stayAwake, setStayAwake] = useState(
+    () => localStorage.getItem("adbhub.stayAwake") !== "false",
+  );
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
+
+  const toggleStayAwake = () => {
+    setStayAwake((prev) => {
+      const next = !prev;
+      localStorage.setItem("adbhub.stayAwake", next ? "true" : "false");
+      return next;
+    });
+  };
 
   const checkLockState = async () => {
     try {
@@ -84,6 +95,7 @@ export function ScrcpyViewer({
     params.set("max_size", "1920");
     params.set("bitrate", "8000000");
     params.set("fps", "60");
+    params.set("stay_awake", stayAwake ? "true" : "false");
     if (startApp) {
       const dpr = Math.min(window.devicePixelRatio || 2, 3);
       const w = Math.max(480, Math.round(window.innerWidth * dpr) & ~7);
@@ -127,7 +139,7 @@ export function ScrcpyViewer({
       decoder.close();
       wsRef.current = null;
     };
-  }, [deviceId, startApp, standalone]);
+  }, [deviceId, startApp, standalone, stayAwake]);
 
   const sendControl = (payload: object) => {
     const ws = wsRef.current;
@@ -308,6 +320,13 @@ export function ScrcpyViewer({
         <span class="dock-sep" />
         <button class="btn icon-only" title="Rotate screen" onClick={() => sendControl({ type: "rotate" })}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+        </button>
+        <button
+          class={stayAwake ? "btn icon-only primary" : "btn icon-only"}
+          title={stayAwake ? "Keep screen awake: ON" : "Keep screen awake: OFF"}
+          onClick={toggleStayAwake}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
         </button>
         {canUnlock && (
           <button

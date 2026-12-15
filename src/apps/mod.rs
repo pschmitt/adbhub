@@ -82,6 +82,9 @@ impl AppCatalog {
             return Ok(apps);
         }
 
+        if refresh {
+            let _ = tokio::fs::remove_dir_all(dir.join("icons")).await;
+        }
         tokio::fs::create_dir_all(dir.join("icons")).await?;
 
         let apps = if let Some(scrcpy) = &self.scrcpy_jar
@@ -180,16 +183,26 @@ impl AppCatalog {
     }
 
     /// Return a 192x192 PNG icon for `(device_id, package)`, optionally badged for the device.
+    /// Caches the final rendered PNG on disk so repeat requests avoid re-encoding.
     pub async fn get_icon_png(
         &self,
         device_id: &str,
         package: &str,
         badge: bool,
     ) -> Result<Vec<u8>> {
-        let icon_path = self
-            .device_dir(device_id)
-            .join("icons")
-            .join(format!("{package}.png"));
+        let icons_dir = self.device_dir(device_id).join("icons");
+        let rendered_path = icons_dir.join(if badge {
+            format!("{package}.badged.png")
+        } else {
+            format!("{package}.raw.png")
+        });
+        if rendered_path.exists()
+            && let Ok(bytes) = tokio::fs::read(&rendered_path).await
+        {
+            return Ok(bytes);
+        }
+
+        let icon_path = icons_dir.join(format!("{package}.png"));
 
         let mut img = if icon_path.exists() {
             let bytes = tokio::fs::read(&icon_path).await?;
@@ -208,6 +221,8 @@ impl AppCatalog {
         let mut out = Vec::new();
         image::DynamicImage::ImageRgba8(img)
             .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)?;
+        let _ = tokio::fs::create_dir_all(&icons_dir).await;
+        let _ = tokio::fs::write(&rendered_path, &out).await;
         Ok(out)
     }
 }

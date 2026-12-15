@@ -574,7 +574,7 @@ async fn app_icon(
         Ok(png) => (
             [
                 (header::CONTENT_TYPE, "image/png"),
-                (header::CACHE_CONTROL, "public, max-age=3600"),
+                (header::CACHE_CONTROL, "public, max-age=86400"),
             ],
             png,
         )
@@ -963,7 +963,7 @@ async fn remote_app_icon(
         Ok(png) => (
             [
                 (header::CONTENT_TYPE, "image/png"),
-                (header::CACHE_CONTROL, "public, max-age=3600"),
+                (header::CACHE_CONTROL, "public, max-age=86400"),
             ],
             png,
         )

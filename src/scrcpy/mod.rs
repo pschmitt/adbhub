@@ -16,6 +16,7 @@ pub struct ScrcpyOptions {
     pub max_size: Option<u32>,
     pub bitrate: Option<u32>,
     pub fps: Option<u32>,
+    pub stay_awake: Option<bool>,
     pub start_app: Option<String>,
     pub width: Option<u32>,
     pub height: Option<u32>,
@@ -70,6 +71,9 @@ pub enum ControlEvent {
         paste: Option<bool>,
     },
     Rotate,
+    StartApp {
+        package: String,
+    },
 }
 
 impl ControlEvent {
@@ -152,6 +156,13 @@ impl ControlEvent {
             }
             ControlEvent::Rotate => {
                 buf.push(11); // TYPE_ROTATE_DEVICE
+            }
+            ControlEvent::StartApp { package } => {
+                let bytes = package.as_bytes();
+                let len = bytes.len().min(255);
+                buf.push(16); // TYPE_START_APP
+                buf.push(len as u8);
+                buf.extend_from_slice(&bytes[..len]);
             }
         }
         buf
@@ -254,12 +265,15 @@ pub async fn start_session(
     if let Some(fps) = opts.fps {
         args.push(format!("max_fps={fps}"));
     }
-    if let Some(app) = &opts.start_app {
+    if opts.stay_awake.unwrap_or(true) {
+        args.push("stay_awake=true".to_owned());
+        args.push("power_on=true".to_owned());
+    }
+    if opts.start_app.is_some() {
         let w = opts.width.unwrap_or(1080);
         let h = opts.height.unwrap_or(2340);
         let dpi = opts.dpi.unwrap_or(420);
         args.push(format!("new_display={w}x{h}/{dpi}"));
-        args.push(format!("start_app={app}"));
         args.push("display_ime_policy=local".to_owned());
     }
 
@@ -291,10 +305,22 @@ pub async fn start_session(
     }
     let mut video = video.ok_or_else(|| anyhow!("timed out waiting for scrcpy video socket"))?;
 
-    let control = adb
+    let mut control = adb
         .open_device_service(serial, &socket_name)
         .await
         .context("connecting to scrcpy control socket")?;
+
+    if let Some(app) = &opts.start_app {
+        info!(%serial, package = %app, "sending TYPE_START_APP over scrcpy control socket");
+        send_control(
+            &mut control,
+            &ControlEvent::StartApp {
+                package: app.clone(),
+            },
+        )
+        .await
+        .context("sending start_app control message")?;
+    }
 
     // Read 64-byte device name + 4-byte codec id
     let mut name_buf = [0u8; 64];
