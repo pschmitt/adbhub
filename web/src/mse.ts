@@ -251,6 +251,9 @@ export class MseDecoder {
   private seq = 1;
   private decodeTime = 0;
   private closed = false;
+  private lastPacketAt = 0;
+  private lastFrameAt = 0;
+  private lastTime = -1;
 
   constructor(canvas: HTMLCanvasElement, onError?: (msg: string) => void) {
     this.canvas = canvas;
@@ -372,8 +375,30 @@ export class MseDecoder {
     if (this.video.paused) void this.video.play().catch(() => {});
   }
 
+  stats() {
+    // A frame was shown when the playback position moved.
+    if (this.video.currentTime !== this.lastTime) {
+      this.lastTime = this.video.currentTime;
+      if (this.lastTime > 0) this.lastFrameAt = performance.now();
+    }
+    return {
+      lastPacketAt: this.lastPacketAt,
+      lastFrameAt: this.lastFrameAt,
+      broken: Boolean(this.video.error),
+    };
+  }
+
+  /** Drops the pipeline; the next SPS/PPS (reset_video) rebuilds it. */
+  restart() {
+    this.reset();
+    this.sps = null;
+    this.pps = null;
+    this.lastTime = -1;
+  }
+
   feedPacket(buffer: ArrayBuffer) {
     if (this.closed || buffer.byteLength < 12) return;
+    this.lastPacketAt = performance.now();
     const view = new DataView(buffer);
     const ptsFlags = view.getBigUint64(0, false);
     const isConfig = (ptsFlags & FLAG_CONFIG) !== 0n;

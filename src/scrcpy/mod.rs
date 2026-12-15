@@ -74,6 +74,9 @@ pub enum ControlEvent {
         paste: Option<bool>,
     },
     Rotate,
+    /// Restart the encoder: the client gets a fresh config and keyframe
+    /// (after its decoder was lost, e.g. when a backgrounded page resumes).
+    ResetVideo,
     StartApp {
         package: String,
     },
@@ -163,6 +166,9 @@ impl ControlEvent {
             }
             ControlEvent::Rotate => {
                 buf.push(11); // TYPE_ROTATE_DEVICE
+            }
+            ControlEvent::ResetVideo => {
+                buf.push(17); // TYPE_RESET_VIDEO
             }
             ControlEvent::StartApp { package } => {
                 let bytes = package.as_bytes();

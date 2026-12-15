@@ -502,87 +502,178 @@ a.menu-item {
 }
 
 /* Floating navigation button for remote apps */
-.float-nav {
+/* Floating navigation: a frosted tab on the screen edge */
+.float-nav-handle {
   position: fixed;
-  z-index: 50;
-  width: 48px;
-  height: 48px;
-  transition: left 0.18s ease, top 0.18s ease;
+  z-index: 51;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(16, 18, 24, 0.5);
+  backdrop-filter: blur(14px) saturate(1.4);
+  -webkit-backdrop-filter: blur(14px) saturate(1.4);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+  touch-action: none;
+  cursor: grab;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    top 0.2s cubic-bezier(0.2, 0.8, 0.2, 1),
+    background 0.15s ease,
+    opacity 0.15s ease,
+    width 0.15s ease;
 }
 
-.float-nav.dragging {
+.float-nav-handle.docked {
+  width: 18px;
+  height: 64px;
+  opacity: 0.75;
+}
+
+.float-nav-handle.docked.right {
+  border-right: 0;
+  border-radius: 12px 0 0 12px;
+}
+
+.float-nav-handle.docked.left {
+  border-left: 0;
+  border-radius: 0 12px 12px 0;
+}
+
+.float-nav-handle.docked:hover,
+.float-nav-handle.docked.open {
+  width: 22px;
+  opacity: 1;
+  background: rgba(16, 18, 24, 0.72);
+}
+
+.float-nav-handle.docked.open {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.float-nav-handle.ball {
+  width: 48px;
+  height: 48px;
+  border-radius: 999px;
+  background: rgba(16, 18, 24, 0.72);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  transform: scale(1.06);
+  cursor: grabbing;
   transition: none;
 }
 
-.float-nav-handle {
-  width: 48px;
-  height: 48px;
+.float-nav-grip {
+  width: 4px;
+  height: 26px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  background: rgba(21, 24, 30, 0.62);
-  color: #fff;
+  background: rgba(255, 255, 255, 0.55);
+}
+
+.float-nav-handle.open .float-nav-grip {
+  background: var(--accent);
+}
+
+.float-nav-handle.ball .float-nav-grip {
+  width: 14px;
+  height: 14px;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 25%, transparent);
+}
+
+.float-nav-panel {
+  position: fixed;
+  z-index: 51;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 6px;
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 22px;
+  background: rgba(16, 18, 24, 0.72);
+  backdrop-filter: blur(18px) saturate(1.5);
+  -webkit-backdrop-filter: blur(18px) saturate(1.5);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.45);
+  /* Centred on the tab; FloatingNav nudges it back on screen. */
+  transform: translateY(-50%);
+}
+
+.float-nav-panel.from-right {
+  right: 30px;
+  animation: float-nav-in-right 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.float-nav-panel.from-left {
+  left: 30px;
+  animation: float-nav-in-left 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.float-nav-panel .btn.icon-only {
+  width: 44px;
+  height: 44px;
+  padding: 0;
   display: grid;
   place-items: center;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  touch-action: none;
-  cursor: grab;
-  opacity: 0.7;
-  transition: opacity 0.15s ease, transform 0.15s ease;
-}
-
-.float-nav.open .float-nav-handle,
-.float-nav.dragging .float-nav-handle,
-.float-nav-handle:hover {
-  opacity: 1;
-}
-
-.float-nav.dragging .float-nav-handle {
-  transform: scale(1.08);
-  cursor: grabbing;
-}
-
-.float-nav-menu {
-  position: absolute;
-  display: flex;
-  gap: 6px;
-  padding: 6px;
-  background: rgba(21, 24, 30, 0.92);
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: 999px;
-  box-shadow: var(--shadow);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  animation: float-nav-in 0.14s ease-out;
+  background: transparent;
+  color: #fff;
+  transition: background 0.12s ease, transform 0.08s ease;
 }
 
-.float-nav-menu.to-left {
-  right: 56px;
+.float-nav-panel .btn.icon-only svg {
+  width: 20px;
+  height: 20px;
 }
 
-.float-nav-menu.to-right {
-  left: 56px;
+.float-nav-panel .btn.icon-only:hover {
+  background: rgba(255, 255, 255, 0.1);
 }
 
-.float-nav-menu.down {
-  top: 0;
+.float-nav-panel .btn.icon-only:active {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  transform: scale(0.92);
 }
 
-.float-nav-menu.up {
-  bottom: 0;
+/* The keys come first; the rest sits below a hairline. */
+.float-nav-panel > .btn:nth-child(3) {
+  margin-bottom: 4px;
+}
+
+.float-nav-panel > .btn:nth-child(4) {
+  margin-top: 4px;
+  position: relative;
+}
+
+.float-nav-panel > .btn:nth-child(4)::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  left: 10px;
+  right: 10px;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.14);
 }
 
 .float-nav-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 49;
+  z-index: 50;
 }
 
-@keyframes float-nav-in {
+@keyframes float-nav-in-right {
   from {
     opacity: 0;
-    transform: scale(0.92);
+    transform: translate(12px, -50%) scale(0.96);
+  }
+}
+
+@keyframes float-nav-in-left {
+  from {
+    opacity: 0;
+    transform: translate(-12px, -50%) scale(0.96);
   }
 }
 

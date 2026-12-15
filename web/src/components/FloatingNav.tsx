@@ -1,11 +1,15 @@
 import { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 
 export type NavStyle = "bar" | "float";
 
 const NAV_STYLE_KEY = "adbhub.navStyle";
 const POS_KEY = "adbhub.floatPos";
 const SIZE = 48;
+/** The tab it rests as at a screen edge. */
+const TAB_W = 18;
+const TAB_H = 64;
+const MARGIN = 8;
 const DRAG_THRESHOLD = 8;
 
 export function loadNavStyle(): NavStyle {
@@ -37,9 +41,9 @@ function clamp(v: number, lo: number, hi: number) {
 }
 
 /**
- * A draggable floating button over the stream (like scrcpy's Android
- * client). A tap opens the navigation keys around it; dragging moves it and
- * it snaps to the nearest side.
+ * Navigation over the stream (like scrcpy's Android client): a slim tab at
+ * the screen edge. A tap slides the keys out of that edge; dragging moves it
+ * up and down or across, and it snaps back to the nearer side.
  */
 export function FloatingNav({ children }: { children: ComponentChildren }) {
   const [pos, setPos] = useState<Pos>(loadPos);
@@ -47,6 +51,8 @@ export function FloatingNav({ children }: { children: ComponentChildren }) {
   const [dragging, setDragging] = useState(false);
   const [, setViewport] = useState(0);
   const drag = useRef<{ id: number; sx: number; sy: number; moved: boolean } | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [shift, setShift] = useState(0);
 
   useEffect(() => {
     const onResize = () => setViewport((n) => n + 1);
@@ -54,12 +60,31 @@ export function FloatingNav({ children }: { children: ComponentChildren }) {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
+
   const vw = window.innerWidth;
   const vh = window.innerHeight;
-  const left = clamp(pos.x * (vw - SIZE), 0, vw - SIZE);
-  const top = clamp(pos.y * (vh - SIZE), 0, vh - SIZE);
-  const onRight = left + SIZE / 2 > vw / 2;
-  const onBottom = top + SIZE / 2 > vh / 2;
+  const onRight = pos.x >= 0.5;
+  // Centre of the handle, vertically.
+  const cy = clamp(pos.y * vh, TAB_H / 2 + MARGIN, vh - TAB_H / 2 - MARGIN);
+  const docked = !dragging && (pos.x === 0 || pos.x === 1);
+
+  // Keep the opened panel inside the viewport near the top or bottom.
+  useLayoutEffect(() => {
+    if (!open) {
+      setShift(0);
+      return;
+    }
+    const h = panelRef.current?.offsetHeight ?? 0;
+    const top = cy - h / 2;
+    const bottom = cy + h / 2;
+    setShift(top < MARGIN ? MARGIN - top : bottom > vh - MARGIN ? vh - MARGIN - bottom : 0);
+  }, [open, cy, vh]);
 
   const onPointerDown = (e: PointerEvent) => {
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -73,10 +98,7 @@ export function FloatingNav({ children }: { children: ComponentChildren }) {
     d.moved = true;
     setDragging(true);
     setOpen(false);
-    setPos({
-      x: clamp((e.clientX - SIZE / 2) / (vw - SIZE), 0, 1),
-      y: clamp((e.clientY - SIZE / 2) / (vh - SIZE), 0, 1),
-    });
+    setPos({ x: clamp(e.clientX / vw, 0.001, 0.999), y: clamp(e.clientY / vh, 0, 1) });
   };
 
   const onPointerUp = (e: PointerEvent) => {
@@ -88,7 +110,6 @@ export function FloatingNav({ children }: { children: ComponentChildren }) {
       setOpen((o) => !o);
       return;
     }
-    // Snap to the nearer side, keep the height.
     setPos((p) => {
       const snapped = { x: p.x < 0.5 ? 0 : 1, y: p.y };
       localStorage.setItem(POS_KEY, JSON.stringify(snapped));
@@ -96,45 +117,42 @@ export function FloatingNav({ children }: { children: ComponentChildren }) {
     });
   };
 
+  // While dragged it is a ball under the finger; at rest a tab on the edge.
+  const handleStyle = docked
+    ? {
+        top: `${cy - TAB_H / 2}px`,
+        ...(onRight ? { right: "0px" } : { left: "0px" }),
+      }
+    : {
+        top: `${cy - SIZE / 2}px`,
+        left: `${clamp(pos.x * vw - SIZE / 2, MARGIN, vw - SIZE - MARGIN)}px`,
+      };
+
   return (
     <>
       {open && <div class="float-nav-backdrop" onPointerDown={() => setOpen(false)} />}
-      <div
-        class={`float-nav${open ? " open" : ""}${dragging ? " dragging" : ""}`}
-        style={{ left: `${left}px`, top: `${top}px` }}
-      >
-        {open && (
-          <div
-            class={`float-nav-menu ${onRight ? "to-left" : "to-right"} ${onBottom ? "up" : "down"}`}
-            onClick={() => setOpen(false)}
-          >
-            {children}
-          </div>
-        )}
-        <button
-          class="float-nav-handle"
-          title="Navigation (drag to move)"
-          aria-expanded={open}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={onPointerUp}
-          onPointerCancel={onPointerUp}
+      {open && (
+        <div
+          ref={panelRef}
+          class={`float-nav-panel ${onRight ? "from-right" : "from-left"}`}
+          style={{ top: `${cy + shift}px` }}
+          onClick={() => setOpen(false)}
         >
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            {open ? (
-              <>
-                <path d="M18 6 6 18" />
-                <path d="m6 6 12 12" />
-              </>
-            ) : (
-              <>
-                <circle cx="12" cy="12" r="3" />
-                <circle cx="12" cy="12" r="8" opacity="0.5" />
-              </>
-            )}
-          </svg>
-        </button>
-      </div>
+          {children}
+        </div>
+      )}
+      <button
+        class={`float-nav-handle${docked ? " docked" : " ball"}${onRight ? " right" : " left"}${open ? " open" : ""}${dragging ? " dragging" : ""}`}
+        style={handleStyle}
+        title="Navigation (drag to move)"
+        aria-expanded={open}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+      >
+        <span class="float-nav-grip" />
+      </button>
     </>
   );
 }

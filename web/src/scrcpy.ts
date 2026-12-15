@@ -128,6 +128,8 @@ export class ScrcpyDecoder {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private onError?: (msg: string) => void;
+  private lastFrameAt = 0;
+  private lastPacketAt = 0;
 
   constructor(canvas: HTMLCanvasElement, onError?: (msg: string) => void) {
     this.canvas = canvas;
@@ -170,9 +172,17 @@ export class ScrcpyDecoder {
         }
         this.ctx.drawImage(frame, 0, 0, this.canvas.width, this.canvas.height);
         frame.close();
+        this.lastFrameAt = performance.now();
       },
       error: (err) => {
         console.error("WebCodecs decode error:", err);
+        // The browser took the decoder back (Chrome does that to pages in
+        // the background). The config was fine: rebuild the same one and
+        // let the viewer ask for a keyframe.
+        if (err.name === "QuotaExceededError" || /reclaim/i.test(err.message) || document.hidden) {
+          this.restart();
+          return;
+        }
         // Automatically fall back to next decoder config candidate and replay last keyframe
         this.configured = false;
         this.hasKeyframe = false;
@@ -344,8 +354,32 @@ export class ScrcpyDecoder {
     }
   }
 
+  /** When the last packet arrived and the last frame was drawn (performance.now()). */
+  stats(): SinkStats {
+    return {
+      lastPacketAt: this.lastPacketAt,
+      lastFrameAt: this.lastFrameAt,
+      broken: !this.decoder || this.decoder.state === "closed",
+    };
+  }
+
+  /**
+   * Starts decoding afresh with the config that worked: from the next
+   * SPS/PPS and keyframe, which the viewer requests (reset_video).
+   */
+  restart() {
+    if (!this.sps || !this.pps) return;
+    this.configured = false;
+    this.configuring = false;
+    this.hasKeyframe = false;
+    this.pending = [];
+    this.createDecoder();
+    void this.configureFromSpsPps();
+  }
+
   feedPacket(buffer: ArrayBuffer) {
     if (!this.decoder || buffer.byteLength < 12) return;
+    this.lastPacketAt = performance.now();
     const view = new DataView(buffer);
     const ptsFlags = view.getBigUint64(0, false);
     const payload = new Uint8Array(buffer, 12);
@@ -407,9 +441,19 @@ export class ScrcpyDecoder {
   }
 }
 
+export interface SinkStats {
+  lastPacketAt: number;
+  lastFrameAt: number;
+  /** The decoder is gone and needs a restart. */
+  broken: boolean;
+}
+
 export interface VideoSink {
   configure(meta: VideoMeta): void;
   feedPacket(buffer: ArrayBuffer): void;
+  stats(): SinkStats;
+  /** Rebuild the decoder; the caller then asks the device for a keyframe. */
+  restart(): void;
   close(): void;
 }
 

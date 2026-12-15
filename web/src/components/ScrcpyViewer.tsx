@@ -67,6 +67,8 @@ export function ScrcpyViewer({
   // `attempt` reconnects, which takes the stream back.
   const [closed, setClosed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  // Reconnects in a row without a picture; a drawn frame resets it.
+  const autoRetryRef = useRef(0);
   // Remote apps: bottom bar or a floating button for the navigation keys.
   const [navStyle, setNavStyle] = useState<NavStyle>(loadNavStyle);
   const floating = standalone && navStyle === "float";
@@ -220,10 +222,101 @@ export function ScrcpyViewer({
     ws.binaryType = "arraybuffer";
     wsRef.current = ws;
 
+    let disposed = false;
+    let serverError = false;
+    let metaAt = 0;
+    let drawing = false;
+    let lastRecovery = 0;
+    let recoveries = 0;
+
+    const reconnect = () => {
+      if (disposed) return;
+      disposed = true;
+      setStatus("Reconnecting...");
+      setAttempt((n) => n + 1);
+    };
+    const giveUp = (msg: string) => {
+      setStatus(msg);
+      setClosed(true);
+    };
+    const requestKeyframe = () => {
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "reset_video" }));
+    };
+    // The page shows no picture although the stream is up: rebuild the
+    // decoder and ask for a keyframe; twice in vain, reconnect.
+    const recover = () => {
+      const now = performance.now();
+      if (now - lastRecovery < 4000) return;
+      lastRecovery = now;
+      recoveries += 1;
+      if (recoveries <= 2) {
+        decoder.restart();
+        requestKeyframe();
+      } else if (autoRetryRef.current < 3) {
+        autoRetryRef.current += 1;
+        ws.close();
+        reconnect();
+      } else {
+        ws.close();
+        giveUp("No picture from the device");
+      }
+    };
+
+    const watchdog = window.setInterval(() => {
+      if (document.hidden || ws.readyState !== WebSocket.OPEN || !metaAt) return;
+      const now = performance.now();
+      const s = decoder.stats();
+      if (s.broken) {
+        recover();
+      } else if (!drawing) {
+        if (s.lastFrameAt > metaAt) {
+          drawing = true;
+          recoveries = 0;
+          autoRetryRef.current = 0;
+          setStatus((st) => (st === "Waiting for picture..." ? "" : st));
+        } else if (now - metaAt > 5000) {
+          recover();
+        } else if (now - metaAt > 1500) {
+          setStatus((st) => st || "Waiting for picture...");
+        }
+      } else if (s.lastPacketAt - s.lastFrameAt > 3000) {
+        // Packets keep coming but nothing is drawn.
+        drawing = false;
+        metaAt = now;
+        recover();
+      }
+    }, 1000);
+
+    // Back from the background (Android suspends a PWA): the connection may
+    // be gone and Chrome may have taken the decoder.
+    const onVisible = () => {
+      if (document.hidden || disposed) return;
+      if (ws.readyState === WebSocket.CLOSING || ws.readyState === WebSocket.CLOSED) {
+        autoRetryRef.current = 0;
+        reconnect();
+        return;
+      }
+      if (metaAt) {
+        if (decoder.stats().broken) decoder.restart();
+        requestKeyframe();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("pageshow", onVisible);
+
     setClosed(false);
     ws.onopen = () => setStatus("Starting stream...");
     // Keep an error the server sent (e.g. taken over by another window).
     ws.onclose = () => {
+      if (disposed) return;
+      // A dropped connection (not an error from the server) while in view:
+      // come back on our own a few times.
+      if (!serverError && !document.hidden && autoRetryRef.current < 3) {
+        autoRetryRef.current += 1;
+        window.setTimeout(reconnect, 1000);
+        setStatus("Reconnecting...");
+        return;
+      }
       setStatus((s) => (s && s !== "Starting stream..." ? s : "Disconnected"));
       setClosed(true);
     };
@@ -234,6 +327,8 @@ export function ScrcpyViewer({
         if (msg.type === "meta") {
           const m = msg.meta as VideoMeta;
           setMeta(m);
+          metaAt = performance.now();
+          drawing = false;
           // Take the keyboard unless the user is typing somewhere else.
           if (document.activeElement === document.body) {
             canvasRef.current?.focus({ preventScroll: true });
@@ -245,6 +340,7 @@ export function ScrcpyViewer({
             setStatus(String(err));
           }
         } else if (msg.type === "error") {
+          serverError = true;
           setStatus(msg.message);
         }
       } else if (ev.data instanceof ArrayBuffer) {
@@ -253,6 +349,10 @@ export function ScrcpyViewer({
     };
 
     return () => {
+      disposed = true;
+      window.clearInterval(watchdog);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("pageshow", onVisible);
       ws.close();
       decoder.close();
       wsRef.current = null;
@@ -421,6 +521,7 @@ export function ScrcpyViewer({
               style={{ padding: "3px 10px", fontSize: "0.78rem" }}
               onClick={() => {
                 setStatus("Connecting...");
+                autoRetryRef.current = 0;
                 setAttempt((n) => n + 1);
               }}
             >
