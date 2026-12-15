@@ -50,7 +50,6 @@ let
       ../Cargo.lock
       ../src
       ../assets/logo.svg
-      ../web/dist/.gitkeep
     ];
   };
 in
