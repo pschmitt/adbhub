@@ -37,18 +37,26 @@ function splitAnnexBNalus(data: Uint8Array): Uint8Array[] {
 }
 
 /** Build an ISO/IEC 14496-15 AVCDecoderConfigurationRecord (`avcC`) from SPS and PPS NALUs. */
-function buildAvcC(sps: Uint8Array, pps: Uint8Array): { codec: string; description: Uint8Array } {
-  const profile = sps[1].toString(16).padStart(2, "0");
-  const compat = sps[2].toString(16).padStart(2, "0");
-  const level = sps[3].toString(16).padStart(2, "0");
+function buildAvcC(
+  sps: Uint8Array,
+  pps: Uint8Array,
+  overrideProfile?: number,
+  overrideCompat?: number,
+): { codec: string; description: Uint8Array } {
+  const p = overrideProfile ?? sps[1];
+  const c = overrideCompat ?? sps[2];
+  const l = sps[3];
+  const profile = p.toString(16).padStart(2, "0");
+  const compat = c.toString(16).padStart(2, "0");
+  const level = l.toString(16).padStart(2, "0");
   const codec = `avc1.${profile}${compat}${level}`;
 
   const desc = new Uint8Array(11 + sps.length + pps.length);
   let o = 0;
   desc[o++] = 1; // configurationVersion
-  desc[o++] = sps[1]; // AVCProfileIndication
-  desc[o++] = sps[2]; // profile_compatibility
-  desc[o++] = sps[3]; // AVCLevelIndication
+  desc[o++] = p; // AVCProfileIndication
+  desc[o++] = c; // profile_compatibility
+  desc[o++] = l; // AVCLevelIndication
   desc[o++] = 0xff; // 4-byte NALU length prefix (lengthSizeMinusOne = 3)
   desc[o++] = 0xe1; // numOfSequenceParameterSets = 1
   desc[o++] = (sps.length >> 8) & 0xff;
@@ -138,11 +146,11 @@ export class ScrcpyDecoder {
       },
       error: (err) => {
         console.error("WebCodecs decode error:", err);
-        // Automatically fall back to next decoder config candidate (e.g. software decode)
+        // Automatically fall back to next decoder config candidate (e.g. Constrained Baseline / software decode)
         this.configured = false;
         this.hasKeyframe = false;
         this.candidateIdx++;
-        if (this.sps && this.pps && this.candidateIdx < 4) {
+        if (this.sps && this.pps && this.candidateIdx < 6) {
           this.createDecoder();
           void this.configureFromSpsPps();
         } else {
@@ -157,13 +165,33 @@ export class ScrcpyDecoder {
       return;
     }
     this.configuring = true;
-    const { codec, description } = buildAvcC(this.sps, this.pps);
+    const exact = buildAvcC(this.sps, this.pps);
+    // Older Qualcomm encoders (e.g. Snapdragon 660 / Mi Pad 4) emit Baseline with compat=0x80
+    // (avc1.428032), which Firefox's WebCodecs parser rejects; Constrained Baseline (0x42 0xe0)
+    // and High (0x64 0x00) decode the exact same bitstream cleanly.
+    const constrained = buildAvcC(this.sps, this.pps, 0x42, 0xe0);
+    const high = buildAvcC(this.sps, this.pps, 0x64, 0x00);
 
     const candidates: VideoDecoderConfig[] = [
-      { codec, description, optimizeForLatency: true },
-      { codec, description, hardwareAcceleration: "prefer-software", optimizeForLatency: true },
-      { codec, description, hardwareAcceleration: "prefer-software" },
-      { codec: "avc1.42E028", description, hardwareAcceleration: "prefer-software" },
+      { codec: exact.codec, description: exact.description, optimizeForLatency: true },
+      { codec: constrained.codec, description: constrained.description, optimizeForLatency: true },
+      {
+        codec: constrained.codec,
+        description: constrained.description,
+        hardwareAcceleration: "prefer-software",
+        optimizeForLatency: true,
+      },
+      { codec: high.codec, description: high.description, optimizeForLatency: true },
+      {
+        codec: high.codec,
+        description: high.description,
+        hardwareAcceleration: "prefer-software",
+      },
+      {
+        codec: exact.codec,
+        description: exact.description,
+        hardwareAcceleration: "prefer-software",
+      },
     ];
 
     try {
@@ -182,7 +210,7 @@ export class ScrcpyDecoder {
           // Try next candidate
         }
       }
-      this.onError?.(`Browser does not support H.264 codec ${codec}`);
+      this.onError?.(`Browser does not support H.264 codec ${exact.codec}`);
     } finally {
       this.configuring = false;
     }
