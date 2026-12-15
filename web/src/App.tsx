@@ -1,6 +1,6 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { ConnectModal } from "./components/ConnectModal";
-import { DisplayPreset, ScrcpyViewer } from "./components/ScrcpyViewer";
+import { DisplayPreset, ScrcpyViewer, ViewerActions } from "./components/ScrcpyViewer";
 import { ShellPane } from "./components/ShellPane";
 
 interface DeviceCommandView {
@@ -24,6 +24,7 @@ interface DeviceView {
   proxy_port: number | null;
   connect_targets: string[];
   commands?: DeviceCommandView[];
+  can_unlock?: boolean;
 }
 
 function TransportIcon({ kind }: { kind: string }) {
@@ -127,7 +128,54 @@ export function App() {
   const [declaroidLogs, setDeclaroidLogs] = useState<string>("");
   const [declaroidRunning, setDeclaroidRunning] = useState(false);
   const [showConnect, setShowConnect] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [cmdStatus, setCmdStatus] = useState<{ running: boolean; text: string } | null>(null);
+  const [stayAwake, setStayAwake] = useState(
+    () => localStorage.getItem("adbhub.stayAwake") !== "false",
+  );
+  const [autoUnlock, setAutoUnlock] = useState(
+    () => localStorage.getItem("adbhub.autoUnlock") !== "false",
+  );
+  const [autoResizeFs, setAutoResizeFs] = useState(
+    () => localStorage.getItem("adbhub.autoResizeFs") === "true",
+  );
+  const viewerActionsRef = useRef<ViewerActions | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, [menuOpen]);
+
+  const toggleStayAwake = () => {
+    setStayAwake((prev) => {
+      const next = !prev;
+      localStorage.setItem("adbhub.stayAwake", next ? "true" : "false");
+      return next;
+    });
+  };
+
+  const toggleAutoUnlock = () => {
+    setAutoUnlock((prev) => {
+      const next = !prev;
+      localStorage.setItem("adbhub.autoUnlock", next ? "true" : "false");
+      return next;
+    });
+  };
+
+  const toggleAutoResizeFs = () => {
+    setAutoResizeFs((prev) => {
+      const next = !prev;
+      localStorage.setItem("adbhub.autoResizeFs", next ? "true" : "false");
+      return next;
+    });
+  };
   const [sidebarOpen, setSidebarOpen] = useState(
     () => localStorage.getItem("adbhub.sidebar") !== "closed",
   );
@@ -415,28 +463,128 @@ export function App() {
                       ))}
                     </div>
                   )}
-                {selected.commands?.map((cmd) => (
+                <div class="menu-wrap" ref={menuRef}>
                   <button
-                    key={cmd.id}
-                    class="btn"
-                    disabled={cmdStatus?.running}
-                    onClick={() => void runDeviceCommand(selected.id, cmd)}
+                    class="btn icon-only"
+                    title="Device actions"
+                    aria-expanded={menuOpen}
+                    onClick={() => setMenuOpen((o) => !o)}
                   >
-                    {cmd.label}
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+                      <circle cx="12" cy="5" r="1.8" />
+                      <circle cx="12" cy="12" r="1.8" />
+                      <circle cx="12" cy="19" r="1.8" />
+                    </svg>
                   </button>
-                ))}
-                {selected.connect_targets.length > 0 && (
-                  <button
-                    class="btn"
-                    onClick={() =>
-                      fetch(`/api/devices/${encodeURIComponent(selected.id)}/reconnect`, {
-                        method: "POST",
-                      })
-                    }
-                  >
-                    Reconnect
-                  </button>
-                )}
+                  {menuOpen && (
+                    <div class="menu-dropdown">
+                      {selected.online && (tab === "screen" || activeRemoteApp) && (
+                        <>
+                          <button
+                            class="menu-item"
+                            onClick={() => {
+                              viewerActionsRef.current?.rotate();
+                              setMenuOpen(false);
+                            }}
+                          >
+                            <span>Rotate screen</span>
+                          </button>
+                          <button class="menu-item" onClick={toggleStayAwake}>
+                            <span>Keep screen awake</span>
+                            <span class={stayAwake ? "menu-pill on" : "menu-pill"}>
+                              {stayAwake ? "On" : "Off"}
+                            </span>
+                          </button>
+                          {selected.can_unlock && (
+                            <>
+                              <button
+                                class="menu-item"
+                                onClick={() => {
+                                  void viewerActionsRef.current?.unlock();
+                                  setMenuOpen(false);
+                                }}
+                              >
+                                <span>Unlock device</span>
+                              </button>
+                              <button class="menu-item" onClick={toggleAutoUnlock}>
+                                <span>Auto-unlock</span>
+                                <span class={autoUnlock ? "menu-pill on" : "menu-pill"}>
+                                  {autoUnlock ? "On" : "Off"}
+                                </span>
+                              </button>
+                            </>
+                          )}
+                          {activeRemoteApp && displayPreset !== "device" && (
+                            <>
+                              <div class="menu-sep" />
+                              <button
+                                class="menu-item"
+                                onClick={() => {
+                                  viewerActionsRef.current?.resize(1080, 2340);
+                                  setMenuOpen(false);
+                                }}
+                              >
+                                <span>Resize: Phone (1080×2340)</span>
+                              </button>
+                              <button
+                                class="menu-item"
+                                onClick={() => {
+                                  viewerActionsRef.current?.resize(1600, 1000);
+                                  setMenuOpen(false);
+                                }}
+                              >
+                                <span>Resize: Tablet (1600×1000)</span>
+                              </button>
+                              <button
+                                class="menu-item"
+                                onClick={() => {
+                                  viewerActionsRef.current?.resizeToViewport();
+                                  setMenuOpen(false);
+                                }}
+                              >
+                                <span>Resize: Fit window</span>
+                              </button>
+                              <button class="menu-item" onClick={toggleAutoResizeFs}>
+                                <span>Resize on fullscreen</span>
+                                <span class={autoResizeFs ? "menu-pill on" : "menu-pill"}>
+                                  {autoResizeFs ? "On" : "Off"}
+                                </span>
+                              </button>
+                            </>
+                          )}
+                          <div class="menu-sep" />
+                        </>
+                      )}
+                      {selected.commands?.map((cmd) => (
+                        <button
+                          key={cmd.id}
+                          class="menu-item"
+                          disabled={cmdStatus?.running}
+                          onClick={() => {
+                            void runDeviceCommand(selected.id, cmd);
+                            setMenuOpen(false);
+                          }}
+                        >
+                          <span>{cmd.label}</span>
+                        </button>
+                      ))}
+                      {selected.connect_targets.length > 0 && (
+                        <button
+                          class="menu-item"
+                          onClick={() => {
+                            void fetch(
+                              `/api/devices/${encodeURIComponent(selected.id)}/reconnect`,
+                              { method: "POST" },
+                            );
+                            setMenuOpen(false);
+                          }}
+                        >
+                          <span>Reconnect</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
             </header>
 
@@ -470,12 +618,20 @@ export function App() {
                   deviceId={selected.id}
                   startApp={activeRemoteApp}
                   displayPreset={displayPreset}
+                  stayAwake={stayAwake}
+                  autoUnlock={autoUnlock}
+                  autoResizeFs={autoResizeFs}
+                  actionsRef={viewerActionsRef}
                   onExitRemoteApp={() => setActiveRemoteApp(null)}
                 />
               ) : tab === "screen" ? (
                 <ScrcpyViewer
                   key={`${selected.id}:${selected.transport}`}
                   deviceId={selected.id}
+                  stayAwake={stayAwake}
+                  autoUnlock={autoUnlock}
+                  autoResizeFs={autoResizeFs}
+                  actionsRef={viewerActionsRef}
                 />
               ) : tab === "shell" ? (
                 <ShellPane

@@ -3,11 +3,22 @@ import { ScrcpyDecoder, VideoMeta } from "../scrcpy";
 
 export type DisplayPreset = "window" | "phone" | "tablet" | "device";
 
+export interface ViewerActions {
+  rotate: () => void;
+  unlock: () => Promise<void>;
+  resize: (w: number, h: number) => void;
+  resizeToViewport: () => void;
+}
+
 interface Props {
   deviceId: string;
   startApp?: string;
   displayPreset?: DisplayPreset;
   standalone?: boolean;
+  stayAwake?: boolean;
+  autoUnlock?: boolean;
+  autoResizeFs?: boolean;
+  actionsRef?: { current: ViewerActions | null };
   onExitRemoteApp?: () => void;
 }
 
@@ -20,6 +31,10 @@ export function ScrcpyViewer({
   startApp,
   displayPreset = "window",
   standalone = false,
+  stayAwake: stayAwakeProp,
+  autoUnlock: autoUnlockProp,
+  autoResizeFs: autoResizeFsProp,
+  actionsRef,
   onExitRemoteApp,
 }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -30,26 +45,15 @@ export function ScrcpyViewer({
   const [locked, setLocked] = useState(false);
   const [canUnlock, setCanUnlock] = useState(false);
   const [unlocking, setUnlocking] = useState(false);
-  const [autoUnlock, setAutoUnlock] = useState(
-    () => localStorage.getItem("adbhub.autoUnlock") !== "false",
-  );
+  const stayAwake =
+    stayAwakeProp ?? localStorage.getItem("adbhub.stayAwake") !== "false";
+  const autoUnlock =
+    autoUnlockProp ?? localStorage.getItem("adbhub.autoUnlock") !== "false";
+  const autoResizeFs =
+    autoResizeFsProp ?? localStorage.getItem("adbhub.autoResizeFs") === "true";
   // Safety guard: attempt auto-unlock at most once per lock event so we never loop PIN attempts.
   const autoAttemptedRef = useRef(false);
-  const [stayAwake, setStayAwake] = useState(
-    () => localStorage.getItem("adbhub.stayAwake") !== "false",
-  );
-  const [autoResizeFs, setAutoResizeFs] = useState(
-    () => localStorage.getItem("adbhub.autoResizeFs") === "true",
-  );
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
-
-  const toggleAutoResizeFs = () => {
-    setAutoResizeFs((prev) => {
-      const next = !prev;
-      localStorage.setItem("adbhub.autoResizeFs", next ? "true" : "false");
-      return next;
-    });
-  };
 
   const resizeVirtualDisplay = (w: number, h: number) => {
     const cw = Math.max(320, Math.min(3840, Math.round(w) & ~7));
@@ -74,22 +78,6 @@ export function ScrcpyViewer({
     return () => document.removeEventListener("fullscreenchange", onFsChange);
   }, [startApp, displayPreset, autoResizeFs]);
 
-  const toggleAutoUnlock = () => {
-    setAutoUnlock((prev) => {
-      const next = !prev;
-      localStorage.setItem("adbhub.autoUnlock", next ? "true" : "false");
-      return next;
-    });
-  };
-
-  const toggleStayAwake = () => {
-    setStayAwake((prev) => {
-      const next = !prev;
-      localStorage.setItem("adbhub.stayAwake", next ? "true" : "false");
-      return next;
-    });
-  };
-
   const triggerUnlock = async () => {
     setUnlocking(true);
     try {
@@ -107,6 +95,19 @@ export function ScrcpyViewer({
       setUnlocking(false);
     }
   };
+
+  useEffect(() => {
+    if (!actionsRef) return;
+    actionsRef.current = {
+      rotate: () => sendControl({ type: "rotate" }),
+      unlock: triggerUnlock,
+      resize: resizeVirtualDisplay,
+      resizeToViewport,
+    };
+    return () => {
+      actionsRef.current = null;
+    };
+  });
 
   const checkLockState = async () => {
     try {
@@ -388,76 +389,11 @@ export function ScrcpyViewer({
         <button class="btn icon-only" title="Recents" onClick={() => sendKey(187)}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
         </button>
-        <span class="dock-sep" />
-        <button class="btn icon-only" title="Rotate screen" onClick={() => sendControl({ type: "rotate" })}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
-        </button>
-        <button
-          class={stayAwake ? "btn icon-only primary" : "btn icon-only"}
-          title={stayAwake ? "Keep screen awake: ON" : "Keep screen awake: OFF"}
-          onClick={toggleStayAwake}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
-        </button>
-        {canUnlock && (
-          <>
-            <button
-              class={locked ? "btn icon-only primary" : "btn icon-only"}
-              title={locked ? "Unlock device now" : "Send unlock PIN"}
-              disabled={unlocking}
-              onClick={() => void triggerUnlock()}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
-            </button>
-            <button
-              class={autoUnlock ? "btn primary" : "btn"}
-              style={{ padding: "4px 8px", fontSize: "0.74rem", borderRadius: "999px" }}
-              title="Automatically unlock when screen lock is detected"
-              onClick={toggleAutoUnlock}
-            >
-              {autoUnlock ? "Auto-unlock" : "Manual"}
-            </button>
-          </>
-        )}
         {!standalone && (
-          <button class="btn icon-only" title="Fullscreen" onClick={toggleFullscreen}>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
-          </button>
-        )}
-        {startApp && displayPreset !== "device" && (
           <>
             <span class="dock-sep" />
-            <button
-              class="btn"
-              style={{ padding: "4px 8px", fontSize: "0.74rem", borderRadius: "999px" }}
-              title="Resize virtual display to Phone (1080x2340)"
-              onClick={() => resizeVirtualDisplay(1080, 2340)}
-            >
-              Phone
-            </button>
-            <button
-              class="btn"
-              style={{ padding: "4px 8px", fontSize: "0.74rem", borderRadius: "999px" }}
-              title="Resize virtual display to Tablet (1600x1000)"
-              onClick={() => resizeVirtualDisplay(1600, 1000)}
-            >
-              Tablet
-            </button>
-            <button
-              class="btn"
-              style={{ padding: "4px 8px", fontSize: "0.74rem", borderRadius: "999px" }}
-              title="Resize virtual display to fit current window"
-              onClick={resizeToViewport}
-            >
-              Fit
-            </button>
-            <button
-              class={autoResizeFs ? "btn primary" : "btn"}
-              style={{ padding: "4px 8px", fontSize: "0.74rem", borderRadius: "999px" }}
-              title="Automatically resize virtual display when entering/exiting fullscreen"
-              onClick={toggleAutoResizeFs}
-            >
-              FS resize
+            <button class="btn icon-only" title="Fullscreen" onClick={toggleFullscreen}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
             </button>
           </>
         )}
