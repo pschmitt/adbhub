@@ -1479,7 +1479,8 @@ async fn remote_app_manifest(
         .map(|a| a.label)
         .unwrap_or_else(|| crate::apps::friendly_label_from_package(&pkg));
     let scope = format!("/app/{device}/{pkg}/");
-    let icon = format!("/app/{device}/{pkg}/icon.png");
+    // Versioned: a new URL makes Chrome rebuild installed icons (badge v2).
+    let icon = format!("/app/{device}/{pkg}/icon.png?v=2");
     (
         [(header::CONTENT_TYPE, "application/manifest+json")],
         Json(json!({
@@ -1567,7 +1568,21 @@ async fn remote_app_index(
         &format!("<title>{app_label} ({device})</title>"),
     );
 
-    Html(html).into_response()
+    page(html)
+}
+
+/// The page always revalidates, so a deploy reaches open and installed apps;
+/// it names the hashed assets, which never change and are cached for good.
+fn page(html: String) -> Response {
+    ([(header::CACHE_CONTROL, "no-cache")], Html(html)).into_response()
+}
+
+fn static_cache_control(rel: &str) -> &'static str {
+    if rel.starts_with("assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    }
 }
 
 async fn load_index_html(state: &AppState) -> Option<String> {
@@ -1594,14 +1609,24 @@ async fn serve_spa(State(state): State<Arc<AppState>>, uri: Uri) -> Response {
             && let Ok(bytes) = tokio::fs::read(&candidate).await
         {
             let mime = mime_guess::from_path(&candidate).first_or_octet_stream();
-            return ([(header::CONTENT_TYPE, mime.as_ref().to_owned())], bytes).into_response();
+            return (
+                [
+                    (header::CONTENT_TYPE, mime.as_ref().to_owned()),
+                    (header::CACHE_CONTROL, static_cache_control(rel).to_owned()),
+                ],
+                bytes,
+            )
+                .into_response();
         }
     }
 
     if let Some(file) = WebAssets::get(rel) {
         let mime = mime_guess::from_path(rel).first_or_octet_stream();
         return (
-            [(header::CONTENT_TYPE, mime.as_ref().to_owned())],
+            [
+                (header::CONTENT_TYPE, mime.as_ref().to_owned()),
+                (header::CACHE_CONTROL, static_cache_control(rel).to_owned()),
+            ],
             file.data.into_owned(),
         )
             .into_response();
@@ -1609,7 +1634,7 @@ async fn serve_spa(State(state): State<Arc<AppState>>, uri: Uri) -> Response {
 
     // SPA client-side routing fallback
     if let Some(html) = load_index_html(&state).await {
-        return Html(html).into_response();
+        return page(html);
     }
     (StatusCode::NOT_FOUND, "not found").into_response()
 }

@@ -232,7 +232,7 @@ impl AppCatalog {
     ) -> Result<(Vec<u8>, bool)> {
         let icons_dir = self.device_dir(device_id).join("icons");
         let rendered_path = icons_dir.join(if badge {
-            format!("{package}.hub.png")
+            format!("{package}.hub2.png")
         } else {
             format!("{package}.raw.png")
         });
@@ -410,14 +410,53 @@ fn render_fallback_icon(seed: &str) -> RgbaImage {
 
 /// The adbhub logo, drawn small in the bottom-right corner.
 fn apply_hub_badge(img: &mut RgbaImage) {
+    // A round badge like Android's work-profile one: a dark disc with a white
+    // ring and the adbhub logo. The icon is maskable, so launchers crop it to
+    // their shape; only the centred circle of 80% is safe. The badge sits at
+    // the lower right but inside that circle.
     static BADGE: &[u8] = include_bytes!("../../assets/badge.png");
-    let Ok(badge) = image::load_from_memory(BADGE) else {
+    let Ok(logo) = image::load_from_memory(BADGE) else {
         return;
     };
-    let badge = badge
-        .resize_exact(64, 64, image::imageops::FilterType::Lanczos3)
+    let size = img.width() as f32;
+    let r = size * 0.14;
+    let c = size * 0.67;
+    let ring = (size * 0.02).max(2.0);
+    let logo_px = (r * 2.0 * 0.66).round() as u32;
+    let logo = logo
+        .resize_exact(logo_px, logo_px, image::imageops::FilterType::Lanczos3)
         .to_rgba8();
-    image::imageops::overlay(img, &badge, 124, 124);
+    let logo_origin = c - logo_px as f32 / 2.0;
+
+    let lo = (c - r - 1.0).max(0.0) as u32;
+    let hi = ((c + r + 1.0) as u32).min(img.width());
+    for y in lo..hi {
+        for x in lo..hi {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let dist = (px - c).hypot(py - c);
+            let cover = (r - dist + 0.5).clamp(0.0, 1.0);
+            if cover == 0.0 {
+                continue;
+            }
+            // Inside the ring: dark disc with the logo over it.
+            let mut inner = [15.0, 23.0, 42.0];
+            let (lx, ly) = (px - logo_origin, py - logo_origin);
+            if lx >= 0.0 && ly >= 0.0 && (lx as u32) < logo_px && (ly as u32) < logo_px {
+                let l = logo.get_pixel(lx as u32, ly as u32);
+                let a = f32::from(l[3]) / 255.0;
+                for (i, ch) in inner.iter_mut().enumerate() {
+                    *ch = *ch * (1.0 - a) + f32::from(l[i]) * a;
+                }
+            }
+            let t = (r - ring - dist + 0.5).clamp(0.0, 1.0);
+            let dst = img.get_pixel_mut(x, y);
+            for (i, ch) in inner.iter().enumerate() {
+                let col = 255.0 * (1.0 - t) + ch * t;
+                dst[i] = (f32::from(dst[i]) * (1.0 - cover) + col * cover).round() as u8;
+            }
+            dst[3] = (f32::from(dst[3]) * (1.0 - cover) + 255.0 * cover).round() as u8;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -435,6 +474,25 @@ priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true
         assert_eq!(apps.len(), 2);
         assert_eq!(apps[0].package, "org.thoughtcrime.securesms");
         assert_eq!(apps[0].label, "Securesms");
+    }
+
+    #[test]
+    fn badge_stays_inside_the_maskable_safe_zone() {
+        let mut img = RgbaImage::from_pixel(192, 192, image::Rgba([255, 0, 0, 255]));
+        apply_hub_badge(&mut img);
+        let safe = 192.0 * 0.4;
+        for (x, y, p) in img.enumerate_pixels() {
+            if p.0 != [255, 0, 0, 255] {
+                let d = (x as f32 + 0.5 - 96.0).hypot(y as f32 + 0.5 - 96.0);
+                assert!(d <= safe, "badge pixel ({x},{y}) outside the safe zone");
+            }
+        }
+        // The ring is white, the disc dark.
+        let c = (192.0 * 0.67) as u32;
+        assert_eq!(
+            img.get_pixel(c, c - (192.0 * 0.13) as u32).0,
+            [255, 255, 255, 255]
+        );
     }
 
     #[tokio::test]
