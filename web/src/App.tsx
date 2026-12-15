@@ -269,6 +269,23 @@ function Picker<T extends string>({
 }
 
 const MENU_ICONS: Record<string, JSX.Element> = {
+  resize: (
+    <>
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      <path d="M14 7h3v3" />
+      <path d="M10 17H7v-3" />
+      <path d="m17 7-4 4" />
+      <path d="m7 17 4-4" />
+    </>
+  ),
+  plug: (
+    <>
+      <path d="M9 2v5" />
+      <path d="M15 2v5" />
+      <path d="M6 7h12v4a6 6 0 0 1-12 0z" />
+      <path d="M12 17v5" />
+    </>
+  ),
   rotate: (
     <>
       <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
@@ -953,7 +970,7 @@ export function App() {
                       {selected.online && selected.transports && selected.transports.length > 1 && (
                         <div class="menu-transport">
                           <div class="menu-row">
-                            <span class="menu-label">ADB transport</span>
+                            <span class="menu-item-icon menu-row-title"><MenuIcon name="plug" />ADB transport</span>
                             <div class="segmented menu-seg">
                               {selected.transports.map((t) => (
                                 <button
@@ -984,7 +1001,7 @@ export function App() {
                             <span class="menu-item-icon"><MenuIcon name="rotate" />Rotate screen</span>
                           </button>
                           <div class="menu-row" title="Turn the picture to a fixed orientation in this browser; Auto follows the device">
-                            <span class="menu-label">Orientation</span>
+                            <span class="menu-item-icon menu-row-title"><MenuIcon name="rotate" />Orientation</span>
                             <div class="segmented menu-seg">
                               {ORIENTATIONS.map((o) => (
                                 <button
@@ -1041,7 +1058,7 @@ export function App() {
                             <>
                               <div class="menu-sep" />
                               <div class="menu-row">
-                                <span class="menu-label">Resize</span>
+                                <span class="menu-item-icon menu-row-title"><MenuIcon name="resize" />Resize</span>
                                 <div class="segmented menu-seg">
                                   {(
                                     [

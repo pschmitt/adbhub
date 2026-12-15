@@ -271,7 +271,17 @@ pub async fn start_session(
         "send_dummy_byte=true".to_owned(),
     ];
 
-    if let Some(max_size) = opts.max_size {
+    let virtual_size = match (opts.width, opts.height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
+        _ => None,
+    };
+    // A flex virtual display is created at no more than max_size: let it
+    // have its full size.
+    let max_size = match (opts.max_size, virtual_size) {
+        (Some(m), Some((w, h))) => Some(m.max(w).max(h)),
+        (m, _) => m,
+    };
+    if let Some(max_size) = max_size {
         args.push(format!("max_size={max_size}"));
     }
     if let Some(bitrate) = opts.bitrate {
@@ -287,12 +297,13 @@ pub async fn start_session(
         args.push("stay_awake=true".to_owned());
         args.push("power_on=true".to_owned());
     }
-    if let (Some(w), Some(h)) = (opts.width, opts.height)
-        && w > 0
-        && h > 0
-    {
+    if let Some((w, h)) = virtual_size {
         let dpi = opts.dpi.unwrap_or(420);
         args.push(format!("new_display={w}x{h}/{dpi}"));
+        // Without it scrcpy refuses RESIZE_DISPLAY ("Cannot resize a
+        // non-flex display"): the resize options and rotating a virtual
+        // screen need it.
+        args.push("flex_display=true".to_owned());
         args.push("display_ime_policy=local".to_owned());
         if opts.start_app.is_some() {
             // A remote app fills its display: no status or navigation bar.

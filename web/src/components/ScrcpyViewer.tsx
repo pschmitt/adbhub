@@ -46,6 +46,9 @@ interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>;
 }
 
+/** Status texts that mean "working on it" (shown with a spinner). */
+const BUSY = /^(Connecting|Starting|Reconnecting|Waiting|Unlocking)/;
+
 export function ScrcpyViewer({
   deviceId,
   startApp,
@@ -519,21 +522,33 @@ export function ScrcpyViewer({
   return (
     <div ref={wrapRef} class={standalone ? "viewer-wrap standalone" : "viewer-wrap"}>
       {status && (
-        <div class="status-pill" style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-          <span>{status}</span>
-          {closed && (
-            <button
-              class="btn primary"
-              style={{ padding: "3px 10px", fontSize: "0.78rem" }}
-              onClick={() => {
-                setStatus("Connecting...");
-                autoRetryRef.current = 0;
-                setAttempt((n) => n + 1);
-              }}
-            >
-              Reconnect
-            </button>
-          )}
+        // A loading screen over the stream: connecting and recovering get a
+        // spinner, a lost stream a Reconnect button.
+        <div class={BUSY.test(status) && !closed ? "stream-overlay busy" : "stream-overlay"}>
+          <div class="stream-overlay-card">
+            {BUSY.test(status) && !closed ? (
+              <span class="stream-spinner" />
+            ) : (
+              <svg class="stream-overlay-icon" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 9v4" />
+                <path d="M12 17h.01" />
+                <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />
+              </svg>
+            )}
+            <span class="stream-overlay-text">{status}</span>
+            {closed && (
+              <button
+                class="btn primary stream-overlay-btn"
+                onClick={() => {
+                  setStatus("Connecting...");
+                  autoRetryRef.current = 0;
+                  setAttempt((n) => n + 1);
+                }}
+              >
+                Reconnect
+              </button>
+            )}
+          </div>
         </div>
       )}
       {!status && locked && (
