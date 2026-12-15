@@ -213,6 +213,10 @@ export function ScrcpyViewer({
         if (msg.type === "meta") {
           const m = msg.meta as VideoMeta;
           setMeta(m);
+          // Take the keyboard unless the user is typing somewhere else.
+          if (document.activeElement === document.body) {
+            canvasRef.current?.focus({ preventScroll: true });
+          }
           try {
             decoder.configure(m);
             setStatus("");
@@ -337,6 +341,23 @@ export function ScrcpyViewer({
       sendControl({ type: "text", text: e.key });
     }
   };
+
+  // Keys pressed while nothing has focus (after a click on the toolbar, a
+  // menu or empty space) go to the device too, not only while the canvas
+  // has focus.
+  const onKeyDownRef = useRef(onKeyDown);
+  onKeyDownRef.current = onKeyDown;
+  useEffect(() => {
+    const onDocKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && t !== document.body && t !== canvasRef.current && t.tagName !== "BUTTON") return;
+      if (t === canvasRef.current) return; // handled by the canvas itself
+      if (e.defaultPrevented) return;
+      onKeyDownRef.current(e);
+    };
+    document.addEventListener("keydown", onDocKey);
+    return () => document.removeEventListener("keydown", onDocKey);
+  }, []);
 
   const onPaste = (e: ClipboardEvent) => {
     const text = e.clipboardData?.getData("text");

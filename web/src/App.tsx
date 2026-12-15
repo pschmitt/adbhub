@@ -147,6 +147,89 @@ interface RemoteApp {
   has_icon: boolean;
 }
 
+const TABS: { id: Tab; label: string; icon: JSX.Element }[] = [
+  {
+    id: "screen",
+    label: "Screen",
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+    ),
+  },
+  {
+    id: "apps",
+    label: "Apps",
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+    ),
+  },
+  {
+    id: "shell",
+    label: "Shell",
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+    ),
+  },
+  {
+    id: "declaroid",
+    label: "Declaroid",
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+    ),
+  },
+  {
+    id: "settings",
+    label: "Settings",
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+    ),
+  },
+];
+
+/** The device view's tabs as a dropdown: the current one, the rest on tap. */
+function TabPicker({ tab, onSelect }: { tab: Tab; onSelect: (t: Tab) => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [open]);
+  const current = TABS.find((t) => t.id === tab) ?? TABS[0];
+  return (
+    <div class="menu-wrap tab-picker" ref={ref}>
+      <button class="btn tab-picker-btn" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {current.icon}
+        <span>{current.label}</span>
+        <svg class="tab-picker-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg>
+      </button>
+      {open && (
+        <div class="menu-dropdown tab-picker-menu" role="menu">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              role="menuitemradio"
+              aria-checked={t.id === tab}
+              class={t.id === tab ? "menu-item active" : "menu-item"}
+              onClick={() => {
+                onSelect(t.id);
+                setOpen(false);
+              }}
+            >
+              <span class="menu-item-icon">
+                {t.icon}
+                {t.label}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 const MENU_ICONS: Record<string, JSX.Element> = {
   rotate: (
     <>
@@ -650,77 +733,15 @@ export function App() {
                     <line x1="9" y1="3" x2="9" y2="21" />
                   </svg>
                 </button>
-                <div class="segmented" role="tablist">
-                  <button
-                    role="tab"
-                    aria-selected={tab === "screen"}
-                    class={tab === "screen" ? "seg-btn active" : "seg-btn"}
-                    onClick={() => {
-                      setTab("screen");
-                      setActiveRemoteApp(null);
-                    }}
-                  >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
-                    <span>Screen</span>
-                  </button>
-                  <button
-                    role="tab"
-                    aria-selected={tab === "apps"}
-                    class={tab === "apps" ? "seg-btn active" : "seg-btn"}
-                    onClick={() => setTab("apps")}
-                  >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
-                    <span>Apps</span>
-                  </button>
-                  <button
-                    role="tab"
-                    aria-selected={tab === "shell"}
-                    class={tab === "shell" ? "seg-btn active" : "seg-btn"}
-                    onClick={() => {
-                      setTab("shell");
-                      setActiveRemoteApp(null);
-                    }}
-                  >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-                    <span>Shell</span>
-                  </button>
-                  <button
-                    role="tab"
-                    aria-selected={tab === "declaroid"}
-                    class={tab === "declaroid" ? "seg-btn active" : "seg-btn"}
-                    onClick={() => setTab("declaroid")}
-                  >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
-                    <span>Declaroid</span>
-                  </button>
-                  <button
-                    role="tab"
-                    aria-selected={tab === "settings"}
-                    class={tab === "settings" ? "seg-btn active" : "seg-btn"}
-                    onClick={() => setTab("settings")}
-                  >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-                    <span>Settings</span>
-                  </button>
-                </div>
+                <TabPicker
+                  tab={tab}
+                  onSelect={(t) => {
+                    setTab(t);
+                    if (t === "screen" || t === "shell") setActiveRemoteApp(null);
+                  }}
+                />
               </div>
               <div class="topbar-right">
-                {selected.online &&
-                  selected.transports &&
-                  selected.transports.length > 1 && (
-                    <div class="segmented transport-switch" title="Switch active ADB transport">
-                      {selected.transports.map((t) => (
-                        <button
-                          key={t}
-                          class={selected.transport === t ? "seg-btn active" : "seg-btn"}
-                          onClick={() => void switchTransport(selected.id, t)}
-                        >
-                          <TransportIcon kind={t} />
-                          <span>{t}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
                 <div class="menu-wrap" ref={menuRef}>
                   <button
                     class="btn icon-only"

@@ -469,7 +469,7 @@ input:focus-visible {
 }
 
 .menu-transport {
-  display: none;
+  display: flex;
   flex-direction: column;
   gap: 2px;
 }
@@ -580,6 +580,31 @@ input:focus-visible {
     opacity: 0;
     transform: scale(0.92);
   }
+}
+
+.tab-picker-btn {
+  gap: 8px;
+  font-weight: 600;
+}
+
+.tab-picker-chevron {
+  color: var(--muted);
+  margin-left: 2px;
+}
+
+.tab-picker-menu {
+  left: 0;
+  right: auto;
+  min-width: 190px;
+}
+
+.menu-item.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.menu-item.active .menu-item-icon svg {
+  color: var(--accent);
 }
 
 .menu-sep {
@@ -997,6 +1022,29 @@ input:focus-visible {
   background: transparent;
 }
 
+.term-host {
+  flex: 1;
+  min-height: 0;
+  background: #0a0c10;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 4px 10px 12px;
+  overflow: hidden;
+}
+
+.term-host:focus-within {
+  border-color: var(--accent);
+}
+
+.term-host .xterm {
+  height: 100%;
+}
+
+.term-host .xterm-viewport {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
 .term-wrap {
   position: relative;
   flex: 1;
@@ -1105,24 +1153,6 @@ input:focus-visible {
      overflow menu. */
   .topbar-left {
     flex: 1 1 0;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .transport-switch {
-    display: none !important;
-  }
-
-  .menu-transport {
-    display: flex !important;
-  }
-
-  .topbar-left::-webkit-scrollbar {
-    display: none;
-  }
-
-  .topbar-left .segmented {
-    flex-shrink: 0;
   }
 
   .topbar-right {
@@ -1164,11 +1194,6 @@ input:focus-visible {
 }
 
 /* Phones: only the active view tab keeps its label. */
-@media (max-width: 520px) {
-  .topbar-left .seg-btn:not(.active) span {
-    display: none;
-  }
-}
 
 /* Notification settings */
 .notify-card {
