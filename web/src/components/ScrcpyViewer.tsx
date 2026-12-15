@@ -30,10 +30,23 @@ export function ScrcpyViewer({
   const [locked, setLocked] = useState(false);
   const [canUnlock, setCanUnlock] = useState(false);
   const [unlocking, setUnlocking] = useState(false);
+  const [autoUnlock, setAutoUnlock] = useState(
+    () => localStorage.getItem("adbhub.autoUnlock") !== "false",
+  );
+  // Safety guard: attempt auto-unlock at most once per lock event so we never loop PIN attempts.
+  const autoAttemptedRef = useRef(false);
   const [stayAwake, setStayAwake] = useState(
     () => localStorage.getItem("adbhub.stayAwake") !== "false",
   );
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
+
+  const toggleAutoUnlock = () => {
+    setAutoUnlock((prev) => {
+      const next = !prev;
+      localStorage.setItem("adbhub.autoUnlock", next ? "true" : "false");
+      return next;
+    });
+  };
 
   const toggleStayAwake = () => {
     setStayAwake((prev) => {
@@ -42,25 +55,6 @@ export function ScrcpyViewer({
       return next;
     });
   };
-
-  const checkLockState = async () => {
-    try {
-      const res = await fetch(`/api/devices/${encodeURIComponent(deviceId)}/lock-state`);
-      if (res.ok) {
-        const data = await res.json();
-        setLocked(Boolean(data.locked));
-        setCanUnlock(Boolean(data.can_unlock));
-      }
-    } catch {
-      // ignore transient errors
-    }
-  };
-
-  useEffect(() => {
-    void checkLockState();
-    const timer = window.setInterval(() => void checkLockState(), 15000);
-    return () => window.clearInterval(timer);
-  }, [deviceId]);
 
   const triggerUnlock = async () => {
     setUnlocking(true);
@@ -79,6 +73,34 @@ export function ScrcpyViewer({
       setUnlocking(false);
     }
   };
+
+  const checkLockState = async () => {
+    try {
+      const res = await fetch(`/api/devices/${encodeURIComponent(deviceId)}/lock-state`);
+      if (res.ok) {
+        const data = await res.json();
+        const isLocked = Boolean(data.locked);
+        const allowUnlock = Boolean(data.can_unlock);
+        setLocked(isLocked);
+        setCanUnlock(allowUnlock);
+        if (!isLocked) {
+          autoAttemptedRef.current = false;
+        } else if (allowUnlock && autoUnlock && !autoAttemptedRef.current) {
+          autoAttemptedRef.current = true;
+          void triggerUnlock();
+        }
+      }
+    } catch {
+      // ignore transient errors
+    }
+  };
+
+  useEffect(() => {
+    autoAttemptedRef.current = false;
+    void checkLockState();
+    const timer = window.setInterval(() => void checkLockState(), 10000);
+    return () => window.clearInterval(timer);
+  }, [deviceId, autoUnlock]);
 
   useEffect(() => {
     const onPrompt = (e: Event) => {
@@ -344,14 +366,24 @@ export function ScrcpyViewer({
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
         </button>
         {canUnlock && (
-          <button
-            class={locked ? "btn icon-only primary" : "btn icon-only"}
-            title={locked ? "Unlock device" : "Send unlock PIN"}
-            disabled={unlocking}
-            onClick={() => void triggerUnlock()}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
-          </button>
+          <>
+            <button
+              class={locked ? "btn icon-only primary" : "btn icon-only"}
+              title={locked ? "Unlock device now" : "Send unlock PIN"}
+              disabled={unlocking}
+              onClick={() => void triggerUnlock()}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
+            </button>
+            <button
+              class={autoUnlock ? "btn primary" : "btn"}
+              style={{ padding: "4px 8px", fontSize: "0.74rem", borderRadius: "999px" }}
+              title="Automatically unlock when screen lock is detected"
+              onClick={toggleAutoUnlock}
+            >
+              {autoUnlock ? "Auto-unlock" : "Manual"}
+            </button>
+          </>
         )}
         {!standalone && (
           <button class="btn icon-only" title="Fullscreen" onClick={toggleFullscreen}>

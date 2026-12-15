@@ -146,18 +146,19 @@ impl AdbClient {
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
-    /// Check whether the device screen is awake and whether the lockscreen/keyguard is showing.
+    /// Check whether the device screen is awake and whether the lockscreen/keyguard is active.
     pub async fn lock_state(&self, serial: &str) -> Result<(bool, bool)> {
         let out = self
             .shell(
                 serial,
-                "dumpsys window policy 2>/dev/null | grep -E 'isStatusBarKeyguard|mShowingLockscreen|mDreamingLockscreen|showing='; dumpsys power 2>/dev/null | grep -E 'mWakefulness=|Display Power: state='",
+                "dumpsys trust 2>/dev/null | grep -E 'deviceLocked=' | head -n 4; dumpsys window 2>/dev/null | grep -E 'mDreamingLockscreen=|mInputRestricted=|isStatusBarKeyguard=|mShowingLockscreen=' | head -n 8; dumpsys power 2>/dev/null | grep -E 'mWakefulness=|Display Power: state=' | head -n 4",
             )
             .await?;
-        let locked = out.contains("isStatusBarKeyguard=true")
-            || out.contains("mShowingLockscreen=true")
+        let locked = out.contains("deviceLocked=1")
             || out.contains("mDreamingLockscreen=true")
-            || out.contains("showing=true");
+            || out.contains("mInputRestricted=true")
+            || out.contains("isStatusBarKeyguard=true")
+            || out.contains("mShowingLockscreen=true");
         let screen_on = out.contains("mWakefulness=Awake") || out.contains("state=ON");
         Ok((locked, screen_on))
     }
