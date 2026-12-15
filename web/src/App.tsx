@@ -31,13 +31,13 @@ function TransportIcon({ kind }: { kind: string }) {
   if (kind === "usb") {
     return (
       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="10" cy="7" r="1" />
-        <circle cx="4" cy="20" r="1" />
-        <path d="M4.7 19.3 19 5" />
-        <path d="m21 3-3 1 2 2Z" />
-        <path d="M9.26 7.68 5 12l2 5" />
-        <path d="m10 14 5 2 3.5-3.5" />
-        <path d="m18 12 1-1 1 1-1 1Z" />
+        <line x1="12" y1="20" x2="12" y2="4" />
+        <polyline points="9 7 12 4 15 7" />
+        <circle cx="12" cy="20" r="1.5" fill="currentColor" />
+        <path d="M12 16 7 12V9" />
+        <circle cx="7" cy="8.5" r="1.3" fill="currentColor" />
+        <path d="M12 14 17 10V8" />
+        <rect x="15.8" y="6.8" width="2.4" height="2.4" fill="currentColor" />
       </svg>
     );
   }
