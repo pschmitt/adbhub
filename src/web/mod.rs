@@ -1337,7 +1337,7 @@ async fn handle_ws_scrcpy(
         }
     };
 
-    let mut session = match scrcpy::start_session(
+    let session = match scrcpy::start_session(
         state.registry.adb(),
         &dev.serial,
         &jar,
@@ -1390,6 +1390,35 @@ async fn handle_ws_scrcpy(
                     debug!(%serial, "secure window scan failed: {err:#}");
                 }
                 wait = Duration::from_secs(20);
+            }
+        })
+    };
+    // The control socket is two-way: commands go out, and the device sends
+    // its clipboard back whenever it changes (scrcpy's clipboard autosync).
+    let (mut control_rd, mut control_wr) = session.control.into_split();
+    let clipboard_task = {
+        let ws_tx = ws_tx.clone();
+        tokio::spawn(async move {
+            loop {
+                match scrcpy::read_device_message(&mut control_rd).await {
+                    Ok(scrcpy::DeviceMessage::Clipboard(text)) => {
+                        let msg = json!({ "type": "clipboard", "text": text }).to_string();
+                        if ws_tx
+                            .lock()
+                            .await
+                            .send(Message::Text(msg.into()))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(scrcpy::DeviceMessage::Other) => {}
+                    Err(err) => {
+                        debug!("scrcpy device messages ended: {err}");
+                        break;
+                    }
+                }
             }
         })
     };
@@ -1503,7 +1532,7 @@ async fn handle_ws_scrcpy(
                         }
                     }
                 }
-                if let Err(err) = scrcpy::send_control(&mut session.control, &event).await {
+                if let Err(err) = scrcpy::send_control(&mut control_wr, &event).await {
                     debug!("scrcpy control write failed: {err}");
                     break false;
                 }
@@ -1516,6 +1545,8 @@ async fn handle_ws_scrcpy(
     video_task.abort();
     secure_scan.abort();
     encoder_task.abort();
+    clipboard_task.abort();
+    let _ = clipboard_task.await;
     let _ = video_task.await;
     if taken_over {
         let _ = ws_tx
@@ -1529,7 +1560,7 @@ async fn handle_ws_scrcpy(
             .await;
     }
     // Stop scrcpy-server before the next viewer may start one.
-    drop(session.control);
+    drop(control_wr);
     drop(session.server_log);
     info!(%id, taken_over, "scrcpy session closed");
 }

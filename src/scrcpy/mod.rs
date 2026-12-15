@@ -73,6 +73,12 @@ pub enum ControlEvent {
         text: String,
         paste: Option<bool>,
     },
+    /// Ask for the device clipboard (it comes back as a device message);
+    /// `copy_key` 1 = press COPY first, 2 = CUT, 0 = none.
+    GetClipboard {
+        #[serde(default)]
+        copy_key: u8,
+    },
     Rotate,
     /// Restart the encoder: the client gets a fresh config and keyframe
     /// (after its decoder was lost, e.g. when a backgrounded page resumes).
@@ -160,6 +166,10 @@ impl ControlEvent {
             ControlEvent::BackOrScreenOn { action } => {
                 buf.push(4); // TYPE_BACK_OR_SCREEN_ON
                 buf.push(*action);
+            }
+            ControlEvent::GetClipboard { copy_key } => {
+                buf.push(8); // TYPE_GET_CLIPBOARD
+                buf.push((*copy_key).min(2));
             }
             ControlEvent::Clipboard { text, paste } => {
                 let bytes = text.as_bytes();
@@ -569,7 +579,10 @@ pub async fn read_video_packet(video: &mut TcpStream, is_v5: bool) -> Result<Vid
     Ok(VideoPacket::Media(frame))
 }
 
-pub async fn send_control(control: &mut TcpStream, event: &ControlEvent) -> Result<()> {
+pub async fn send_control<W: AsyncWriteExt + Unpin>(
+    control: &mut W,
+    event: &ControlEvent,
+) -> Result<()> {
     let data = event.encode();
     control.write_all(&data).await?;
     control.flush().await?;
@@ -593,6 +606,47 @@ async fn wake_if_asleep(adb: &AdbClient, serial: &str) -> bool {
         }
     }
     asleep
+}
+
+/// A message scrcpy-server sends back on the control socket.
+#[derive(Debug, PartialEq)]
+pub enum DeviceMessage {
+    /// The device clipboard changed (or answered a GET_CLIPBOARD).
+    Clipboard(String),
+    /// Anything else (clipboard acks, UHID output): skipped.
+    Other,
+}
+
+/// Reads one device message from the control socket.
+pub async fn read_device_message<R: AsyncReadExt + Unpin>(r: &mut R) -> Result<DeviceMessage> {
+    match r.read_u8().await? {
+        0 => {
+            // DEVICE_MSG_TYPE_CLIPBOARD: u32 length + UTF-8 text.
+            let len = r.read_u32().await? as usize;
+            if len > 16 * 1024 * 1024 {
+                return Err(anyhow!("clipboard message too large ({len} bytes)"));
+            }
+            let mut buf = vec![0u8; len];
+            r.read_exact(&mut buf).await?;
+            Ok(DeviceMessage::Clipboard(
+                String::from_utf8_lossy(&buf).into_owned(),
+            ))
+        }
+        1 => {
+            // DEVICE_MSG_TYPE_ACK_CLIPBOARD: u64 sequence.
+            r.read_u64().await?;
+            Ok(DeviceMessage::Other)
+        }
+        2 => {
+            // DEVICE_MSG_TYPE_UHID_OUTPUT: u16 id, u16 size, data.
+            r.read_u16().await?;
+            let size = r.read_u16().await? as usize;
+            let mut buf = vec![0u8; size];
+            r.read_exact(&mut buf).await?;
+            Ok(DeviceMessage::Other)
+        }
+        other => Err(anyhow!("unknown device message type {other}")),
+    }
 }
 
 #[cfg(test)]
@@ -627,5 +681,31 @@ mod tests {
         let bytes = ev.encode();
         assert_eq!(bytes[0], 2);
         assert_eq!(bytes.len(), 32);
+    }
+
+    #[tokio::test]
+    async fn reads_device_clipboard_messages() {
+        let mut data: Vec<u8> = vec![1, 0, 0, 0, 0, 0, 0, 0, 7]; // ack, skipped
+        data.push(0);
+        data.extend_from_slice(&5u32.to_be_bytes());
+        data.extend_from_slice("héllo".as_bytes()[..5].as_ref());
+        let mut r = &data[..];
+        assert_eq!(
+            read_device_message(&mut r).await.unwrap(),
+            DeviceMessage::Other
+        );
+        // 5 bytes of "héllo" = "hél" + "l" (é is two bytes).
+        assert_eq!(
+            read_device_message(&mut r).await.unwrap(),
+            DeviceMessage::Clipboard("héll".into())
+        );
+    }
+
+    #[test]
+    fn encodes_get_clipboard() {
+        assert_eq!(
+            ControlEvent::GetClipboard { copy_key: 1 }.encode(),
+            vec![8, 1]
+        );
     }
 }

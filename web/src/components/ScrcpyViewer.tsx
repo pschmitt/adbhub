@@ -71,6 +71,7 @@ const CTX_ICONS = {
   volDown: "M11 5 6 9H2v6h4l5 4z M15.5 8.5a5 5 0 0 1 0 7",
   power: "M12 2v10 M18.4 6.6a9 9 0 1 1-12.8 0",
   paste: "M9 4h6v3H9z M8 5H5v16h14V5h-3 M9 13h6 M9 17h4",
+  clipboard: "M9 9h11v11H9z M5 15H4V4h11v1 M12 14.5h5 M14.5 12v5",
   rotate: "M21 12a9 9 0 1 1-3-6.7L21 8 M21 3v5h-5",
   fit: "M15 3h6v6 M9 21H3v-6 M21 3l-7 7 M3 21l7-7",
   fullscreen: "M8 3H5a2 2 0 0 0-2 2v3 M21 8V5a2 2 0 0 0-2-2h-3 M3 16v3a2 2 0 0 0 2 2h3 M16 21h3a2 2 0 0 0 2-2v-3",
@@ -489,6 +490,8 @@ export function ScrcpyViewer({
           }
         } else if (msg.type === "encoder") {
           setEncoder(String(msg.encoder));
+        } else if (msg.type === "clipboard") {
+          clipFromDeviceRef.current(String(msg.text ?? ""));
         } else if (msg.type === "error") {
           serverError = true;
           setStatus(msg.message);
@@ -515,6 +518,74 @@ export function ScrcpyViewer({
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(payload));
     }
+  };
+
+  // Clipboard sync, both ways: the device's clipboard lands in the
+  // browser's whenever it changes (scrcpy sends it), and the browser's goes
+  // to the device (without pasting) whenever this window gets the focus.
+  // `lastClip` is the text both sides last agreed on, so nothing echoes.
+  const [clipSync, setClipSync] = useState(() => localStorage.getItem("adbhub.clipboardSync") !== "false");
+  const clipSyncRef = useRef(clipSync);
+  clipSyncRef.current = clipSync;
+  const lastClip = useRef<string | null>(null);
+  // Written once the page has the focus again (browsers refuse it before).
+  const pendingClip = useRef<string | null>(null);
+  const clipFromDeviceRef = useRef((_text: string) => {});
+  clipFromDeviceRef.current = (text: string) => {
+    if (!clipSyncRef.current || !text || text === lastClip.current) return;
+    lastClip.current = text;
+    if (!navigator.clipboard?.writeText) return;
+    navigator.clipboard.writeText(text).then(
+      () => {
+        pendingClip.current = null;
+        toast("Copied from the device", "ok", "screen");
+      },
+      () => {
+        pendingClip.current = text;
+      },
+    );
+  };
+  const clipToDevice = () => {
+    if (!clipSyncRef.current) return;
+    const pending = pendingClip.current;
+    if (pending !== null) {
+      // The device copied something while we were away: that one wins.
+      pendingClip.current = null;
+      void navigator.clipboard?.writeText(pending).then(
+        () => toast("Copied from the device", "ok", "screen"),
+        () => {},
+      );
+      return;
+    }
+    if (!navigator.clipboard?.readText || !document.hasFocus()) return;
+    navigator.clipboard.readText().then(
+      (text) => {
+        if (!text || text === lastClip.current) return;
+        lastClip.current = text;
+        sendControl({ type: "clipboard", text, paste: false });
+      },
+      () => {},
+    );
+  };
+  const clipToDeviceRef = useRef(clipToDevice);
+  clipToDeviceRef.current = clipToDevice;
+  useEffect(() => {
+    const onFocus = () => clipToDeviceRef.current();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") clipToDeviceRef.current();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, []);
+  const toggleClipSync = () => {
+    const next = !clipSync;
+    localStorage.setItem("adbhub.clipboardSync", String(next));
+    setClipSync(next);
+    toast(next ? "Clipboard sync on" : "Clipboard sync off", "ok", "screen");
   };
 
   const toDeviceCoords = (e: PointerEvent) => {
@@ -602,7 +673,7 @@ export function ScrcpyViewer({
     if ((e as PointerEvent).pointerType && (e as PointerEvent).pointerType !== "mouse") return;
     if (e.button !== 2) return;
     const w = 240;
-    const h = 470;
+    const h = 510;
     setCtxMenu({
       x: Math.max(8, Math.min(e.clientX, window.innerWidth - w - 8)),
       y: Math.max(8, Math.min(e.clientY, window.innerHeight - h - 8)),
@@ -677,6 +748,7 @@ export function ScrcpyViewer({
     const text = e.clipboardData?.getData("text");
     if (text) {
       e.preventDefault();
+      lastClip.current = text;
       sendControl({ type: "clipboard", text, paste: true });
     }
   };
@@ -865,7 +937,17 @@ export function ScrcpyViewer({
                   () =>
                     void navigator.clipboard
                       ?.readText()
-                      .then((text) => text && sendControl({ type: "clipboard", text, paste: true })),
+                      .then((text) => {
+                        if (!text) return;
+                        lastClip.current = text;
+                        sendControl({ type: "clipboard", text, paste: true });
+                      }),
+                ],
+                [
+                  "clipboard",
+                  clipSync ? "Clipboard sync: on" : "Clipboard sync: off",
+                  "",
+                  toggleClipSync,
                 ],
                 ["rotate", "Rotate", "", rotate],
                 ...(displayPreset !== "device" || startApp
