@@ -171,7 +171,7 @@ async fn run_device_command(
     };
 
     info!(device = %id, command = %cmd_id, "executing custom device command");
-    match Command::new("sh").args(["-lc", &cmd.exec]).output().await {
+    match Command::new("/bin/sh").args(["-lc", &cmd.exec]).output().await {
         Ok(out) => {
             let _ = state.registry.refresh_once().await;
             let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
@@ -250,7 +250,7 @@ async fn unlock_device(State(state): State<Arc<AppState>>, Path(id): Path<String
             .into_response();
     };
 
-    let out = match Command::new("sh").args(["-lc", pin_cmd]).output().await {
+    let out = match Command::new("/bin/sh").args(["-lc", pin_cmd]).output().await {
         Ok(o) if o.status.success() => o,
         Ok(o) => {
             let stderr = String::from_utf8_lossy(&o.stderr).trim().to_owned();
