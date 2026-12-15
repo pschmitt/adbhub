@@ -105,13 +105,21 @@ enum Commands {
     /// Open the interactive terminal dashboard.
     Tui,
     /// Put a device on this host's adb server and print its serial.
-    Connect { device: String },
+    Connect {
+        device: String,
+        /// Answer confirmation questions (`confirm.connect`) with yes.
+        #[arg(short, long)]
+        yes: bool,
+    },
     /// Mirror a device with scrcpy (focus its window, or run a reconnecting session).
     Scrcpy {
         device: String,
         /// Desktop notifications on connect, reconnect and failure.
         #[arg(long)]
         notify: bool,
+        /// Answer confirmation questions (`confirm.connect`) with yes.
+        #[arg(short, long)]
+        yes: bool,
         /// Arguments for scrcpy, after `--`.
         #[arg(last = true)]
         args: Vec<String>,
@@ -119,6 +127,9 @@ enum Commands {
     /// Open `adb shell` on a device (or run a command), passing its exit code through.
     Shell {
         device: String,
+        /// Answer confirmation questions (`confirm.connect`) with yes.
+        #[arg(short, long)]
+        yes: bool,
         /// The command to run, after `--`; none: an interactive shell.
         #[arg(last = true)]
         command: Vec<String>,
@@ -237,25 +248,30 @@ async fn main() -> Result<()> {
             }
         }
         Commands::Tui => tui::run_tui(&url, &cli.token_file).await,
-        Commands::Connect { device } => {
+        Commands::Connect { device, yes } => {
             let session =
-                connect::Session::new(HubClient::new(&url, &cli.token_file), tools).await?;
+                connect::Session::new(HubClient::new(&url, &cli.token_file), tools, yes).await?;
             println!("{}", session.connect(&device).await?);
             Ok(())
         }
         Commands::Scrcpy {
             device,
             notify,
+            yes,
             args,
         } => {
             let session =
-                connect::Session::new(HubClient::new(&url, &cli.token_file), tools).await?;
+                connect::Session::new(HubClient::new(&url, &cli.token_file), tools, yes).await?;
             let code = session.scrcpy(&device, &args, notify).await?;
             std::process::exit(code);
         }
-        Commands::Shell { device, command } => {
+        Commands::Shell {
+            device,
+            yes,
+            command,
+        } => {
             let session =
-                connect::Session::new(HubClient::new(&url, &cli.token_file), tools).await?;
+                connect::Session::new(HubClient::new(&url, &cli.token_file), tools, yes).await?;
             match session.shell(&device, &command).await? {}
         }
         Commands::DesktopEntries { dir } => {

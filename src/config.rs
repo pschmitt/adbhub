@@ -230,6 +230,18 @@ pub struct DeviceConfig {
     pub rbw_pin: Option<RbwPinRef>,
     /// Custom host commands exposed as buttons (and optional auto-run when selecting an offline device).
     pub commands: BTreeMap<String, CommandConfig>,
+    /// Confirmations before connecting and/or auto-unlocking this device.
+    pub confirm: ConfirmConfig,
+}
+
+/// Per-device confirmations the user wants before something happens on their own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConfirmConfig {
+    /// Ask before connecting to the device (screen stream, remote apps, CLI sessions).
+    pub connect: bool,
+    /// Never unlock the device automatically: the user has to ask for it.
+    pub unlock: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -258,6 +270,7 @@ impl Default for DeviceConfig {
             pin_command: None,
             rbw_pin: None,
             commands: BTreeMap::new(),
+            confirm: ConfirmConfig::default(),
         }
     }
 }
@@ -349,6 +362,34 @@ mod tests {
             dev.proxy.as_ref().unwrap().listen_specs(None),
             vec!["0.0.0.0:15555"]
         );
+    }
+
+    #[test]
+    fn confirm_defaults_to_off_and_parses() {
+        let raw = r#"
+            [devices.p11]
+            [devices.p11.confirm]
+            connect = true
+            [devices.zf10]
+            confirm = { unlock = true }
+            [devices.px5]
+        "#;
+        let cfg: Config = toml::from_str(raw).unwrap();
+        assert_eq!(
+            cfg.devices["p11"].confirm,
+            ConfirmConfig {
+                connect: true,
+                unlock: false
+            }
+        );
+        assert_eq!(
+            cfg.devices["zf10"].confirm,
+            ConfirmConfig {
+                connect: false,
+                unlock: true
+            }
+        );
+        assert_eq!(cfg.devices["px5"].confirm, ConfirmConfig::default());
     }
 
     #[test]

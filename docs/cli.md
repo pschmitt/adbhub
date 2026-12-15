@@ -34,3 +34,24 @@ adbhub desktop-entries [--dir DIR]            # one scrcpy launcher per configur
 - `d`: run `declaroid diff` on the selected device
 - `a`: list remote apps on the selected device
 - `q` or `Ctrl-c`: quit
+
+## Confirmations
+
+A device can ask before something happens on its own
+(`devices.<id>.confirm`, NixOS `confirm.connect` / `confirm.unlock`, default
+off):
+
+- `connect`: the web UI shows "Connect to <label>?" (Connect / Cancel) before it
+  starts a screen or remote-app stream, once per device and page session
+  (`sessionStorage`; a new tab asks again). The stream endpoint
+  (`/api/ws/scrcpy/<id>`) answers `409` unless the request carries `confirmed=1`,
+  which the web UI adds after the user said yes. `adbhub connect`, `scrcpy` and
+  `shell` ask `Connect to <label>? [y/N]` on a terminal, else in a `zenity` or
+  `kdialog` question, and refuse when there is neither; `--yes` answers for you
+  (put it in a launcher only on purpose). A running `scrcpy` session asks once,
+  not at every reconnect.
+- `unlock`: the web UI never unlocks the device by itself (the "Auto-unlock"
+  switch is ignored for it); when the screen is locked it says so and the
+  "Unlock" button does the unlock. The manual Unlock action is unchanged.
+
+`/api/devices` shows both as `"confirm": {"connect": bool, "unlock": bool}`.

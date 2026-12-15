@@ -10,7 +10,7 @@ use tokio::sync::{RwLock, broadcast};
 use tracing::{debug, warn};
 
 use crate::cluster::{PeerLink, PeerStatus};
-use crate::config::DeviceConfig;
+use crate::config::{ConfirmConfig, DeviceConfig};
 
 #[derive(Debug, Error)]
 pub enum AdbError {
@@ -468,6 +468,9 @@ pub struct DeviceView {
     /// Cluster peer this device hangs off (`None`: the local adb server).
     #[serde(default)]
     pub server: Option<String>,
+    /// Confirmations the user asked for (`devices.<id>.confirm`).
+    #[serde(default)]
+    pub confirm: ConfirmConfig,
 }
 
 /// Name of the view ID of an unconfigured device: its serial, prefixed with the peer for remote ones.
@@ -868,6 +871,7 @@ impl DeviceRegistry {
                     can_unlock: cfg.rbw_pin.is_some() || cfg.pin_command.is_some(),
                     usb_stuck: crate::usbheal::is_usb_stuck(name),
                     server: dev.server.clone(),
+                    confirm: cfg.confirm,
                 });
             } else {
                 let form_factor = detect_form_factor(name, Some(&cfg.match_str), None, None);
@@ -891,6 +895,7 @@ impl DeviceRegistry {
                     can_unlock: cfg.rbw_pin.is_some() || cfg.pin_command.is_some(),
                     usb_stuck: crate::usbheal::is_usb_stuck(name),
                     server: cfg.server.clone(),
+                    confirm: cfg.confirm,
                 });
             }
         }
@@ -948,6 +953,7 @@ impl DeviceRegistry {
                 can_unlock: false,
                 usb_stuck: false,
                 server: dev.server.clone(),
+                confirm: ConfirmConfig::default(),
             });
         }
 

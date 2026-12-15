@@ -120,6 +120,40 @@ export function ScrcpyViewer({
   // `attempt` reconnects, which takes the stream back.
   const [closed, setClosed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  // A device that wants confirmation (`confirm.connect`) is not streamed before the user
+  // said yes; the answer holds for this page session only (a new tab asks again).
+  const confirmKey = `adbhub.confirm.${deviceId}`;
+  const [gate, setGate] = useState<"checking" | "ask" | "declined" | "ok">(() =>
+    sessionStorage.getItem(confirmKey) === "1" ? "ok" : "checking",
+  );
+  const [confirmLabel, setConfirmLabel] = useState(deviceId);
+  useEffect(() => {
+    if (gate !== "checking") return;
+    let stop = false;
+    fetch("/api/devices")
+      .then((r) => r.json())
+      .then((list: { id: string; label?: string; confirm?: { connect?: boolean } }[]) => {
+        if (stop) return;
+        const dev = list.find((d) => d.id === deviceId);
+        setConfirmLabel(dev?.label || deviceId);
+        setGate(dev?.confirm?.connect ? "ask" : "ok");
+      })
+      .catch(() => {
+        if (!stop) setGate("ok");
+      });
+    return () => {
+      stop = true;
+    };
+  }, [gate, deviceId]);
+  const confirmConnect = () => {
+    sessionStorage.setItem(confirmKey, "1");
+    toast(`Connecting to ${confirmLabel}…`, "info", "screen");
+    setGate("ok");
+  };
+  const declineConnect = () => {
+    toast(`Not connecting to ${confirmLabel}`, "info");
+    setGate("declined");
+  };
   // Reconnects in a row without a picture; a drawn frame resets it.
   const autoRetryRef = useRef(0);
   // Remote apps: bottom bar or a floating button for the navigation keys.
@@ -280,6 +314,12 @@ export function ScrcpyViewer({
         setCanUnlock(allowUnlock);
         if (!isLocked) {
           autoAttemptedRef.current = false;
+        } else if (data.confirm_unlock) {
+          // `confirm.unlock`: never unlock by itself, say so once per lock event.
+          if (!autoAttemptedRef.current) {
+            autoAttemptedRef.current = true;
+            if (allowUnlock) toast(`${confirmLabel} is locked: use Unlock to open it`, "info", "screen");
+          }
         } else if (allowUnlock && autoUnlock && !autoAttemptedRef.current) {
           autoAttemptedRef.current = true;
           void triggerUnlock();
@@ -297,11 +337,11 @@ export function ScrcpyViewer({
   useEffect(() => {
     autoAttemptedRef.current = false;
     setLocked(false);
-    if (virtualDisplay) return;
+    if (virtualDisplay || gate !== "ok") return;
     void checkLockState();
     const timer = window.setInterval(() => void checkLockState(), 10000);
     return () => window.clearInterval(timer);
-  }, [deviceId, autoUnlock, virtualDisplay]);
+  }, [deviceId, autoUnlock, virtualDisplay, gate]);
 
   useEffect(() => {
     const onPrompt = (e: Event) => {
@@ -314,7 +354,7 @@ export function ScrcpyViewer({
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || gate !== "ok") return;
 
     const decoder = createDecoder(canvas, (msg) => setStatus(msg));
     decoderRef.current = decoder;
@@ -322,6 +362,7 @@ export function ScrcpyViewer({
     setEncoder(null);
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const params = new URLSearchParams();
+    if (sessionStorage.getItem(confirmKey) === "1") params.set("confirmed", "1");
     params.set("max_size", "1920");
     params.set("bitrate", String(REQUESTED_BITRATE));
     params.set("fps", String(REQUESTED_FPS));
@@ -511,7 +552,7 @@ export function ScrcpyViewer({
       if (decoderRef.current === decoder) decoderRef.current = null;
       wsRef.current = null;
     };
-  }, [deviceId, startApp, displayPreset, standalone, stayAwake, orientation, attempt, floating]);
+  }, [deviceId, startApp, displayPreset, standalone, stayAwake, orientation, attempt, floating, gate]);
 
   const sendControl = (payload: object) => {
     const ws = wsRef.current;
@@ -817,7 +858,29 @@ export function ScrcpyViewer({
         onContextMenu(e);
       }}
     >
-      {status && (
+      {(gate === "ask" || gate === "declined") && (
+        <div class="stream-overlay">
+          <div class="stream-overlay-card">
+            <svg class="stream-overlay-icon" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 2v6 M15 2v6 M6 8h12v4a6 6 0 0 1-12 0z M12 18v4" />
+            </svg>
+            <span class="stream-overlay-text">
+              {gate === "ask" ? `Connect to ${confirmLabel}?` : `Not connected to ${confirmLabel}`}
+            </span>
+            <div class="stream-overlay-actions">
+              <button class="btn primary stream-overlay-btn" onClick={confirmConnect}>
+                Connect
+              </button>
+              {gate === "ask" && (
+                <button class="btn stream-overlay-btn" onClick={declineConnect}>
+                  Cancel
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+      {(gate === "ok" || gate === "checking") && status && (
         // A loading screen over the stream: connecting and recovering get a
         // spinner, a lost stream a Reconnect button (and pull down to retry,
         // like pull-to-refresh).

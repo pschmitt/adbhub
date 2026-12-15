@@ -7,8 +7,10 @@
 //! and `adb connect 127.0.0.1:<port>` puts it on the local adb server. Against a
 //! hub's HTTP API (no node socket) the device's proxy port on the hub is used.
 
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -31,7 +33,23 @@ impl Tools {
     }
 }
 
+/// An error retrying cannot fix (unknown device, a declined confirmation).
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct Fatal(pub String);
+
+impl Fatal {
+    fn err(msg: impl Into<String>) -> anyhow::Error {
+        anyhow::Error::new(Self(msg.into()))
+    }
+}
+
 // ---- pure helpers ---------------------------------------------------------
+
+/// Whether a typed answer means yes.
+pub fn parse_yes(answer: &str) -> bool {
+    matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")
+}
 
 /// The hub device called `name`: its ID, or its label (case-insensitive).
 pub fn find_device<'a>(devices: &'a [DeviceView], name: &str) -> Result<&'a DeviceView> {
@@ -255,16 +273,71 @@ fn local_adb_addr(node: Option<&NodeInfo>) -> String {
     format!("{host}:{port}")
 }
 
+/// A yes/no from a graphical dialog (zenity, then kdialog); `None` without either.
+async fn dialog_answer(question: &str) -> Option<bool> {
+    let programs: [(&str, &[&str]); 2] = [
+        ("zenity", &["--question", "--title", "adbhub", "--text"]),
+        ("kdialog", &["--title", "adbhub", "--yesno"]),
+    ];
+    for (program, args) in programs {
+        match tokio::process::Command::new(program)
+            .args(args)
+            .arg(question)
+            .stdin(Stdio::null())
+            .status()
+            .await
+        {
+            Ok(status) => return Some(status.success()),
+            Err(_) => continue,
+        }
+    }
+    None
+}
+
+/// Ask "Connect to <label>?": on the terminal when there is one, else in a dialog.
+/// `yes` (`--yes`) answers for the user.
+async fn confirm_connect(label: &str, yes: bool) -> Result<()> {
+    if yes {
+        return Ok(());
+    }
+    let question = format!("Connect to {label}?");
+    let answer = if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
+        eprint!("{question} [y/N] ");
+        let line = tokio::task::spawn_blocking(|| {
+            let mut line = String::new();
+            let _ = std::io::stdin().read_line(&mut line);
+            line
+        })
+        .await?;
+        parse_yes(&line)
+    } else {
+        dialog_answer(&question).await.ok_or_else(|| {
+            Fatal::err(format!(
+                "connecting to {label} needs your confirmation: run it in a terminal or pass --yes"
+            ))
+        })?
+    };
+    anyhow::ensure!(
+        answer,
+        Fatal(format!("connecting to {label} was not confirmed"))
+    );
+    Ok(())
+}
+
 /// A hub client plus what is needed to reach devices from this host.
 pub struct Session {
     pub client: HubClient,
     pub tools: Tools,
     node: Option<NodeInfo>,
     adb: AdbClient,
+    /// `--yes`: answer confirmation questions with yes.
+    yes: bool,
+    /// Confirmed already (once per run: reconnects do not ask again).
+    confirmed: AtomicBool,
 }
 
 impl Session {
-    pub async fn new(client: HubClient, tools: Tools) -> Result<Self> {
+    pub async fn new(client: HubClient, tools: Tools, yes: bool) -> Result<Self> {
         let node = if client.is_node() {
             Some(client.node_info().await?)
         } else {
@@ -276,6 +349,8 @@ impl Session {
             tools,
             node,
             adb,
+            yes,
+            confirmed: AtomicBool::new(false),
         })
     }
 
@@ -296,7 +371,11 @@ impl Session {
     /// Put the device on this host's adb server and return its serial.
     pub async fn connect(&self, name: &str) -> Result<String> {
         let devices = self.client.devices().await?;
-        let view = find_device(&devices, name)?;
+        let view = find_device(&devices, name).map_err(|e| Fatal::err(e.to_string()))?;
+        if view.confirm.connect && !self.confirmed.load(Ordering::Relaxed) {
+            confirm_connect(&view.label, self.yes).await?;
+            self.confirmed.store(true, Ordering::Relaxed);
+        }
         let locals = self.adb.list_devices().await.with_context(|| {
             format!(
                 "this host's adb server ({}) is not reachable",
@@ -381,7 +460,7 @@ impl Session {
             let serial = match self.connect(name).await {
                 Ok(serial) => serial,
                 Err(err) => {
-                    let fatal = err.to_string().starts_with("no device")
+                    let fatal = err.downcast_ref::<Fatal>().is_some()
                         || (!announced && initial_failures >= 4);
                     eprintln!("adbhub: {err:#}");
                     if fatal {
@@ -520,6 +599,7 @@ mod tests {
             can_unlock: false,
             usb_stuck: false,
             server: server.map(str::to_owned),
+            confirm: Default::default(),
         }
     }
 
@@ -588,6 +668,24 @@ mod tests {
         // Two such phones here: ambiguous.
         let locals = vec![local("A", true, "PIXEL"), local("B", true, "PIXEL")];
         assert_eq!(local_serial(&v, std::slice::from_ref(&v), &locals), None);
+    }
+
+    #[test]
+    fn parses_typed_answers() {
+        assert!(parse_yes("y\n"));
+        assert!(parse_yes(" YES "));
+        assert!(!parse_yes("\n"));
+        assert!(!parse_yes("n"));
+        assert!(!parse_yes("yep"));
+    }
+
+    #[tokio::test]
+    async fn yes_flag_confirms_and_fatal_errors_are_marked() {
+        assert!(confirm_connect("P11", true).await.is_ok());
+        let err = find_device(&[], "x")
+            .map_err(|e| Fatal::err(e.to_string()))
+            .unwrap_err();
+        assert!(err.downcast_ref::<Fatal>().is_some());
     }
 
     #[test]

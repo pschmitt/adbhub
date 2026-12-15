@@ -54,6 +54,7 @@ interface DeviceView {
   connect_targets: string[];
   commands?: DeviceCommandView[];
   can_unlock?: boolean;
+  confirm?: { connect: boolean; unlock: boolean };
   usb_stuck?: boolean;
   /** Cluster node this device hangs off; null/absent: this host's adb server. */
   server?: string | null;

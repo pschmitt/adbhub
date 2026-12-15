@@ -96,3 +96,17 @@ services.nginx.virtualHosts."adb.example.com" = {
   };
 };
 ```
+
+## Confirmations per device
+
+```nix
+services.adbhub.devices.p11 = {
+  match = "...";
+  confirm = {
+    connect = true;   # ask before streaming or opening a CLI session
+    unlock = true;    # never unlock automatically
+  };
+};
+```
+
+See [CLI and TUI](cli.md#confirmations).

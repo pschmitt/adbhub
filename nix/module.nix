@@ -118,6 +118,28 @@ let
           description = "Least-privilege rbw Remote Field API reference for device PIN unlock.";
         };
 
+        confirm = {
+          connect = mkOption {
+            type = types.bool;
+            default = false;
+            description = ''
+              Ask before connecting to the device: the web UI shows a "Connect to <label>?" dialog
+              before a screen or remote-app stream (once per page session), `adbhub scrcpy`,
+              `connect` and `shell` ask on the terminal (or in a dialog; `--yes` answers), and the
+              stream endpoint refuses clients that did not confirm.
+            '';
+          };
+
+          unlock = mkOption {
+            type = types.bool;
+            default = false;
+            description = ''
+              Never unlock the device automatically (the web UI's auto-unlock): a prompt with an
+              Unlock button is shown instead. The manual Unlock action still works.
+            '';
+          };
+        };
+
         commands = mkOption {
           type = types.attrsOf (
             types.submodule (
@@ -249,6 +271,9 @@ let
             inherit (d.rbwPin) field;
           }
           // lib.optionalAttrs (d.rbwPin.account != null) { inherit (d.rbwPin) account; };
+        }
+        // lib.optionalAttrs (d.confirm.connect || d.confirm.unlock) {
+          confirm = { inherit (d.confirm) connect unlock; };
         }
         // lib.optionalAttrs (d.commands != { }) {
           commands = lib.mapAttrs (_: c: {

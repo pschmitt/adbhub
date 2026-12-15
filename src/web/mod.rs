@@ -558,11 +558,17 @@ async fn device_lock_state(State(state): State<Arc<AppState>>, Path(id): Path<St
         .devices
         .get(&id)
         .is_some_and(|d| d.rbw_pin.is_some() || d.pin_command.is_some());
+    let confirm_unlock = state
+        .config
+        .devices
+        .get(&id)
+        .is_some_and(|d| d.confirm.unlock);
     match state.registry.adb_for(&dev).lock_state(&dev.serial).await {
         Ok((locked, screen_on)) => Json(json!({
             "locked": locked,
             "screen_on": screen_on,
             "can_unlock": can_unlock,
+            "confirm_unlock": confirm_unlock,
         }))
         .into_response(),
         Err(err) => (
@@ -1310,12 +1316,37 @@ async fn handle_ws_events(mut socket: WebSocket, state: Arc<AppState>) {
     }
 }
 
+#[derive(Debug, Default, serde::Deserialize)]
+struct ConfirmQuery {
+    confirmed: Option<String>,
+}
+
+/// A stream of a device with `confirm.connect` needs `confirmed=1`: the web UI sets it
+/// after the user said yes, so that an old or foreign client cannot connect silently.
+fn connect_gate(config: &Config, id: &str, confirmed: Option<&str>) -> Result<(), String> {
+    let needs = config.devices.get(id).is_some_and(|d| d.confirm.connect);
+    if needs && !matches!(confirmed, Some("1" | "true")) {
+        return Err(format!(
+            "connecting to {id} needs your confirmation (confirmed=1)"
+        ));
+    }
+    Ok(())
+}
+
 async fn ws_scrcpy(
     ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Query(opts): Query<ScrcpyOptions>,
-) -> impl IntoResponse {
+    Query(confirm): Query<ConfirmQuery>,
+) -> Response {
+    if let Err(message) = connect_gate(&state.config, &id, confirm.confirmed.as_deref()) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": message, "confirm": "connect" })),
+        )
+            .into_response();
+    }
     ws.on_upgrade(move |socket| handle_ws_scrcpy(socket, state, id, opts))
 }
 
@@ -1962,5 +1993,93 @@ mod hub_tests {
             "/hub/device/px5/apps/org.x?install=1"
         );
         assert_eq!(u("/files/px5/sdcard"), "/hub/files/px5/sdcard");
+    }
+}
+
+#[cfg(test)]
+mod confirm_tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+    use crate::adb::AdbClient;
+    use crate::config::{ConfirmConfig, DeviceConfig};
+
+    fn config() -> Config {
+        let mut cfg = Config::default();
+        let confirm = |connect, unlock| DeviceConfig {
+            confirm: ConfirmConfig { connect, unlock },
+            ..DeviceConfig::default()
+        };
+        cfg.devices.insert("p11".to_owned(), confirm(true, true));
+        cfg.devices.insert("zf10".to_owned(), confirm(false, false));
+        cfg
+    }
+
+    #[test]
+    fn gate_only_blocks_devices_that_want_confirmation() {
+        let cfg = config();
+        assert!(connect_gate(&cfg, "p11", None).is_err());
+        assert!(connect_gate(&cfg, "p11", Some("0")).is_err());
+        assert!(connect_gate(&cfg, "p11", Some("1")).is_ok());
+        assert!(connect_gate(&cfg, "zf10", None).is_ok());
+        assert!(connect_gate(&cfg, "unknown", None).is_ok());
+    }
+
+    /// The first line of the answer to a WebSocket upgrade request for `path`.
+    async fn upgrade_status(addr: &str, path: &str) -> String {
+        let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+        );
+        conn.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = vec![0u8; 512];
+        let n = conn.read(&mut buf).await.unwrap();
+        String::from_utf8_lossy(&buf[..n])
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn stream_endpoint_demands_confirmed_for_confirm_devices() {
+        let dir = std::env::temp_dir().join(format!("adbhub-confirm-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = Config {
+            cache_dir: dir.clone(),
+            ..config()
+        };
+        let registry = DeviceRegistry::new(
+            AdbClient::new("127.0.0.1:1"),
+            BTreeMap::new(),
+            cfg.devices.clone(),
+            Vec::new(),
+        );
+        let state = Arc::new(AppState {
+            apps: AppCatalog::new(dir.clone(), None),
+            push: crate::push::Push::load(&dir).unwrap(),
+            qr_sessions: Default::default(),
+            streams: Default::default(),
+            registry,
+            config: cfg,
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move { axum::serve(listener, router(state)).await });
+
+        let status = upgrade_status(&addr, "/api/ws/scrcpy/p11").await;
+        assert!(status.contains("409"), "got {status}");
+        let status = upgrade_status(&addr, "/api/ws/scrcpy/p11?confirmed=0").await;
+        assert!(status.contains("409"), "got {status}");
+        let status = upgrade_status(&addr, "/api/ws/scrcpy/p11?confirmed=1").await;
+        assert!(status.contains("101"), "got {status}");
+        let status = upgrade_status(&addr, "/api/ws/scrcpy/zf10").await;
+        assert!(status.contains("101"), "got {status}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
