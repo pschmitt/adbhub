@@ -10,8 +10,12 @@ adbhub is a Rust (axum) ADB device hub with a Preact/TypeScript web UI in
   new menu: an entry is an icon plus a label, never a bare label. Rows
   that hold a widget (segmented controls, switches) get an icon and a
   title like the other entries, not an uppercase caption.
-- **On/off settings use the switch widget** (`Switch` in `App.tsx`, class
-  `.switch`), not "On"/"Off" text pills.
+- **On/off settings use a switch**, not "On"/"Off" text pills: in menus
+  `Switch` in `App.tsx` (class `.mswitch`), in the settings page the
+  checkbox switch (`label.switch` in `components/settings.css`).
+- All CSS is global: before adding a class, `rg` for it in `web/src` so
+  it does not collide with an existing one (`.switch` once broke every
+  settings toggle).
 - Reuse the existing pieces before adding new ones: `.menu-item`,
   `.menu-item-icon`, `.menu-row` with `.segmented .menu-seg`, `Picker`,
   `.menu-split` for an action with a toggle at its end.

@@ -369,8 +369,8 @@ const MENU_ICONS: Record<string, JSX.Element> = {
 /** A Material-style on/off switch for menu rows (the row is the button). */
 function Switch({ on }: { on: boolean }) {
   return (
-    <span class={on ? "switch on" : "switch"} aria-hidden="true">
-      <span class="switch-thumb" />
+    <span class={on ? "mswitch on" : "mswitch"} aria-hidden="true">
+      <span class="mswitch-thumb" />
     </span>
   );
 }

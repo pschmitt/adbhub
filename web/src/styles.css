@@ -1575,7 +1575,7 @@ a.menu-item {
 }
 
 /* Material-style switch */
-.switch {
+.mswitch {
   position: relative;
   flex: none;
   width: 34px;
@@ -1586,7 +1586,7 @@ a.menu-item {
   transition: background 0.18s ease;
 }
 
-.switch-thumb {
+.mswitch-thumb {
   position: absolute;
   top: 50%;
   left: -3px;
@@ -1599,11 +1599,11 @@ a.menu-item {
   transition: left 0.18s ease, background 0.18s ease;
 }
 
-.switch.on {
+.mswitch.on {
   background: color-mix(in srgb, var(--live) 45%, transparent);
 }
 
-.switch.on .switch-thumb {
+.mswitch.on .mswitch-thumb {
   left: 17px;
   background: var(--live);
 }
