@@ -1,5 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import { isStandalone } from "../install";
+import { toast } from "../toast";
 import { currentSubscription, ensureSubscription, pushCall, pushSupported, saveSubscription } from "../push";
 
 /** Turned off by hand in this installed app: do not switch it back on. */
@@ -12,66 +13,93 @@ const optOutKey = (deviceId: string, pkg: string) => `adbhub.notify.off.${device
 /**
  * Bell toggle in a standalone remote-app PWA: subscribes this app's service
  * worker to Web Push, so adbhub forwards the notifications the app raises on
- * the device hosting it, and only those. An installed app forwards by
- * default: it subscribes on its own (asking for permission at the first tap
- * when the browser needs a gesture) unless it was switched off here.
+ * the device hosting it, and only those. In a browser tab it is opt-in. An
+ * installed app always forwards: it subscribes on its own (asking for
+ * permission at the first tap when the browser needs a gesture), re-checks
+ * whenever it comes back to the foreground, and its service worker renews a
+ * subscription the browser replaced.
  */
 export function NotifyToggle({ deviceId, pkg }: { deviceId: string; pkg: string }) {
   const [on, setOn] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // An installed app always forwards its app's notifications: no opt-out,
+  // and the subscription is checked again whenever the window comes back.
+  const enforced = isStandalone();
 
-  // Re-register an existing subscription: heals a server that lost it.
-  // In an installed app, subscribe by default unless switched off here.
+  /** Makes sure the hub has a working subscription for this app. */
+  const sync = async (force: boolean) => {
+    if (!enforced && localStorage.getItem(optOutKey(deviceId, pkg)) === "1") return;
+    let sub = await currentSubscription();
+    if (sub && Notification.permission === "granted") {
+      const k = `${deviceId}\n${pkg}\n${sub.endpoint}`;
+      if (force || !saved.has(k)) {
+        // The hub drops a subscription the push service calls gone; the
+        // browser keeps it and would never hear anything again: start over.
+        const known = await pushCall("status", deviceId, sub.endpoint)
+          .then((r) => r.json() as Promise<{ subscribed?: boolean }>)
+          .then((r) => r.subscribed === true)
+          .catch(() => true);
+        if (!known) {
+          await sub.unsubscribe().catch(() => false);
+          sub = await ensureSubscription();
+          await saveSubscription(deviceId, sub, { app: pkg });
+        } else if (!saved.has(k)) {
+          await saveSubscription(deviceId, sub, { app: pkg });
+        }
+        saved.add(`${deviceId}\n${pkg}\n${sub.endpoint}`);
+      }
+      setOn(true);
+      setError(null);
+      return;
+    }
+    if (!enforced && !sub) return; // opt-in in a browser tab
+    if (Notification.permission === "denied") {
+      setOn(false);
+      setError("Notifications are blocked for this app: allow them in the app's settings");
+      return;
+    }
+    if (Notification.permission === "granted") {
+      await saveSubscription(deviceId, await ensureSubscription(), { app: pkg });
+      setOn(true);
+      setError(null);
+      return;
+    }
+    throw new Error("needs-gesture");
+  };
+
   useEffect(() => {
     if (!pushSupported()) return;
+    if (enforced) localStorage.removeItem(optOutKey(deviceId, pkg));
     let cleanup = () => {};
-    void (async () => {
-      let sub = await currentSubscription();
-      if (sub && Notification.permission === "granted") {
-        const k = `${deviceId}\n${pkg}\n${sub.endpoint}`;
-        if (!saved.has(k)) {
-          // The hub drops a subscription the push service calls gone; the
-          // browser keeps it and would never hear anything again. Not known
-          // to the hub: start over with a fresh one (unless switched off).
-          const known = await pushCall("status", deviceId, sub.endpoint)
-            .then((r) => r.json() as Promise<{ subscribed?: boolean }>)
-            .then((r) => r.subscribed === true)
-            .catch(() => true);
-          if (!known) {
-            if (localStorage.getItem(optOutKey(deviceId, pkg)) === "1") return;
-            await sub.unsubscribe().catch(() => false);
-            sub = await ensureSubscription();
-          }
-          await saveSubscription(deviceId, sub, { app: pkg });
-          saved.add(`${deviceId}\n${pkg}\n${sub.endpoint}`);
+    const run = (force: boolean) =>
+      sync(force).catch((err) => {
+        if (err instanceof Error && err.message === "needs-gesture") {
+          // Browsers only show the permission prompt after a user gesture.
+          const onTap = () => {
+            cleanup();
+            void sync(false).catch((e) => setError(e instanceof Error ? e.message : String(e)));
+          };
+          cleanup();
+          window.addEventListener("pointerup", onTap, { once: true, capture: true });
+          window.addEventListener("keydown", onTap, { once: true, capture: true });
+          cleanup = () => {
+            window.removeEventListener("pointerup", onTap, { capture: true });
+            window.removeEventListener("keydown", onTap, { capture: true });
+          };
+        } else {
+          setError(err instanceof Error ? err.message : String(err));
         }
-        setOn(true);
-        return;
-      }
-      if (!isStandalone() || localStorage.getItem(optOutKey(deviceId, pkg)) === "1") return;
-      if (Notification.permission === "denied") return;
-      const subscribe = async () => {
-        await saveSubscription(deviceId, await ensureSubscription(), { app: pkg });
-        setOn(true);
-      };
-      if (Notification.permission === "granted") {
-        await subscribe();
-        return;
-      }
-      // Browsers only show the permission prompt after a user gesture.
-      const onTap = () => {
-        cleanup();
-        void subscribe().catch((err) => setError(err instanceof Error ? err.message : String(err)));
-      };
-      window.addEventListener("pointerup", onTap, { once: true, capture: true });
-      window.addEventListener("keydown", onTap, { once: true, capture: true });
-      cleanup = () => {
-        window.removeEventListener("pointerup", onTap, { capture: true });
-        window.removeEventListener("keydown", onTap, { capture: true });
-      };
-    })().catch(() => {});
-    return () => cleanup();
+      });
+    void run(false);
+    const onVisible = () => {
+      if (enforced && document.visibilityState === "visible") void run(true);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      cleanup();
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [deviceId, pkg]);
 
   if (!pushSupported()) return null;
@@ -80,7 +108,11 @@ export function NotifyToggle({ deviceId, pkg }: { deviceId: string; pkg: string 
     setBusy(true);
     setError(null);
     try {
-      if (on) {
+      if (enforced) {
+        // Always on here: a tap checks (and repairs) the subscription.
+        await sync(true);
+        toast("Notification forwarding is working", "ok");
+      } else if (on) {
         const sub = await currentSubscription();
         if (sub) {
           await pushCall("unsubscribe", deviceId, sub.endpoint);
@@ -89,24 +121,31 @@ export function NotifyToggle({ deviceId, pkg }: { deviceId: string; pkg: string 
         localStorage.setItem(optOutKey(deviceId, pkg), "1");
         setOn(false);
       } else {
-        await saveSubscription(deviceId, await ensureSubscription(), { app: pkg });
         localStorage.removeItem(optOutKey(deviceId, pkg));
+        await saveSubscription(deviceId, await ensureSubscription(), { app: pkg });
         setOn(true);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg);
+      toast(msg, "err");
     } finally {
       setBusy(false);
     }
   };
 
+  const title =
+    error ??
+    (enforced
+      ? on
+        ? "This app's notifications are forwarded (installed app; tap to check)"
+        : "Setting up notification forwarding…"
+      : on
+        ? "Forwarding this app's notifications (tap to stop)"
+        : "Forward this app's notifications");
+
   return (
-    <button
-      class={on ? "btn icon-only active" : "btn icon-only"}
-      title={error ?? (on ? "Forwarding this app's notifications (tap to stop)" : "Forward this app's notifications")}
-      disabled={busy}
-      onClick={() => void toggle()}
-    >
+    <button class={on ? "btn icon-only active" : "btn icon-only"} title={title} disabled={busy} onClick={() => void toggle()}>
       <BellIcon on={on} />
     </button>
   );

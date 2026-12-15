@@ -87,6 +87,31 @@ async function closeFor(d) {
   if (isChromium()) await placeholder();
 }
 
+// An installed remote app always forwards its app's notifications: when the
+// browser replaces the push subscription (expired, rotated by the push
+// service), subscribe again and tell the hub, even with no window open.
+const appScope = self.location.pathname.match(/^\/app\/([^/]+)\/([^/]+)\/sw\.js$/);
+self.addEventListener('pushsubscriptionchange', (e) => {
+  if (!appScope) return;
+  const device = decodeURIComponent(appScope[1]);
+  const app = decodeURIComponent(appScope[2]);
+  e.waitUntil((async () => {
+    let key = e.oldSubscription && e.oldSubscription.options && e.oldSubscription.options.applicationServerKey;
+    if (!key) {
+      const r = await fetch('/api/push/vapid');
+      const b64 = (await r.json()).public_key.replace(/-/g, '+').replace(/_/g, '/');
+      key = Uint8Array.from(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)), (c) => c.charCodeAt(0));
+    }
+    const sub = e.newSubscription ||
+      (await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }));
+    await fetch('/api/push/subscribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ device, subscription: sub.toJSON(), app }),
+    });
+  })().catch(() => {}));
+});
+
 self.addEventListener('push', (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch (_) { d = { body: e.data ? e.data.text() : '' }; }
