@@ -465,6 +465,32 @@ impl DeviceRegistry {
         Err(AdbError::DeviceNotFound(id.to_owned()))
     }
 
+    /// Every online adb serial belonging to a device ID, with its transport kind
+    /// (USB, Wi-Fi, tunnel). Unconfigured devices have just the resolved one.
+    pub async fn transports_for(&self, id: &str) -> Vec<(String, &'static str)> {
+        let live = self.live.read().await;
+        let Some(cfg) = self.configured.get(id) else {
+            return live
+                .iter()
+                .filter(|d| d.is_online() && d.serial == id)
+                .map(|d| (d.serial.clone(), d.transport_kind()))
+                .collect();
+        };
+        live.iter()
+            .filter(|dev| {
+                if let Some((_, port_str)) = dev.serial.rsplit_once(':')
+                    && let Ok(port) = port_str.parse::<u16>()
+                    && self.own_proxy_ports.contains(&port)
+                {
+                    return false;
+                }
+                dev.is_online()
+                    && (dev.matches(&cfg.match_str) || cfg.connect.iter().any(|t| t == &dev.serial))
+            })
+            .map(|d| (d.serial.clone(), d.transport_kind()))
+            .collect()
+    }
+
     pub async fn refresh_once(&self) -> Result<Vec<DeviceView>> {
         let devices = self.adb.list_devices().await?;
         *self.live.write().await = devices.clone();

@@ -31,6 +31,7 @@ use crate::push::{Push, Subscription};
 use crate::scrcpy::{self, ControlEvent, ScrcpyOptions};
 
 mod apps_admin;
+mod device_info;
 
 #[derive(Embed)]
 #[folder = "web/dist"]
@@ -128,6 +129,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/devices/{id}/commands/{cmd_id}",
             post(run_device_command),
         )
+        .route("/api/devices/{id}/info", get(device_info::device_info))
         .route("/api/devices/{id}/lock-state", get(device_lock_state))
         .route("/api/devices/{id}/unlock", post(unlock_device))
         .route("/api/devices/{id}/apps", get(list_apps))

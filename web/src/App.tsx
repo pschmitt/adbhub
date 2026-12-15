@@ -7,6 +7,7 @@ import {
   type AdminRequest,
 } from "./components/AppAdmin";
 import { CommandPalette, PaletteEntry } from "./components/CommandPalette";
+import { DeviceInfo } from "./components/DeviceInfo";
 import { DeclaroidPanel } from "./components/DeclaroidPanel";
 import { InstallSheet } from "./components/InstallSheet";
 import { ConnectModal } from "./components/ConnectModal";
@@ -363,6 +364,13 @@ const MENU_ICONS: Record<string, JSX.Element> = {
     </>
   ),
   play: <path d="m7 4 13 8-13 8z" />,
+  info: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v5" />
+      <path d="M12 8h.01" />
+    </>
+  ),
 };
 
 /** A 16px stroke icon for overflow-menu items. */
@@ -496,6 +504,7 @@ export function App() {
   const [screenVirtual, setScreenVirtual] = useState(false);
   const [showConnect, setShowConnect] = useState(false);
   const [showNotify, setShowNotify] = useState(false);
+  const [infoFor, setInfoFor] = useState<string | null>(null);
   const [showPalette, setShowPalette] = useState(false);
   // Ctrl/Cmd-K anywhere, ahead of the stream and shell (capture phase).
   useEffect(() => {
@@ -757,6 +766,7 @@ export function App() {
         setActiveRemoteApp(null);
         setScreenVirtual((v) => !v);
       }, screenVirtual ? "Virtual" : "Physical");
+      a("info", "Device info", "info", () => setInfoFor(dev.id), undefined, "serial imei mac ip details about");
       a("refresh-apps", "Refresh app list", "refresh", () => {
         setTab("apps");
         void loadApps(dev.id, true);
@@ -868,8 +878,8 @@ export function App() {
             <div class="device-meta">No devices on adb-server.</div>
           )}
           {devices.map((d) => (
+            <div key={d.id} class={d.id === selectedId ? "device-row active" : "device-row"}>
             <button
-              key={d.id}
               class={d.id === selectedId ? "device-item active" : "device-item"}
               onClick={() => selectDevice(d.id)}
             >
@@ -894,6 +904,20 @@ export function App() {
                 </div>
               </div>
             </button>
+            {d.online && (
+              <button
+                class="device-info-btn"
+                title="Device info"
+                aria-label={`Info for ${d.label}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setInfoFor(d.id);
+                }}
+              >
+                <MenuIcon name="info" />
+              </button>
+            )}
+            </div>
           ))}
         </div>
       </aside>
@@ -1120,6 +1144,17 @@ export function App() {
                           <span class="menu-item-icon"><MenuIcon name="play" />{cmd.label}</span>
                         </button>
                       ))}
+                      {selected.online && (
+                        <button
+                          class="menu-item"
+                          onClick={() => {
+                            setInfoFor(selected.id);
+                            setMenuOpen(false);
+                          }}
+                        >
+                          <span class="menu-item-icon"><MenuIcon name="info" />Device info</span>
+                        </button>
+                      )}
                       {selected.connect_targets.length > 0 && (
                         <button
                           class="menu-item"
@@ -1362,6 +1397,14 @@ export function App() {
       {showConnect && <ConnectModal onClose={() => setShowConnect(false)} />}
       {showPalette && (
         <CommandPalette entries={paletteEntries()} onClose={() => setShowPalette(false)} />
+      )}
+      {infoFor && devices.find((d) => d.id === infoFor) && (
+        <DeviceInfo
+          deviceId={infoFor}
+          deviceLabel={devices.find((d) => d.id === infoFor)!.label}
+          avatar={<DeviceAvatar device={devices.find((d) => d.id === infoFor)!} />}
+          onClose={() => setInfoFor(null)}
+        />
       )}
       {showNotify && selected && (
         <NotifySettings
