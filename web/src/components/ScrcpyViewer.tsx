@@ -530,6 +530,7 @@ export function ScrcpyViewer({
   const lastClip = useRef<string | null>(null);
   // Written once the page has the focus again (browsers refuse it before).
   const pendingClip = useRef<string | null>(null);
+  const lastClipCheck = useRef(0);
   const clipFromDeviceRef = useRef((_text: string) => {});
   clipFromDeviceRef.current = (text: string) => {
     if (!clipSyncRef.current || !text || text === lastClip.current) return;
@@ -557,7 +558,8 @@ export function ScrcpyViewer({
       );
       return;
     }
-    if (!navigator.clipboard?.readText || !document.hasFocus()) return;
+    // Firefox asks with a "Paste" popup on every read: there only Ctrl+V.
+    if (!navigator.clipboard?.readText || /Firefox\//.test(navigator.userAgent)) return;
     navigator.clipboard.readText().then(
       (text) => {
         if (!text || text === lastClip.current) return;
@@ -574,11 +576,17 @@ export function ScrcpyViewer({
     const onVisible = () => {
       if (document.visibilityState === "visible") clipToDeviceRef.current();
     };
+    // Copied in this page (e.g. the shell): the clipboard has it a moment later.
+    const onCopy = () => window.setTimeout(() => clipToDeviceRef.current(), 50);
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisible);
+    document.addEventListener("copy", onCopy);
+    document.addEventListener("cut", onCopy);
     return () => {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisible);
+      document.removeEventListener("copy", onCopy);
+      document.removeEventListener("cut", onCopy);
     };
   }, []);
   const toggleClipSync = () => {
@@ -620,6 +628,12 @@ export function ScrcpyViewer({
     if (e.pointerType === "mouse" && (e.button === 2 || (action === 2 && !(e.buttons & 1)))) return;
     if (action === 2 && e.buttons === 0) return;
     if (showTouches) drawTouch(action, e);
+    // A touch on the stream is the moment before pasting on the device, and
+    // a user gesture (Chrome may refuse a clipboard read without one).
+    if (action === 0 && Date.now() - lastClipCheck.current > 1000) {
+      lastClipCheck.current = Date.now();
+      clipToDeviceRef.current();
+    }
     if (action === 0) {
       const el = e.currentTarget as HTMLElement;
       el.focus();
