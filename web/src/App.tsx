@@ -197,6 +197,12 @@ export function App() {
   const [declaroidRunning, setDeclaroidRunning] = useState(false);
   const [showConnect, setShowConnect] = useState(false);
   const [showNotify, setShowNotify] = useState(false);
+  const switchTransport = (id: string, transport: string) =>
+    fetch(`/api/devices/${encodeURIComponent(id)}/transport`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ transport }),
+    });
   const [menuOpen, setMenuOpen] = useState(false);
   const [cmdStatus, setCmdStatus] = useState<{ running: boolean; text: string } | null>(null);
   const [stayAwake, setStayAwake] = useState(
@@ -550,21 +556,12 @@ export function App() {
                 {selected.online &&
                   selected.transports &&
                   selected.transports.length > 1 && (
-                    <div class="segmented" title="Switch active ADB transport">
+                    <div class="segmented transport-switch" title="Switch active ADB transport">
                       {selected.transports.map((t) => (
                         <button
                           key={t}
                           class={selected.transport === t ? "seg-btn active" : "seg-btn"}
-                          onClick={() =>
-                            fetch(
-                              `/api/devices/${encodeURIComponent(selected.id)}/transport`,
-                              {
-                                method: "POST",
-                                headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({ transport: t }),
-                              },
-                            )
-                          }
+                          onClick={() => void switchTransport(selected.id, t)}
                         >
                           <TransportIcon kind={t} />
                           <span>{t}</span>
@@ -596,6 +593,29 @@ export function App() {
                   </button>
                   {menuOpen && (
                     <div class="menu-dropdown">
+                      {/* On phones the transport switch lives here, not in the toolbar. */}
+                      {selected.online && selected.transports && selected.transports.length > 1 && (
+                        <div class="menu-transport">
+                          <div class="menu-label">ADB transport</div>
+                          {selected.transports.map((t) => (
+                            <button
+                              key={t}
+                              class="menu-item"
+                              onClick={() => {
+                                void switchTransport(selected.id, t);
+                                setMenuOpen(false);
+                              }}
+                            >
+                              <span class="menu-item-icon">
+                                <TransportIcon kind={t} />
+                                {t}
+                              </span>
+                              {selected.transport === t && <span class="menu-pill on">Active</span>}
+                            </button>
+                          ))}
+                          <div class="menu-sep" />
+                        </div>
+                      )}
                       {selected.online && (tab === "screen" || activeRemoteApp) && (
                         <>
                           <button

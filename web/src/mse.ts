@@ -1,7 +1,10 @@
 // Fallback H.264 player for browsers without WebCodecs `VideoDecoder`
-// (Firefox for Android): the scrcpy stream is remuxed into fragmented MP4,
-// played through Media Source Extensions in a hidden <video>, and drawn onto
-// the viewer's canvas, so input mapping works exactly as with WebCodecs.
+// (Firefox for Android): the scrcpy stream is remuxed into fragmented MP4 and
+// played through Media Source Extensions in a <video> placed right under the
+// viewer's canvas. The canvas stays transparent on top and keeps the stream's
+// size, so input mapping works exactly as with WebCodecs. (Drawing the video
+// onto the canvas instead gives black frames on Firefox for Android, which
+// cannot read back hardware-decoded video.)
 //
 // Each frame becomes one fragment (moof + mdat). The SourceBuffer runs in
 // `sequence` mode with a fixed frame duration: scrcpy only sends frames when
@@ -235,7 +238,6 @@ export function mseSupported(): boolean {
 
 export class MseDecoder {
   private canvas: HTMLCanvasElement;
-  private ctx: CanvasRenderingContext2D;
   private onError?: (msg: string) => void;
   private video: HTMLVideoElement;
   private mediaSource: MediaSource | null = null;
@@ -248,35 +250,26 @@ export class MseDecoder {
   private needKeyframe = true;
   private seq = 1;
   private decodeTime = 0;
-  private raf = 0;
   private closed = false;
 
   constructor(canvas: HTMLCanvasElement, onError?: (msg: string) => void) {
     this.canvas = canvas;
     this.onError = onError;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("2D canvas context unavailable");
-    this.ctx = ctx;
     const video = document.createElement("video");
     video.muted = true;
     video.playsInline = true;
     video.autoplay = true;
-    // Not display:none: Firefox stops decoding videos it considers
-    // invisible, and the canvas then stays blank. A near-transparent pixel
-    // in the corner still counts as visible.
-    Object.assign(video.style, {
-      position: "fixed",
-      right: "0",
-      bottom: "0",
-      width: "2px",
-      height: "2px",
-      opacity: "0.01",
-      pointerEvents: "none",
+    video.className = "viewer-video";
+    canvas.classList.add("over-video");
+    // Same box as the canvas (both fill the stage, object-fit: contain).
+    canvas.parentElement?.insertBefore(video, canvas);
+    video.addEventListener("resize", () => {
+      if (video.videoWidth > 0 && (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight)) {
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+      }
     });
-    document.body.appendChild(video);
     this.video = video;
-    this.draw = this.draw.bind(this);
-    this.raf = requestAnimationFrame(this.draw);
   }
 
   configure(meta: VideoMeta) {
@@ -379,19 +372,6 @@ export class MseDecoder {
     if (this.video.paused) void this.video.play().catch(() => {});
   }
 
-  private draw() {
-    if (this.closed) return;
-    const v = this.video;
-    if (v.readyState >= 2 && v.videoWidth > 0) {
-      if (this.canvas.width !== v.videoWidth || this.canvas.height !== v.videoHeight) {
-        this.canvas.width = v.videoWidth;
-        this.canvas.height = v.videoHeight;
-      }
-      this.ctx.drawImage(v, 0, 0, this.canvas.width, this.canvas.height);
-    }
-    this.raf = requestAnimationFrame(this.draw);
-  }
-
   feedPacket(buffer: ArrayBuffer) {
     if (this.closed || buffer.byteLength < 12) return;
     const view = new DataView(buffer);
@@ -438,7 +418,7 @@ export class MseDecoder {
 
   close() {
     this.closed = true;
-    cancelAnimationFrame(this.raf);
+    this.canvas.classList.remove("over-video");
     this.reset();
     this.video.remove();
   }
