@@ -248,9 +248,6 @@ pub async fn start_session(
         "audio=false".to_owned(),
         "control=true".to_owned(),
         "video_codec=h264".to_owned(),
-        // Force H.264 Baseline profile (1): zero B-frames (lowest latency) and
-        // universally decoded by Firefox (OpenH264), Chrome, and Android WebCodecs.
-        "video_codec_options=profile=1".to_owned(),
         "send_device_meta=true".to_owned(),
         "send_frame_meta=true".to_owned(),
         "send_dummy_byte=true".to_owned(),
@@ -269,9 +266,11 @@ pub async fn start_session(
         args.push("stay_awake=true".to_owned());
         args.push("power_on=true".to_owned());
     }
-    if opts.start_app.is_some() {
-        let w = opts.width.unwrap_or(1080);
-        let h = opts.height.unwrap_or(2340);
+    if opts.start_app.is_some()
+        && let (Some(w), Some(h)) = (opts.width, opts.height)
+        && w > 0
+        && h > 0
+    {
         let dpi = opts.dpi.unwrap_or(420);
         args.push(format!("new_display={w}x{h}/{dpi}"));
         args.push("display_ime_policy=local".to_owned());

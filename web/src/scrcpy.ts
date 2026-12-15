@@ -90,6 +90,7 @@ export class ScrcpyDecoder {
   private configured = false;
   private configuring = false;
   private hasKeyframe = false;
+  private candidateIdx = 0;
   private pending: Array<{ isKey: boolean; pts: number; nalus: Uint8Array[] }> = [];
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -109,12 +110,17 @@ export class ScrcpyDecoder {
     this.hasKeyframe = false;
     this.configured = false;
     this.configuring = false;
+    this.candidateIdx = 0;
     this.pending = [];
 
     if (!("VideoDecoder" in window)) {
       throw new Error("WebCodecs VideoDecoder is not supported in this browser");
     }
 
+    this.createDecoder();
+  }
+
+  private createDecoder() {
     if (this.decoder && this.decoder.state !== "closed") {
       this.decoder.close();
     }
@@ -132,7 +138,16 @@ export class ScrcpyDecoder {
       },
       error: (err) => {
         console.error("WebCodecs decode error:", err);
-        this.onError?.(`Decoder error: ${err.message}`);
+        // Automatically fall back to next decoder config candidate (e.g. software decode)
+        this.configured = false;
+        this.hasKeyframe = false;
+        this.candidateIdx++;
+        if (this.sps && this.pps && this.candidateIdx < 4) {
+          this.createDecoder();
+          void this.configureFromSpsPps();
+        } else {
+          this.onError?.(`Decoder error: ${err.message}`);
+        }
       },
     });
   }
@@ -148,13 +163,16 @@ export class ScrcpyDecoder {
       { codec, description, optimizeForLatency: true },
       { codec, description, hardwareAcceleration: "prefer-software", optimizeForLatency: true },
       { codec, description, hardwareAcceleration: "prefer-software" },
+      { codec: "avc1.42E028", description, hardwareAcceleration: "prefer-software" },
     ];
 
     try {
-      for (const cfg of candidates) {
+      for (let i = this.candidateIdx; i < candidates.length; i++) {
+        const cfg = candidates[i];
         try {
           const res = await VideoDecoder.isConfigSupported(cfg);
           if (res.supported && this.decoder && this.decoder.state !== "closed") {
+            this.candidateIdx = i;
             this.decoder.configure(cfg);
             this.configured = true;
             this.flushPending();

@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ScrcpyDecoder, VideoMeta } from "../scrcpy";
 
+export type DisplayPreset = "window" | "phone" | "tablet" | "device";
+
 interface Props {
   deviceId: string;
   startApp?: string;
+  displayPreset?: DisplayPreset;
   standalone?: boolean;
   onExitRemoteApp?: () => void;
 }
@@ -15,6 +18,7 @@ interface BeforeInstallPromptEvent extends Event {
 export function ScrcpyViewer({
   deviceId,
   startApp,
+  displayPreset = "window",
   standalone = false,
   onExitRemoteApp,
 }: Props) {
@@ -97,13 +101,24 @@ export function ScrcpyViewer({
     params.set("fps", "60");
     params.set("stay_awake", stayAwake ? "true" : "false");
     if (startApp) {
-      const dpr = Math.min(window.devicePixelRatio || 2, 3);
-      const w = Math.max(480, Math.round(window.innerWidth * dpr) & ~7);
-      const h = Math.max(640, Math.round((window.innerHeight - 46) * dpr) & ~7);
       params.set("start_app", startApp);
-      params.set("width", String(w));
-      params.set("height", String(h));
-      params.set("dpi", String(Math.round(160 * dpr)));
+      if (displayPreset === "phone") {
+        params.set("width", "1080");
+        params.set("height", "2340");
+        params.set("dpi", "420");
+      } else if (displayPreset === "tablet") {
+        params.set("width", "1600");
+        params.set("height", "1000");
+        params.set("dpi", "240");
+      } else if (displayPreset === "window") {
+        const dpr = Math.min(window.devicePixelRatio || 2, 3);
+        const w = Math.max(480, Math.round(window.innerWidth * dpr) & ~7);
+        const h = Math.max(640, Math.round((window.innerHeight - 46) * dpr) & ~7);
+        params.set("width", String(w));
+        params.set("height", String(h));
+        params.set("dpi", String(Math.round(160 * dpr)));
+      }
+      // displayPreset === "device": omit width/height so app opens on the device's real screen
     }
 
     const url = `${proto}//${window.location.host}/api/ws/scrcpy/${encodeURIComponent(deviceId)}?${params.toString()}`;
@@ -139,7 +154,7 @@ export function ScrcpyViewer({
       decoder.close();
       wsRef.current = null;
     };
-  }, [deviceId, startApp, standalone, stayAwake]);
+  }, [deviceId, startApp, displayPreset, standalone, stayAwake]);
 
   const sendControl = (payload: object) => {
     const ws = wsRef.current;

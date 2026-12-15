@@ -1,6 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import { ConnectModal } from "./components/ConnectModal";
-import { ScrcpyViewer } from "./components/ScrcpyViewer";
+import { DisplayPreset, ScrcpyViewer } from "./components/ScrcpyViewer";
 import { ShellPane } from "./components/ShellPane";
 
 interface DeviceCommandView {
@@ -89,6 +89,9 @@ export function App() {
   const [appsLoading, setAppsLoading] = useState(false);
   const [appFilter, setAppFilter] = useState("");
   const [activeRemoteApp, setActiveRemoteApp] = useState<string | null>(null);
+  const [displayPreset, setDisplayPreset] = useState<DisplayPreset>(
+    () => (localStorage.getItem("adbhub.displayPreset") as DisplayPreset) || "phone",
+  );
   const [declaroidLogs, setDeclaroidLogs] = useState<string>("");
   const [declaroidRunning, setDeclaroidRunning] = useState(false);
   const [showConnect, setShowConnect] = useState(false);
@@ -420,9 +423,10 @@ export function App() {
                 </div>
               ) : activeRemoteApp ? (
                 <ScrcpyViewer
-                  key={`${selected.id}:${selected.transport}:${activeRemoteApp}`}
+                  key={`${selected.id}:${selected.transport}:${activeRemoteApp}:${displayPreset}`}
                   deviceId={selected.id}
                   startApp={activeRemoteApp}
+                  displayPreset={displayPreset}
                   onExitRemoteApp={() => setActiveRemoteApp(null)}
                 />
               ) : tab === "screen" ? (
@@ -445,6 +449,27 @@ export function App() {
                       value={appFilter}
                       onInput={(e) => setAppFilter((e.target as HTMLInputElement).value)}
                     />
+                    <div class="segmented" title="Target display size for remote apps">
+                      {(
+                        [
+                          ["phone", "Phone"],
+                          ["tablet", "Tablet"],
+                          ["window", "Window"],
+                          ["device", "Device screen"],
+                        ] as const
+                      ).map(([val, label]) => (
+                        <button
+                          key={val}
+                          class={displayPreset === val ? "seg-btn active" : "seg-btn"}
+                          onClick={() => {
+                            setDisplayPreset(val);
+                            localStorage.setItem("adbhub.displayPreset", val);
+                          }}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
                     <button
                       class="btn"
                       disabled={appsLoading}
