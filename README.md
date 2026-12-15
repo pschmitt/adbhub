@@ -27,7 +27,12 @@ Android), and `declaroid` plans and applies run from the same UI or CLI.
   USB preference and Wi-Fi/tunnel reconnect targets. See [Proxy](docs/proxy.md).
 - **WebCodecs scrcpy UI**: hardware-decoded H.264/H.265 mirroring over
   WebSockets with touch, keyboard, clipboard, and navigation controls, embedded
-  in the binary. See [Architecture](docs/architecture.md).
+  in the binary. Browsers without WebCodecs `VideoDecoder` (Firefox for
+  Android) play H.264 through Media Source Extensions instead (`?decoder=mse`
+  forces that path). See [Architecture](docs/architecture.md).
+- **OIDC sign-in**: optional native OpenID Connect login (code flow with PKCE,
+  group check) for the web UI and API; the local CLI uses an API token the
+  daemon writes to `/run/adbhub/api-token`. See [NixOS](docs/nix.md#sign-in-oidc).
 - **PWA remote apps**: lists launchable apps and icons on each device, opens
   any app in its own scrcpy virtual display, and serves per-app
   `manifest.webmanifest` and badged icons so Android Chrome installs each

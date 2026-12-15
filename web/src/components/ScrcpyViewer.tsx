@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { ScrcpyDecoder, VideoMeta } from "../scrcpy";
+import { createDecoder, VideoMeta } from "../scrcpy";
 
 export type DisplayPreset = "window" | "phone" | "tablet" | "device";
 
@@ -150,7 +150,7 @@ export function ScrcpyViewer({
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const decoder = new ScrcpyDecoder(canvas, (msg) => setStatus(msg));
+    const decoder = createDecoder(canvas, (msg) => setStatus(msg));
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const params = new URLSearchParams();
     params.set("max_size", "1920");

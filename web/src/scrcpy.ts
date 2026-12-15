@@ -1,3 +1,5 @@
+import { MseDecoder } from "./mse";
+
 export interface VideoMeta {
   device_name: string;
   codec: string;
@@ -403,4 +405,21 @@ export class ScrcpyDecoder {
     this.configured = false;
     this.pending = [];
   }
+}
+
+export interface VideoSink {
+  configure(meta: VideoMeta): void;
+  feedPacket(buffer: ArrayBuffer): void;
+  close(): void;
+}
+
+/**
+ * WebCodecs where the browser has `VideoDecoder`; otherwise (Firefox for
+ * Android) the MSE fallback, which remuxes the stream into fragmented MP4.
+ * `?decoder=mse` forces the fallback, for testing it on any browser.
+ */
+export function createDecoder(canvas: HTMLCanvasElement, onError?: (msg: string) => void): VideoSink {
+  const forceMse = new URLSearchParams(window.location.search).get("decoder") === "mse";
+  if ("VideoDecoder" in window && !forceMse) return new ScrcpyDecoder(canvas, onError);
+  return new MseDecoder(canvas, onError);
 }

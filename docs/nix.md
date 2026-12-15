@@ -49,6 +49,35 @@
   `reverseTunnel.port` set.
 - Firewall rules for proxy ports with `openFirewall = true`.
 
+## Sign-in (OIDC)
+
+Without `services.adbhub.oidc.enable` the web UI and API are open to anyone
+who reaches them. With it, every route except `/api/health`, `/auth/oidc/*`
+and the PWA bootstrap files (root manifest, logo, service workers) needs a
+sign-in:
+
+```nix
+services.adbhub.oidc = {
+  enable = true;
+  issuerUrl = "https://id.example.com/oauth2/openid/adbhub";
+  clientId = "adbhub";
+  clientSecretFile = config.sops.secrets."adbhub/oidc-client-secret".path;
+  allowedGroups = [ "adbhub-users" ];
+  allowedHosts = [ "adb.example.com" ];
+};
+```
+
+Register `https://<host>/auth/oidc/callback` for every allowed host at the
+provider; the client must allow PKCE (S256) and, with `allowedGroups`, the
+`groups` scope. The session cookie is signed with a key kept in
+`<cacheDir>/session.key` and lasts `sessionTtlHours` (30 days). `/auth/me`
+names the signed-in user and `/auth/oidc/logout` signs out.
+
+The CLI and TUI send the API token the daemon writes to
+`/run/adbhub/api-token` at every start (mode 0600, readable by
+`services.adbhub.user`); `--token-file`, `ADBHUB_TOKEN_FILE` or `ADBHUB_TOKEN`
+point them elsewhere.
+
 ## Reverse proxy (nginx)
 
 Proxy `/` with WebSocket support and a long read timeout so mirroring streams
