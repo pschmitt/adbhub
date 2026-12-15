@@ -248,7 +248,20 @@ impl Push {
         for (name, value) in &parts.headers {
             req = req.header(name.as_str(), value.as_bytes());
         }
-        Ok(req.send().await?.status().as_u16())
+        let res = req.send().await?;
+        let status = res.status().as_u16();
+        if status == 404 || status == 410 {
+            // Say why the push service dropped it (FCM: "NotRegistered", ...).
+            let why: String = res
+                .text()
+                .await
+                .unwrap_or_default()
+                .chars()
+                .take(200)
+                .collect();
+            warn!(device = %sub.device, app = ?sub.app, status, reason = %why.trim(), "push service says the subscription is gone");
+        }
+        Ok(status)
     }
 
     async fn save(&self, subs: &[Subscription]) -> Result<()> {

@@ -27,12 +27,24 @@ export function NotifyToggle({ deviceId, pkg }: { deviceId: string; pkg: string 
     if (!pushSupported()) return;
     let cleanup = () => {};
     void (async () => {
-      const sub = await currentSubscription();
+      let sub = await currentSubscription();
       if (sub && Notification.permission === "granted") {
         const k = `${deviceId}\n${pkg}\n${sub.endpoint}`;
         if (!saved.has(k)) {
+          // The hub drops a subscription the push service calls gone; the
+          // browser keeps it and would never hear anything again. Not known
+          // to the hub: start over with a fresh one (unless switched off).
+          const known = await pushCall("status", deviceId, sub.endpoint)
+            .then((r) => r.json() as Promise<{ subscribed?: boolean }>)
+            .then((r) => r.subscribed === true)
+            .catch(() => true);
+          if (!known) {
+            if (localStorage.getItem(optOutKey(deviceId, pkg)) === "1") return;
+            await sub.unsubscribe().catch(() => false);
+            sub = await ensureSubscription();
+          }
           await saveSubscription(deviceId, sub, { app: pkg });
-          saved.add(k);
+          saved.add(`${deviceId}\n${pkg}\n${sub.endpoint}`);
         }
         setOn(true);
         return;
