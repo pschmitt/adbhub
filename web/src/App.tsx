@@ -1324,15 +1324,6 @@ export function App() {
                       )}
                       {selected.online && (tab === "screen" || activeRemoteApp) && (
                         <>
-                          <button
-                            class="menu-item"
-                            onClick={() => {
-                              viewerActionsRef.current?.rotate();
-                              setMenuOpen(false);
-                            }}
-                          >
-                            <span class="menu-item-icon"><MenuIcon name="rotate" />Rotate screen</span>
-                          </button>
                           <div class="menu-row" title="Turn the picture to a fixed orientation in this browser; Auto follows the device">
                             <span class="menu-item-icon menu-row-title"><MenuIcon name="rotate" />Orientation</span>
                             <div class="segmented menu-seg">
