@@ -50,6 +50,7 @@ let
       ../Cargo.lock
       ../src
       ../assets/logo.svg
+      ../helper/scrapps-helper.apk
     ];
   };
 in
