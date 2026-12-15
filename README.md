@@ -46,6 +46,10 @@ Android), and `declaroid` plans and applies run from the same UI or CLI.
 - **Declaroid integration**: runs `declaroid devices`, `diff`, and `apply`
   against managed devices and streams plan and apply output to the Web UI and
   CLI. See [Declaroid](docs/declaroid.md).
+- **Settings tab**: quick toggles, sliders and selects for brightness, screen
+  timeout, Wi-Fi, Bluetooth, dark mode, volume, animation scales and more, plus
+  a raw editor for the `system`, `secure` and `global` settings tables, all as
+  the ADB shell user. See [Settings](docs/settings.md).
 - **CLI and TUI**: thin client over the HTTP/WebSocket API for listing devices,
   browsing apps, running declaroid, and monitoring the fleet in a `ratatui`
   terminal dashboard. See [CLI and TUI](docs/cli.md).
@@ -100,6 +104,7 @@ apps as PWAs.
 | [Remote apps](docs/remote-apps.md) | Virtual displays, per-app PWA manifests, Android WebAPK installation |
 | [Notifications](docs/notifications.md) | Helper app, Web Push, per-app and per-device forwarding |
 | [Declaroid](docs/declaroid.md) | Declarative app provisioning integration and streaming logs |
+| [Settings](docs/settings.md) | Settings tab: quick settings, raw settings editor, HTTP endpoints |
 | [CLI and TUI](docs/cli.md) | Subcommands, environment variables, terminal dashboard keybindings |
 | [NixOS](docs/nix.md) | Flake outputs, `services.adbhub` module options, nginx reverse proxy |
 

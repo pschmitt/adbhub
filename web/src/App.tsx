@@ -4,6 +4,7 @@ import { ConnectModal } from "./components/ConnectModal";
 import { BellIcon } from "./components/NotifyToggle";
 import { NotifySettings } from "./components/NotifySettings";
 import { DisplayPreset, ScrcpyViewer, ViewerActions } from "./components/ScrcpyViewer";
+import { SettingsPanel } from "./components/SettingsPanel";
 import { ShellPane } from "./components/ShellPane";
 
 interface DeviceCommandView {
@@ -139,7 +140,7 @@ interface RemoteApp {
   has_icon: boolean;
 }
 
-type Tab = "screen" | "apps" | "shell" | "declaroid";
+type Tab = "screen" | "apps" | "shell" | "declaroid" | "settings";
 
 function parseRemoteAppRoute(): { device: string; pkg: string } | null {
   const m = window.location.pathname.match(/^\/app\/([^/]+)\/([^/]+)\/?$/);
@@ -150,7 +151,7 @@ function parseRemoteAppRoute(): { device: string; pkg: string } | null {
 /** `/device/<id>[/<tab>]`, or `/device/<id>/apps/<pkg>` for an opened remote app. */
 function parseDeviceRoute(): { device: string; tab: Tab; app: string | null } | null {
   const m = window.location.pathname.match(
-    /^\/device\/([^/]+)(?:\/(screen|apps|shell|declaroid)(?:\/([^/]+))?)?\/?$/,
+    /^\/device\/([^/]+)(?:\/(screen|apps|shell|declaroid|settings)(?:\/([^/]+))?)?\/?$/,
   );
   if (!m) return null;
   const tab = (m[2] as Tab | undefined) ?? "screen";
@@ -552,6 +553,15 @@ export function App() {
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
                     <span>Declaroid</span>
                   </button>
+                  <button
+                    role="tab"
+                    aria-selected={tab === "settings"}
+                    class={tab === "settings" ? "seg-btn active" : "seg-btn"}
+                    onClick={() => setTab("settings")}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                    <span>Settings</span>
+                  </button>
                 </div>
               </div>
               <div class="topbar-right">
@@ -794,6 +804,8 @@ export function App() {
                   key={`${selected.id}:${selected.transport}`}
                   deviceId={selected.id}
                 />
+              ) : tab === "settings" ? (
+                <SettingsPanel key={selected.id} deviceId={selected.id} />
               ) : tab === "apps" ? (
                 <div class="stage-scroll">
                   <div class="apps-toolbar">

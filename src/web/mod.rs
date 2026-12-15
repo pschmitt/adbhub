@@ -1,3 +1,5 @@
+mod settings;
+
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -141,6 +143,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(declaroid_modules),
         )
         .route("/api/devices/{id}/declaroid/apply", post(declaroid_apply))
+        .merge(settings::routes())
         // WebSockets
         .route("/api/ws/events", get(ws_events))
         .route("/api/ws/scrcpy/{id}", get(ws_scrcpy))
