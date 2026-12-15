@@ -1,5 +1,16 @@
 .app-tile {
   position: relative;
+  /* Long press opens the app menu, not the browser's image/text menu. */
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.app-menu-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 200px;
 }
 
 .app-tile.selectable {
@@ -48,7 +59,8 @@
   overflow-y: auto;
 }
 
-.app-menu .menu-item.danger {
+.app-menu .menu-item.danger,
+.app-menu .menu-item.danger .menu-item-icon svg {
   color: var(--danger);
 }
 

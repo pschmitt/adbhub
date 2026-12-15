@@ -61,10 +61,32 @@ interface MenuProps {
   onAction: (req: AdminRequest) => void;
   onOpen: () => void;
   pwaHref: string;
+  /** Set to a function that opens the menu at a point (right-click, long press). */
+  openAtRef?: { current: ((x: number, y: number, from: Element) => void) | null };
 }
 
-/** The three-dot menu of an app tile. */
-export function AppTileMenu({ app, onAction, onOpen, pwaHref }: MenuProps) {
+const ICONS: Record<string, string> = {
+  open: "M5 3l14 9-14 9V3z",
+  info: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 16v-4M12 8h.01",
+  pwa: "M12 3v12M7 10l5 5 5-5M5 21h14",
+  stop: "M6 6h12v12H6z",
+  cache: "M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14",
+  data: "M4 7c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 7v10c0 1.7 3.6 3 8 3s8-1.3 8-3V7M9 13l6 4M15 13l-6 4",
+  enable: "M20 6 9 17l-5-5",
+  disable: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM5 5l14 14",
+  uninstall: "M3 6h18M19 6l-1 14H6L5 6M10 11v6M14 11v6M9 6V4h6v2",
+};
+
+function Icon({ name }: { name: keyof typeof ICONS }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d={ICONS[name]} />
+    </svg>
+  );
+}
+
+/** The three-dot (and right-click / long-press) menu of an app tile. */
+export function AppTileMenu({ app, onAction, onOpen, pwaHref, openAtRef }: MenuProps) {
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<Element | null>(null);
@@ -90,6 +112,15 @@ export function AppTileMenu({ app, onAction, onOpen, pwaHref }: MenuProps) {
       scroller?.removeEventListener("scroll", onScroll);
     };
   }, [pos]);
+
+  const openAt = (x: number, y: number, from: Element) => {
+    scrollerRef.current = from.closest(".stage-scroll");
+    const width = 210;
+    const left = Math.max(8, Math.min(x, window.innerWidth - width - 8));
+    const top = Math.max(8, Math.min(y, window.innerHeight - 360));
+    setPos({ top, left });
+  };
+  if (openAtRef) openAtRef.current = openAt;
 
   const toggle = (e: MouseEvent) => {
     e.stopPropagation();
@@ -126,19 +157,20 @@ export function AppTileMenu({ app, onAction, onOpen, pwaHref }: MenuProps) {
           style={{ top: `${pos.top}px`, left: `${pos.left}px` }}
           onClick={(e) => e.stopPropagation()}
         >
-          <button class="menu-item" onClick={() => { setPos(null); onOpen(); }}>Open</button>
-          <button class="menu-item" onClick={() => act("app_info")}>App info (on device)</button>
+          <div class="menu-label app-menu-title">{app.label}</div>
+          <button class="menu-item" onClick={() => { setPos(null); onOpen(); }}><span class="menu-item-icon"><Icon name="open" />Open</span></button>
+          <button class="menu-item" onClick={() => act("app_info")}><span class="menu-item-icon"><Icon name="info" />App info (on device)</span></button>
           <a class="menu-item" href={pwaHref} target="_blank" rel="noreferrer" onClick={() => setPos(null)}>
-            Install as app / PWA
+            <span class="menu-item-icon"><Icon name="pwa" />Install as app / PWA</span>
           </a>
           <div class="menu-sep" />
-          <button class="menu-item" onClick={() => act("force_stop")}>Force stop</button>
-          <button class="menu-item" onClick={() => act("clear_cache")}>Clear cache</button>
-          <button class="menu-item danger" onClick={() => act("clear_data")}>Clear data…</button>
+          <button class="menu-item" onClick={() => act("force_stop")}><span class="menu-item-icon"><Icon name="stop" />Force stop</span></button>
+          <button class="menu-item" onClick={() => act("clear_cache")}><span class="menu-item-icon"><Icon name="cache" />Clear cache</span></button>
+          <button class="menu-item danger" onClick={() => act("clear_data")}><span class="menu-item-icon"><Icon name="data" />Clear data…</span></button>
           <div class="menu-sep" />
-          <button class="menu-item" onClick={() => act("enable")}>Enable</button>
-          <button class="menu-item danger" onClick={() => act("disable")}>Disable…</button>
-          <button class="menu-item danger" onClick={() => act("uninstall")}>Uninstall…</button>
+          <button class="menu-item" onClick={() => act("enable")}><span class="menu-item-icon"><Icon name="enable" />Enable</span></button>
+          <button class="menu-item danger" onClick={() => act("disable")}><span class="menu-item-icon"><Icon name="disable" />Disable…</span></button>
+          <button class="menu-item danger" onClick={() => act("uninstall")}><span class="menu-item-icon"><Icon name="uninstall" />Uninstall…</span></button>
         </div>
       )}
     </>

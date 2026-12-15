@@ -397,6 +397,20 @@ export function App() {
     null,
   );
   const [appsLoading, setAppsLoading] = useState(false);
+  // Per-tile "open the app menu here" hooks, for right-click and long press.
+  const tileMenus = useRef(
+    new Map<string, { current: ((x: number, y: number, from: Element) => void) | null }>(),
+  );
+  const tileMenu = (pkg: string) => {
+    let ref = tileMenus.current.get(pkg);
+    if (!ref) {
+      ref = { current: null };
+      tileMenus.current.set(pkg, ref);
+    }
+    return ref;
+  };
+  // A long press ends with a click on the tile: swallow it.
+  const menuOpenedAt = useRef(0);
   const [appFilter, setAppFilter] = useState("");
   const [selectMode, setSelectMode] = useState(false);
   const [selectedApps, setSelectedApps] = useState<Set<string>>(new Set());
@@ -1053,6 +1067,22 @@ export function App() {
                             ? `app-tile selectable${selectedApps.has(app.package) ? " selected" : ""}`
                             : "app-tile"
                         }
+                        onContextMenu={(e: MouseEvent) => {
+                          if (selectMode) return;
+                          e.preventDefault();
+                          menuOpenedAt.current = Date.now();
+                          tileMenu(app.package).current?.(
+                            e.clientX,
+                            e.clientY,
+                            e.currentTarget as Element,
+                          );
+                        }}
+                        onClickCapture={(e: MouseEvent) => {
+                          if (Date.now() - menuOpenedAt.current < 800) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                          }
+                        }}
                         onClick={
                           selectMode
                             ? () => {
@@ -1073,6 +1103,7 @@ export function App() {
                         ) : (
                           <AppTileMenu
                             app={app}
+                            openAtRef={tileMenu(app.package)}
                             onAction={setAdminRequest}
                             onOpen={() => setActiveRemoteApp(app.package)}
                             pwaHref={`/app/${encodeURIComponent(selected.id)}/${encodeURIComponent(app.package)}/`}
@@ -1092,23 +1123,6 @@ export function App() {
                           <span class="app-name">{app.label}</span>
                           <span class="app-pkg">{app.package}</span>
                         </button>
-                        <div class="app-footer">
-                          <button
-                            class="btn primary"
-                            onClick={() => setActiveRemoteApp(app.package)}
-                          >
-                            Open
-                          </button>
-                          <a
-                            class="btn"
-                            href={`/app/${encodeURIComponent(selected.id)}/${encodeURIComponent(app.package)}/`}
-                            target="_blank"
-                            rel="noreferrer"
-                            title="Open standalone URL to install as Android WebAPK"
-                          >
-                            PWA
-                          </a>
-                        </div>
                       </div>
                     ))}
                   </div>
