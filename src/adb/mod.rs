@@ -151,7 +151,9 @@ impl AdbClient {
         let out = self
             .shell(
                 serial,
-                "dumpsys trust 2>/dev/null | grep -E 'deviceLocked=' | head -n 4; dumpsys window 2>/dev/null | grep -E 'mDreamingLockscreen=|mInputRestricted=|isStatusBarKeyguard=|mShowingLockscreen=' | head -n 8; dumpsys power 2>/dev/null | grep -E 'mWakefulness=|Display Power: state=' | head -n 4",
+                // Only the foreground user ("(current)"): a locked work profile
+                // or private space reports deviceLocked=1 too.
+                "dumpsys trust 2>/dev/null | awk '/deviceLocked=/{if(/\\(current\\)/){print;f=1;exit} if(!first)first=$0} END{if(!f&&first!=\"\")print first}'; dumpsys window 2>/dev/null | grep -E 'mDreamingLockscreen=|mInputRestricted=|isStatusBarKeyguard=|mShowingLockscreen=' | head -n 8; dumpsys power 2>/dev/null | grep -E 'mWakefulness=|Display Power: state=' | head -n 4",
             )
             .await?;
         let locked = out.contains("deviceLocked=1")

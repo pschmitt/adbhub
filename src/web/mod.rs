@@ -511,13 +511,22 @@ async fn unlock_device(State(state): State<Arc<AppState>>, Path(id): Path<String
             .into_response();
     }
 
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    let (locked, screen_on) = state
-        .registry
-        .adb()
-        .lock_state(&dev.serial)
-        .await
-        .unwrap_or((false, true));
+    // The keyguard takes a moment to go away after the PIN: poll for up to
+    // ~3 s instead of reporting a lock screen that is on its way out.
+    let mut state_now = (false, true);
+    for _ in 0..8 {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        state_now = state
+            .registry
+            .adb()
+            .lock_state(&dev.serial)
+            .await
+            .unwrap_or((false, true));
+        if !state_now.0 {
+            break;
+        }
+    }
+    let (locked, screen_on) = state_now;
     Json(json!({ "ok": true, "locked": locked, "screen_on": screen_on })).into_response()
 }
 

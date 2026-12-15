@@ -192,6 +192,8 @@ export function ScrcpyViewer({
       if (res.ok) {
         const data = await res.json();
         setLocked(Boolean(data.locked));
+        // Slow lock screens: look again soon rather than at the next poll.
+        if (data.locked) window.setTimeout(() => void checkLockState(), 2500);
       } else {
         const data = await res.json().catch(() => ({}));
         setStatus(data.error || "Unlock failed");

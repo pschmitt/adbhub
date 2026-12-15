@@ -24,7 +24,7 @@ const INFO_TIMEOUT: Duration = Duration::from_secs(20);
 /// parcel then carries no digits.
 const INFO_SCRIPT: &str = r#"
 echo '@@props'
-for k in ro.product.manufacturer ro.product.model ro.product.name ro.product.device ro.serialno ro.boot.serialno ro.build.version.release ro.build.version.sdk ro.build.version.security_patch ro.build.id ro.build.fingerprint gsm.operator.alpha gsm.sim.operator.alpha; do echo "$k=$(getprop $k)"; done
+for k in ro.product.manufacturer ro.product.model ro.product.name ro.product.device ro.serialno ro.boot.serialno ro.build.version.release ro.build.version.sdk ro.build.version.security_patch ro.build.id ro.build.fingerprint gsm.operator.alpha gsm.sim.operator.alpha ro.radio.noril gsm.version.baseband; do echo "$k=$(getprop $k)"; done
 echo "kernel=$(uname -r)"
 echo "uptime=$(cut -d' ' -f1 /proc/uptime)"
 echo "uid=$(id -u)"
@@ -36,12 +36,21 @@ echo '@@battery'
 dumpsys battery 2>/dev/null
 echo '@@df'
 df -k /data 2>/dev/null
+for v in /storage/*; do case "$v" in */emulated|*/self) ;; *) [ -d "$v" ] && { echo '@@vol'; df -k "$v" 2>/dev/null; } ;; esac; done
 echo '@@ip'
 ip -o addr 2>/dev/null
 echo '@@wifi'
 dumpsys wifi 2>/dev/null | grep -E -m4 'mWifiInfo|[Ff]actory'
 for a in "1 s16 com.android.shell" "1" "3 i32 0 s16 com.android.shell" "3 i32 1 s16 com.android.shell"; do echo '@@call'; service call iphonesubinfo $a 2>/dev/null; done
 "#;
+
+/// The IMEI getters again, as root: only run when the shell user got no
+/// IMEI, the device has a mobile radio and an `su` binary.
+const SU_IMEI_SCRIPT: &str = r#"
+for a in "1 s16 com.android.shell" "1" "3 i32 0 s16 com.android.shell" "3 i32 1 s16 com.android.shell"; do echo '@@call'; su -c "service call iphonesubinfo $a" 2>/dev/null </dev/null; done
+"#;
+
+const SU_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct InfoField {
@@ -149,7 +158,19 @@ pub async fn device_info(State(state): State<Arc<AppState>>, Path(id): Path<Stri
     )
     .await;
     match run {
-        Ok(Ok(out)) => sections = parse_info(&out),
+        Ok(Ok(mut out)) => {
+            if wants_su_imei(&out) {
+                let su = tokio::time::timeout(
+                    SU_TIMEOUT,
+                    state.registry.adb().shell(&dev.serial, SU_IMEI_SCRIPT),
+                )
+                .await;
+                if let Ok(Ok(more)) = su {
+                    out.push_str(&more);
+                }
+            }
+            sections = parse_info(&out);
+        }
         Ok(Err(err)) => error = Some(err.to_string()),
         Err(_) => error = Some("timed out reading device info".to_owned()),
     }
@@ -194,6 +215,41 @@ fn kv_get(kv: &[(String, String)], key: &str) -> Option<String> {
     kv.iter()
         .find(|(k, v)| k == key && !v.is_empty())
         .map(|(_, v)| v.clone())
+}
+
+/// Distinct strings returned by the `service call iphonesubinfo` getters.
+fn call_strings(secs: &[(&str, String)]) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for (name, body) in secs {
+        if *name == "call"
+            && let Some(s) = parse_parcel_string(body)
+            && !found.contains(&s)
+        {
+            found.push(s);
+        }
+    }
+    found
+}
+
+fn is_imei(s: &str) -> bool {
+    s.len() == 15 && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Wi-Fi-only devices have no baseband (or say `ro.radio.noril`): no IMEI.
+fn has_radio(kv: &[(String, String)]) -> bool {
+    let noril =
+        kv_get(kv, "ro.radio.noril").is_some_and(|v| matches!(v.as_str(), "yes" | "true" | "1"));
+    !noril && kv_get(kv, "gsm.version.baseband").is_some()
+}
+
+/// Whether to ask again as root: no IMEI as shell, a radio and an `su`.
+fn wants_su_imei(out: &str) -> bool {
+    let secs = split_sections(out);
+    let kv = parse_key_values(section(&secs, "props"));
+    kv_get(&kv, "uid").as_deref() != Some("0")
+        && kv.iter().any(|(k, v)| k == "su" && v == "1")
+        && has_radio(&kv)
+        && !call_strings(&secs).iter().any(|s| is_imei(s))
 }
 
 fn parse_info(out: &str) -> Vec<InfoSection> {
@@ -259,7 +315,27 @@ fn parse_info(out: &str) -> Vec<InfoSection> {
     );
     device.add("root", "Root", Some(root.to_owned()));
     device.add("battery", "Battery", battery);
-    device.add("storage", "Storage (data)", storage);
+    device.add("storage", "Internal storage", storage);
+    // Removable volumes (SD card, USB drive) under /storage/<fs id>; the
+    // id itself is not shown.
+    let vols: Vec<String> = secs
+        .iter()
+        .filter(|(n, _)| *n == "vol")
+        .filter_map(|(_, b)| parse_df(b))
+        .collect();
+    for (i, v) in vols.iter().enumerate() {
+        let label = if vols.len() == 1 {
+            "SD card / USB storage".to_owned()
+        } else {
+            format!("Removable storage {}", i + 1)
+        };
+        device.fields.push(InfoField {
+            key: "removable_storage",
+            label,
+            value: Some(v.clone()),
+            note: None,
+        });
+    }
     device.add("ram", "RAM", ram);
 
     let wifi = section(&secs, "wifi");
@@ -305,19 +381,8 @@ fn parse_info(out: &str) -> Vec<InfoSection> {
     );
 
     let mut ids = InfoSection::new("identifiers", "Identifiers");
-    let mut found: Vec<String> = Vec::new();
-    for (name, body) in &secs {
-        if *name == "call"
-            && let Some(s) = parse_parcel_string(body)
-            && !found.contains(&s)
-        {
-            found.push(s);
-        }
-    }
-    let imeis: Vec<&String> = found
-        .iter()
-        .filter(|s| s.len() == 15 && s.bytes().all(|b| b.is_ascii_digit()))
-        .collect();
+    let found = call_strings(&secs);
+    let imeis: Vec<&String> = found.iter().filter(|s| is_imei(s)).collect();
     for (i, imei) in imeis.iter().enumerate() {
         let label = if i == 0 {
             "IMEI".to_owned()
@@ -332,7 +397,14 @@ fn parse_info(out: &str) -> Vec<InfoSection> {
         });
     }
     if imeis.is_empty() {
-        ids.note("imei", "IMEI / MEID", "Not readable without root");
+        let why = if !has_radio(&kv) {
+            "None: no mobile radio (Wi-Fi only)"
+        } else if root != "No" {
+            "Not readable, not even as root"
+        } else {
+            "Not readable without root"
+        };
+        ids.note("imei", "IMEI / MEID", why);
     }
     for meid in found
         .iter()
@@ -396,8 +468,9 @@ pub fn parse_df(body: &str) -> Option<String> {
     let total = f[n - 5].parse::<u64>().ok()? * 1024;
     let used = f[n - 4].parse::<u64>().ok()? * 1024;
     let free = f[n - 3].parse::<u64>().ok()? * 1024;
+    let pct = (used * 100).checked_div(total).unwrap_or(0);
     Some(format!(
-        "{} used / {} free (of {})",
+        "{} used / {} free (of {}, {pct}% full)",
         format_bytes(used),
         format_bytes(free),
         format_bytes(total)
@@ -612,7 +685,7 @@ mod tests {
         let df = "Filesystem 1K-blocks Used Available Use% Mounted on\n/dev/block/dm-9 100663296 41943040 58720256 42% /data\n";
         assert_eq!(
             parse_df(df).as_deref(),
-            Some("40.0 GB used / 56.0 GB free (of 96.0 GB)")
+            Some("40.0 GB used / 56.0 GB free (of 96.0 GB, 41% full)")
         );
     }
 
@@ -626,5 +699,46 @@ mod tests {
         let dev = secs.iter().find(|s| s.id == "device").unwrap();
         let root = dev.fields.iter().find(|f| f.key == "root").unwrap();
         assert_eq!(root.value.as_deref(), Some("Yes (su binary present)"));
+    }
+
+    const NO_IMEI: &str = "@@call\nResult: Parcel(fffffffd 00000026 '....')\n";
+    const AN_IMEI: &str = "@@call\nResult: Parcel(00000000 0000000f 00320031 00340033 00360035 00380037 00300039 00320031 00340033 00000035   '........1.2.3.4.5.6.7.8.9.0.1.2.3.4.5.')\n";
+
+    fn note_of(out: &str) -> Option<String> {
+        let secs = parse_info(out);
+        let ids = secs.iter().find(|s| s.id == "identifiers").unwrap();
+        ids.fields[0].note.clone()
+    }
+
+    #[test]
+    fn asks_root_only_with_su_radio_and_no_imei() {
+        let rooted = "@@props\nuid=2000\nsu=1\ngsm.version.baseband=MPSS.TEST\n";
+        assert!(wants_su_imei(&format!("{rooted}{NO_IMEI}")));
+        assert!(!wants_su_imei(&format!("{rooted}{AN_IMEI}")));
+        let unrooted = "@@props\nuid=2000\ngsm.version.baseband=MPSS.TEST\n";
+        assert!(!wants_su_imei(&format!("{unrooted}{NO_IMEI}")));
+        let wifi_only = "@@props\nuid=2000\nsu=1\nro.radio.noril=yes\ngsm.version.baseband=\n";
+        assert!(!wants_su_imei(&format!("{wifi_only}{NO_IMEI}")));
+    }
+
+    #[test]
+    fn imei_notes_explain_why() {
+        let wifi_only = "@@props\nuid=2000\nsu=1\nro.radio.noril=yes\n";
+        assert_eq!(
+            note_of(&format!("{wifi_only}{NO_IMEI}")).as_deref(),
+            Some("None: no mobile radio (Wi-Fi only)")
+        );
+        let rooted = "@@props\nuid=2000\nsu=1\ngsm.version.baseband=MPSS.TEST\n";
+        assert_eq!(
+            note_of(&format!("{rooted}{NO_IMEI}")).as_deref(),
+            Some("Not readable, not even as root")
+        );
+        let unrooted = "@@props\nuid=2000\ngsm.version.baseband=MPSS.TEST\n";
+        assert_eq!(
+            note_of(&format!("{unrooted}{NO_IMEI}")).as_deref(),
+            Some("Not readable without root")
+        );
+        // Root output appended after the shell's: the IMEI is found.
+        assert_eq!(note_of(&format!("{rooted}{NO_IMEI}{AN_IMEI}")), None);
     }
 }
