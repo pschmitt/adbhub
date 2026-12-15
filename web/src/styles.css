@@ -1,4 +1,6 @@
 :root {
+  /* Sidebar brand row and main top bar share one height so their borders line up. */
+  --header-h: 57px;
   --bg: #0e1013;
   --surface: #15181e;
   --surface-2: #1d2129;
@@ -97,7 +99,10 @@ input:focus-visible {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 16px 18px;
+  box-sizing: border-box;
+  height: var(--header-h);
+  flex-shrink: 0;
+  padding: 0 18px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -420,7 +425,9 @@ input:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 18px;
+  box-sizing: border-box;
+  min-height: var(--header-h);
+  padding: 0 18px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   gap: 12px;
