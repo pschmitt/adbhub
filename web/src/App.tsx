@@ -155,6 +155,8 @@ interface RemoteApp {
   has_icon: boolean;
   /** Blocks screenshots: streams black (unless the screenshot module is on). */
   secure?: boolean;
+  system?: boolean;
+  uninstallable?: boolean;
 }
 
 const TABS: PickerOption<Tab>[] = [

@@ -9,7 +9,10 @@ use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
 use super::AppState;
-use crate::apps::admin::{AppActionRequest, run_action, validate};
+use crate::apps::admin::{
+    AppAction, AppActionRequest, run_action, uninstall_blocked_result, validate,
+};
+use crate::apps::system::uninstall_blocked;
 
 pub(super) async fn app_actions(
     State(state): State<Arc<AppState>>,
@@ -29,8 +32,22 @@ pub(super) async fn app_actions(
                 .into_response();
         }
     };
+    let info = if req.action == AppAction::Uninstall {
+        Some(
+            state
+                .apps
+                .system_info(state.registry.adb(), &dev.serial)
+                .await,
+        )
+    } else {
+        None
+    };
     let mut results = Vec::with_capacity(req.packages.len());
     for pkg in &req.packages {
+        if info.as_ref().is_some_and(|i| uninstall_blocked(i, pkg)) {
+            results.push(uninstall_blocked_result(pkg));
+            continue;
+        }
         results.push(run_action(state.registry.adb(), &dev.serial, req.action, pkg).await);
     }
     if req.action.changes_catalog() && results.iter().any(|r| r.ok) {

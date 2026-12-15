@@ -22,6 +22,8 @@ pub enum AppAction {
     ClearCache,
     ClearData,
     Uninstall,
+    /// Remove for the current user only; reversible.
+    UninstallUser,
     Disable,
     Enable,
     AppInfo,
@@ -30,7 +32,10 @@ pub enum AppAction {
 impl AppAction {
     /// Whether the action changes the installed app list.
     pub fn changes_catalog(self) -> bool {
-        matches!(self, Self::Uninstall | Self::Disable | Self::Enable)
+        matches!(
+            self,
+            Self::Uninstall | Self::UninstallUser | Self::Disable | Self::Enable
+        )
     }
 
     /// The device shell command; `package` must already be validated.
@@ -40,6 +45,7 @@ impl AppAction {
             Self::ClearCache => format!("pm clear --cache-only {package}"),
             Self::ClearData => format!("pm clear {package}"),
             Self::Uninstall => format!("pm uninstall {package}"),
+            Self::UninstallUser => format!("pm uninstall -k --user 0 {package}"),
             Self::Disable => format!("pm disable-user --user 0 {package}"),
             Self::Enable => format!("pm enable {package}"),
             Self::AppInfo => format!(
@@ -54,7 +60,9 @@ impl AppAction {
         let out = output.trim();
         match self {
             Self::ForceStop => !out.to_ascii_lowercase().contains("error"),
-            Self::ClearCache | Self::ClearData | Self::Uninstall => out.contains("Success"),
+            Self::ClearCache | Self::ClearData | Self::Uninstall | Self::UninstallUser => {
+                out.contains("Success")
+            }
             Self::Disable => out.contains("new state: disabled"),
             Self::Enable => out.contains("new state: enabled"),
             Self::AppInfo => !out.contains("Error"),
@@ -111,6 +119,16 @@ async fn shell_with_timeout(adb: &AdbClient, serial: &str, cmd: &str) -> Result<
     }
 }
 
+/// Result for a plain uninstall that would fail: a system app on a device
+/// without root.
+pub fn uninstall_blocked_result(package: &str) -> AppActionResult {
+    AppActionResult {
+        package: package.to_string(),
+        ok: false,
+        output: "system app: cannot be uninstalled without root; use \"Remove for user\" (reversible) or Disable".into(),
+    }
+}
+
 /// Run `action` for one package.
 pub async fn run_action(
     adb: &AdbClient,
@@ -118,19 +136,15 @@ pub async fn run_action(
     action: AppAction,
     package: &str,
 ) -> AppActionResult {
-    let mut res = shell_with_timeout(adb, serial, &action.command(package)).await;
-    // `pm uninstall` refuses system apps; fall back to removing them for the
-    // current user only (they stay in the system image and can be restored).
-    if action == AppAction::Uninstall
-        && let Ok(out) = &res
-        && out.contains("DELETE_FAILED_INTERNAL_ERROR")
-    {
-        res = shell_with_timeout(adb, serial, &format!("pm uninstall --user 0 {package}")).await;
-    }
+    let res = shell_with_timeout(adb, serial, &action.command(package)).await;
     let (ok, mut output) = match res {
         Ok(out) => (action.succeeded(&out), out.trim().to_string()),
         Err(err) => (false, err),
     };
+    if !ok && action == AppAction::UninstallUser && output.contains("DELETE_FAILED_INTERNAL_ERROR")
+    {
+        output = format!("this is a core package that Android refuses to remove: {output}");
+    }
     if !ok && action == AppAction::ClearCache {
         let lower = output.to_ascii_lowercase();
         if lower.contains("option") || lower.contains("timed out") {
@@ -192,6 +206,10 @@ mod tests {
         assert_eq!(AppAction::ClearData.command("a.b"), "pm clear a.b");
         assert_eq!(AppAction::Uninstall.command("a.b"), "pm uninstall a.b");
         assert_eq!(
+            AppAction::UninstallUser.command("a.b"),
+            "pm uninstall -k --user 0 a.b"
+        );
+        assert_eq!(
             AppAction::Disable.command("a.b"),
             "pm disable-user --user 0 a.b"
         );
@@ -208,6 +226,8 @@ mod tests {
         assert!(AppAction::ClearData.succeeded("Success\n"));
         assert!(!AppAction::ClearCache.succeeded("Error: Unknown option: --cache-only"));
         assert!(!AppAction::Uninstall.succeeded("Failure [DELETE_FAILED_INTERNAL_ERROR]"));
+        assert!(AppAction::UninstallUser.succeeded("Success"));
+        assert!(!AppAction::UninstallUser.succeeded("Failure [DELETE_FAILED_INTERNAL_ERROR]"));
         assert!(AppAction::Disable.succeeded("Package a.b new state: disabled-user"));
         assert!(AppAction::Enable.succeeded("Package a.b new state: enabled"));
         assert!(!AppAction::Enable.succeeded("Error: Unknown package"));

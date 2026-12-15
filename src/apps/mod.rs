@@ -1,5 +1,6 @@
 pub mod admin;
 pub mod secure;
+pub mod system;
 
 use std::collections::BTreeMap;
 use std::io::Cursor;
@@ -27,6 +28,17 @@ pub struct RemoteApp {
     /// Blocks screenshots, so it streams black (see `secure`).
     #[serde(default)]
     pub secure: bool,
+    /// Preinstalled (`pm list packages -s`); see `system`.
+    #[serde(default)]
+    pub system: bool,
+    /// A plain uninstall can work: false for system apps on a device without
+    /// root. Old caches lack the field, hence the default.
+    #[serde(default = "default_true")]
+    pub uninstallable: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Deserialize)]
@@ -44,6 +56,10 @@ pub struct AppCatalog {
     scrcpy_jar: Option<PathBuf>,
     /// serial -> (screenshot module installed, checked at)
     module_cache: std::sync::Mutex<std::collections::HashMap<String, (bool, std::time::Instant)>>,
+    /// serial -> (system packages, adbd runs as root, checked at)
+    system_cache: std::sync::Mutex<
+        std::collections::HashMap<String, (system::SystemInfo, std::time::Instant)>,
+    >,
 }
 
 impl AppCatalog {
@@ -52,6 +68,7 @@ impl AppCatalog {
             cache_dir,
             scrcpy_jar,
             module_cache: Default::default(),
+            system_cache: Default::default(),
         }
     }
 
@@ -297,6 +314,8 @@ async fn parse_helper_output(out: &str, icons_dir: &Path) -> (Vec<RemoteApp>, us
             label: entry.label,
             has_icon,
             secure: false,
+            system: false,
+            uninstallable: true,
         });
     }
     apps.sort_by_key(|a| a.label.to_lowercase());
@@ -327,6 +346,8 @@ pub fn parse_pm_activities(raw: &str) -> Vec<RemoteApp> {
             activity,
             has_icon: false,
             secure: false,
+            system: false,
+            uninstallable: true,
         })
         .collect();
     apps.sort_by_key(|a| a.label.to_lowercase());

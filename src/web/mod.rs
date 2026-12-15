@@ -826,6 +826,10 @@ async fn list_apps(
                 .apps
                 .mark_private(state.registry.adb(), &id, &dev.serial, &mut apps)
                 .await;
+            state
+                .apps
+                .mark_system(state.registry.adb(), &dev.serial, &mut apps)
+                .await;
             Json(apps).into_response()
         }
         Err(err) => (

@@ -7,6 +7,7 @@ export type AdminAction =
   | "clear_cache"
   | "clear_data"
   | "uninstall"
+  | "uninstall_user"
   | "disable"
   | "enable"
   | "app_info";
@@ -14,7 +15,14 @@ export type AdminAction =
 export interface AdminApp {
   package: string;
   label: string;
+  /** Preinstalled app. */
+  system?: boolean;
+  /** False when a plain uninstall cannot work (system app, device not rooted). */
+  uninstallable?: boolean;
 }
+
+const NOT_UNINSTALLABLE =
+  "System app: cannot be uninstalled without root. Use Remove for user (reversible) or Disable.";
 
 export interface AdminRequest {
   action: AdminAction;
@@ -32,6 +40,7 @@ const TITLES: Record<AdminAction, string> = {
   clear_cache: "Clear cache",
   clear_data: "Clear data",
   uninstall: "Uninstall",
+  uninstall_user: "Remove for user",
   disable: "Disable",
   enable: "Enable",
   app_info: "App info",
@@ -39,8 +48,9 @@ const TITLES: Record<AdminAction, string> = {
 
 const WARNINGS: Partial<Record<AdminAction, string>> = {
   clear_data: "This permanently deletes all data of the apps (accounts, settings, files).",
-  uninstall:
-    "User apps are removed completely. System apps are removed for the current user only.",
+  uninstall: "The apps are removed completely. System apps cannot be uninstalled without root and are skipped.",
+  uninstall_user:
+    "The apps are removed for the current user only. This can be undone with `cmd package install-existing <package>`.",
   disable: "Disabled apps disappear from the launcher and cannot run until enabled again.",
 };
 
@@ -52,6 +62,7 @@ export const BULK_ACTIONS: AdminAction[] = [
   "clear_cache",
   "clear_data",
   "uninstall",
+  "uninstall_user",
   "disable",
 ];
 
@@ -118,7 +129,7 @@ export function AppTileMenu({ app, onAction, onOpen, pwaHref, openAtRef }: MenuP
     scrollerRef.current = from.closest(".stage-scroll");
     const width = 210;
     const left = Math.max(8, Math.min(x, window.innerWidth - width - 8));
-    const top = Math.max(8, Math.min(y, window.innerHeight - 360));
+    const top = Math.max(8, Math.min(y, window.innerHeight - 400));
     setPos({ top, left });
   };
   if (openAtRef) openAtRef.current = openAt;
@@ -131,7 +142,7 @@ export function AppTileMenu({ app, onAction, onOpen, pwaHref, openAtRef }: MenuP
     const r = button.getBoundingClientRect();
     const width = 200;
     const left = Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8));
-    const top = Math.min(r.bottom + 4, Math.max(8, window.innerHeight - 340));
+    const top = Math.min(r.bottom + 4, Math.max(8, window.innerHeight - 380));
     setPos({ top, left });
   };
 
@@ -174,7 +185,19 @@ export function AppTileMenu({ app, onAction, onOpen, pwaHref, openAtRef }: MenuP
           <div class="menu-sep" />
           <button class="menu-item" onClick={() => act("enable")}><span class="menu-item-icon"><Icon name="enable" />Enable</span></button>
           <button class="menu-item danger" onClick={() => act("disable")}><span class="menu-item-icon"><Icon name="disable" />Disable…</span></button>
-          <button class="menu-item danger" onClick={() => act("uninstall")}><span class="menu-item-icon"><Icon name="uninstall" />Uninstall…</span></button>
+          <button
+            class="menu-item danger"
+            disabled={app.uninstallable === false}
+            title={app.uninstallable === false ? NOT_UNINSTALLABLE : undefined}
+            onClick={() => act("uninstall")}
+          ><span class="menu-item-icon"><Icon name="uninstall" />Uninstall…</span></button>
+          {app.system && (
+            <button
+              class="menu-item danger"
+              title="Removes the app for the current user only; reversible with cmd package install-existing"
+              onClick={() => act("uninstall_user")}
+            ><span class="menu-item-icon"><Icon name="uninstall" />Remove for user (reversible)…</span></button>
+          )}
         </div>
           ,
           document.body,
