@@ -160,16 +160,16 @@ export function ScrcpyViewer({
     if (startApp) {
       params.set("start_app", startApp);
     }
-    if startApp || displayPreset !== "device" {
-      if displayPreset === "phone" {
+    if (startApp || displayPreset !== "device") {
+      if (displayPreset === "phone") {
         params.set("width", "1080");
         params.set("height", "2340");
         params.set("dpi", "420");
-      } else if displayPreset === "tablet" {
+      } else if (displayPreset === "tablet") {
         params.set("width", "1600");
         params.set("height", "1000");
         params.set("dpi", "240");
-      } else if displayPreset === "window" {
+      } else if (displayPreset === "window") {
         const dpr = Math.min(window.devicePixelRatio || 2, 3);
         const w = Math.max(480, Math.round(window.innerWidth * dpr) & ~7);
         const h = Math.max(640, Math.round((window.innerHeight - 46) * dpr) & ~7);
