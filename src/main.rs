@@ -14,6 +14,7 @@ mod notify;
 mod proxy;
 mod push;
 mod render;
+mod scan;
 mod scrcpy;
 mod style;
 mod tui;
