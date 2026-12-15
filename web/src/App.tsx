@@ -170,6 +170,8 @@ export function App() {
       <ScrcpyViewer
         deviceId={remoteRoute.device}
         startApp={remoteRoute.pkg}
+        // The app's own display, sized to this screen.
+        displayPreset="window"
         standalone
       />
     );

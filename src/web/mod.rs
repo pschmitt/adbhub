@@ -82,6 +82,29 @@ pub struct AppState {
     pub apps: AppCatalog,
     pub qr_sessions: RwLock<HashMap<String, QrPairSession>>,
     pub push: Arc<Push>,
+    /// One scrcpy stream per device: older devices cannot run two encoders,
+    /// so a new viewer takes the stream over from the previous one.
+    pub streams: std::sync::Mutex<HashMap<String, Arc<StreamSlot>>>,
+}
+
+#[derive(Default)]
+pub struct StreamSlot {
+    /// Held by the running session.
+    running: Arc<tokio::sync::Mutex<()>>,
+    /// The newest viewer's number; older sessions stop when it changes.
+    owner: std::sync::Mutex<Option<tokio::sync::watch::Sender<u64>>>,
+}
+
+impl StreamSlot {
+    /// Claims the stream; returns this viewer's number and a receiver that
+    /// changes when a newer viewer takes over.
+    fn claim(&self) -> (u64, tokio::sync::watch::Receiver<u64>) {
+        let mut owner = self.owner.lock().unwrap();
+        let tx = owner.get_or_insert_with(|| tokio::sync::watch::channel(0).0);
+        let mine = *tx.borrow() + 1;
+        tx.send_replace(mine);
+        (mine, tx.subscribe())
+    }
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -955,6 +978,38 @@ async fn handle_ws_scrcpy(
 ) {
     let (mut ws_tx, mut ws_rx) = socket.split();
 
+    // Take the device's stream over from an older viewer, and wait until
+    // that one's scrcpy-server is gone.
+    let slot = state
+        .streams
+        .lock()
+        .unwrap()
+        .entry(id.clone())
+        .or_default()
+        .clone();
+    let (mine, mut owner) = slot.claim();
+    let _running = match slot.running.clone().try_lock_owned() {
+        Ok(guard) => guard,
+        Err(_) => {
+            info!(%id, "taking the stream over from another viewer");
+            match tokio::time::timeout(Duration::from_secs(8), slot.running.clone().lock_owned())
+                .await
+            {
+                Ok(guard) => {
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    guard
+                }
+                Err(_) => {
+                    warn!(%id, "previous stream did not stop");
+                    return;
+                }
+            }
+        }
+    };
+    if *owner.borrow() != mine {
+        return; // an even newer viewer came along meanwhile
+    }
+
     let dev = match state.registry.resolve(&id).await {
         Ok(d) => d,
         Err(err) => {
@@ -1017,11 +1072,21 @@ async fn handle_ws_scrcpy(
 
     let is_v5 = session.is_v5;
     let mut current_meta = session.meta.clone();
+    let ws_tx = Arc::new(tokio::sync::Mutex::new(ws_tx));
+    let video_tx = ws_tx.clone();
+    let mut video = session.video;
     let video_task = tokio::spawn(async move {
+        let ws_tx = video_tx;
         loop {
-            match scrcpy::read_video_packet(&mut session.video, is_v5).await {
+            match scrcpy::read_video_packet(&mut video, is_v5).await {
                 Ok(scrcpy::VideoPacket::Media(packet)) => {
-                    if ws_tx.send(Message::Binary(packet.into())).await.is_err() {
+                    if ws_tx
+                        .lock()
+                        .await
+                        .send(Message::Binary(packet.into()))
+                        .await
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -1031,7 +1096,12 @@ async fn handle_ws_scrcpy(
                     if let Ok(meta_json) = serde_json::to_string(&json!({
                         "type": "meta",
                         "meta": current_meta,
-                    })) && ws_tx.send(Message::Text(meta_json.into())).await.is_err()
+                    })) && ws_tx
+                        .lock()
+                        .await
+                        .send(Message::Text(meta_json.into()))
+                        .await
+                        .is_err()
                     {
                         break;
                     }
@@ -1044,23 +1114,48 @@ async fn handle_ws_scrcpy(
         }
     });
 
-    while let Some(Ok(msg)) = ws_rx.next().await {
+    let taken_over = loop {
+        let msg = tokio::select! {
+            msg = ws_rx.next() => msg,
+            changed = owner.changed() => {
+                if changed.is_err() || *owner.borrow() != mine {
+                    break true;
+                }
+                continue;
+            }
+        };
+        let Some(Ok(msg)) = msg else { break false };
         match msg {
             Message::Text(text) => {
                 if let Ok(event) = serde_json::from_str::<ControlEvent>(&text)
                     && let Err(err) = scrcpy::send_control(&mut session.control, &event).await
                 {
                     debug!("scrcpy control write failed: {err}");
-                    break;
+                    break false;
                 }
             }
-            Message::Close(_) => break,
+            Message::Close(_) => break false,
             _ => {}
         }
-    }
+    };
 
     video_task.abort();
-    info!(%id, "scrcpy session closed");
+    let _ = video_task.await;
+    if taken_over {
+        let _ = ws_tx
+            .lock()
+            .await
+            .send(Message::Text(
+                json!({ "type": "error", "message": "Opened in another window" })
+                    .to_string()
+                    .into(),
+            ))
+            .await;
+    }
+    // Stop scrcpy-server before the next viewer may start one.
+    drop(session.control);
+    drop(session.server_shell);
+    info!(%id, taken_over, "scrcpy session closed");
 }
 
 async fn ws_shell(
@@ -1199,7 +1294,7 @@ async fn remote_app_manifest(
             "short_name": app_label,
             "start_url": scope,
             "scope": scope,
-            "display": "standalone",
+            "display": "fullscreen",
             "orientation": "portrait",
             "background_color": "#0f172a",
             "theme_color": "#0f172a",

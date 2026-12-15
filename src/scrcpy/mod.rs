@@ -185,7 +185,7 @@ pub struct ScrcpySession {
     /// True when the server uses scrcpy 4+/5.x session packets (bit 63 = session, 62 = config, 61 = keyframe).
     pub is_v5: bool,
     /// Keeping the shell stream open keeps `app_process` alive; dropping it stops scrcpy-server.
-    _server_shell: TcpStream,
+    pub server_shell: TcpStream,
 }
 
 pub enum VideoPacket {
@@ -282,20 +282,66 @@ pub async fn start_session(
         let dpi = opts.dpi.unwrap_or(420);
         args.push(format!("new_display={w}x{h}/{dpi}"));
         args.push("display_ime_policy=local".to_owned());
+        if opts.start_app.is_some() {
+            // A remote app fills its display: no status or navigation bar.
+            args.push("vd_system_decorations=false".to_owned());
+        }
     }
 
     let cmd = args.join(" ");
     info!(%serial, scid = %scid_hex, start_app = ?opts.start_app, "starting scrcpy-server");
-    let server_shell = adb
+    let mut server_shell = adb
         .open_device_service(serial, &format!("shell:{cmd}"))
         .await
         .context("launching scrcpy-server via app_process")?;
 
+    match handshake(adb, serial, &socket_name, opts).await {
+        Ok((meta, video, control, is_v5)) => Ok(ScrcpySession {
+            meta,
+            video,
+            control,
+            is_v5,
+            server_shell,
+        }),
+        Err(err) => {
+            // The server's own output says why it quit (encoder busy, ...).
+            let mut out = vec![0u8; 4096];
+            let mut len = 0;
+            while len < out.len() {
+                match tokio::time::timeout(
+                    Duration::from_millis(500),
+                    server_shell.read(&mut out[len..]),
+                )
+                .await
+                {
+                    Ok(Ok(n)) if n > 0 => len += n,
+                    _ => break,
+                }
+            }
+            let text = String::from_utf8_lossy(&out[..len]);
+            let tail: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+            let tail = tail[tail.len().saturating_sub(6)..].join(" | ");
+            if tail.is_empty() {
+                Err(err)
+            } else {
+                Err(err.context(format!("scrcpy-server: {tail}")))
+            }
+        }
+    }
+}
+
+/// Connects to a launched scrcpy-server and reads its stream header.
+async fn handshake(
+    adb: &AdbClient,
+    serial: &str,
+    socket_name: &str,
+    opts: &ScrcpyOptions,
+) -> Result<(VideoMeta, TcpStream, TcpStream, bool)> {
     // Retry connecting to the abstract socket until scrcpy-server binds it.
     let mut video = None;
     for attempt in 0..40 {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        match adb.open_device_service(serial, &socket_name).await {
+        match adb.open_device_service(serial, socket_name).await {
             Ok(mut stream) => {
                 // scrcpy sends a 1-byte dummy byte on the first accepted connection
                 let mut dummy = [0u8; 1];
@@ -313,7 +359,7 @@ pub async fn start_session(
     let mut video = video.ok_or_else(|| anyhow!("timed out waiting for scrcpy video socket"))?;
 
     let mut control = adb
-        .open_device_service(serial, &socket_name)
+        .open_device_service(serial, socket_name)
         .await
         .context("connecting to scrcpy control socket")?;
 
@@ -365,8 +411,8 @@ pub async fn start_session(
         (w, h, false)
     };
 
-    Ok(ScrcpySession {
-        meta: VideoMeta {
+    Ok((
+        VideoMeta {
             device_name,
             codec,
             width,
@@ -375,8 +421,7 @@ pub async fn start_session(
         video,
         control,
         is_v5,
-        _server_shell: server_shell,
-    })
+    ))
 }
 
 /// Read one scrcpy video packet. In scrcpy 5.x, normalizes media header flags

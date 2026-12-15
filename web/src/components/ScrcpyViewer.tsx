@@ -43,6 +43,10 @@ export function ScrcpyViewer({
   const wsRef = useRef<WebSocket | null>(null);
   const [meta, setMeta] = useState<VideoMeta | null>(null);
   const [status, setStatus] = useState("Connecting...");
+  // The stream ended (closed, or taken over by another window); bumping
+  // `attempt` reconnects, which takes the stream back.
+  const [closed, setClosed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [locked, setLocked] = useState(false);
   const [canUnlock, setCanUnlock] = useState(false);
   const [unlocking, setUnlocking] = useState(false);
@@ -186,8 +190,13 @@ export function ScrcpyViewer({
     ws.binaryType = "arraybuffer";
     wsRef.current = ws;
 
+    setClosed(false);
     ws.onopen = () => setStatus("Starting stream...");
-    ws.onclose = () => setStatus("Disconnected");
+    // Keep an error the server sent (e.g. taken over by another window).
+    ws.onclose = () => {
+      setStatus((s) => (s && s !== "Starting stream..." ? s : "Disconnected"));
+      setClosed(true);
+    };
     ws.onerror = () => setStatus("Connection error");
     ws.onmessage = (ev) => {
       if (typeof ev.data === "string") {
@@ -214,7 +223,7 @@ export function ScrcpyViewer({
       decoder.close();
       wsRef.current = null;
     };
-  }, [deviceId, startApp, displayPreset, standalone, stayAwake]);
+  }, [deviceId, startApp, displayPreset, standalone, stayAwake, attempt]);
 
   const sendControl = (payload: object) => {
     const ws = wsRef.current;
@@ -338,7 +347,23 @@ export function ScrcpyViewer({
 
   return (
     <div ref={wrapRef} class={standalone ? "viewer-wrap standalone" : "viewer-wrap"}>
-      {status && <div class="status-pill">{status}</div>}
+      {status && (
+        <div class="status-pill" style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <span>{status}</span>
+          {closed && (
+            <button
+              class="btn primary"
+              style={{ padding: "3px 10px", fontSize: "0.78rem" }}
+              onClick={() => {
+                setStatus("Connecting...");
+                setAttempt((n) => n + 1);
+              }}
+            >
+              Reconnect
+            </button>
+          )}
+        </div>
+      )}
       {!status && locked && (
         <div class="status-pill" style={{ display: "flex", alignItems: "center", gap: "8px" }}>
           <span>Screen locked</span>

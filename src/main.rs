@@ -205,6 +205,7 @@ async fn run_server(cfg: Config) -> Result<()> {
         apps,
         qr_sessions: Default::default(),
         push: push::Push::load(&cfg.cache_dir)?,
+        streams: Default::default(),
     });
     notify::spawn(state.clone());
 
