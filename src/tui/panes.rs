@@ -1,0 +1,207 @@
+//! The right side of the TUI: the screen, shell and info tabs.
+
+use std::collections::HashMap;
+
+use image::DynamicImage;
+use ratatui::Frame;
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::style::Modifier;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Paragraph};
+use ratatui_image::picker::Picker;
+use ratatui_image::protocol::StatefulProtocol;
+use ratatui_image::{Resize, StatefulImage};
+use tui_term::widget::PseudoTerminal;
+
+use super::screen::fit_rect;
+use super::shell::Shell;
+use super::view::{Focus, Model, Tab, Theme, centered};
+use crate::adb::DeviceView;
+use crate::style::Glyph;
+
+/// A frame of the device screen, ready to draw.
+pub struct ScreenView {
+    pub device: String,
+    pub proto: Option<StatefulProtocol>,
+    /// Pixels of the latest frame: this follows the rotation of the device.
+    pub size: (u32, u32),
+    /// Where the frame was drawn last (cells), for the mouse.
+    pub fit: Rect,
+    /// What to say while there is no frame.
+    pub status: String,
+}
+
+impl ScreenView {
+    pub fn new(device: &str) -> Self {
+        Self {
+            device: device.to_owned(),
+            proto: None,
+            size: (0, 0),
+            fit: Rect::default(),
+            status: "connecting".to_owned(),
+        }
+    }
+}
+
+/// What the panes show; the event loop owns and feeds it.
+#[derive(Default)]
+pub struct Ui {
+    /// Terminal graphics (kitty, sixel, iTerm2) or half blocks, once detected.
+    pub picker: Option<Picker>,
+    pub screen: Option<ScreenView>,
+    pub shells: HashMap<String, Shell>,
+}
+
+impl Ui {
+    pub fn font_size(&self) -> (u16, u16) {
+        self.picker.map_or((8, 16), |p| p.font_size())
+    }
+
+    /// Show a new frame.
+    pub fn set_frame(&mut self, device: &str, img: DynamicImage) {
+        let Some(picker) = self.picker else { return };
+        if let Some(screen) = self.screen.as_mut().filter(|s| s.device == device) {
+            screen.size = (img.width(), img.height());
+            screen.proto = Some(picker.new_resize_protocol(img));
+        }
+    }
+}
+
+pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme, ui: &mut Ui, area: Rect) {
+    let focused = m.focus == Focus::Pane;
+    let mut titles: Vec<Span> = vec![Span::raw(" ")];
+    for (i, tab) in Tab::ALL.iter().enumerate() {
+        if i > 0 {
+            titles.push(Span::styled(" │ ", th.dim()));
+        }
+        let style = if *tab == m.tab {
+            th.accent()
+                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+        } else {
+            th.dim()
+        };
+        titles.push(Span::styled(tab.title(), style));
+    }
+    titles.push(Span::raw(" "));
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(if focused { th.accent() } else { th.dim() })
+        .title(Line::from(titles));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let Some(device) = m.selected_device() else {
+        f.render_widget(
+            centered(vec![Line::styled("No device selected", th.dim())], inner),
+            inner,
+        );
+        return;
+    };
+    match m.tab {
+        Tab::Screen => draw_screen(f, th, ui, device, inner),
+        Tab::Shell => draw_shell(f, th, ui, device, inner),
+        Tab::Info => draw_info(f, m, th, device, inner),
+    }
+}
+
+fn hint_lines<'a>(th: &Theme, title: String, hint: &'a str, inner: Rect) -> Paragraph<'a> {
+    centered(
+        vec![Line::styled(title, th.bold()), Line::styled(hint, th.dim())],
+        inner,
+    )
+}
+
+fn draw_screen(f: &mut Frame<'_>, th: &Theme, ui: &mut Ui, d: &DeviceView, inner: Rect) {
+    let font = ui.font_size();
+    let Some(screen) = ui.screen.as_mut().filter(|s| s.device == d.id) else {
+        f.render_widget(
+            hint_lines(th, d.label.clone(), "Press ⏎ to show the screen", inner),
+            inner,
+        );
+        return;
+    };
+    match screen.proto.as_mut() {
+        Some(proto) => {
+            let fit = fit_rect(inner, screen.size, font);
+            screen.fit = fit;
+            f.render_stateful_widget(
+                StatefulImage::default().resize(Resize::Fit(None)),
+                fit,
+                proto,
+            );
+        }
+        None => {
+            screen.fit = Rect::default();
+            f.render_widget(
+                hint_lines(th, format!("{} {}", d.label, "·"), &screen.status, inner),
+                inner,
+            );
+        }
+    }
+}
+
+fn draw_shell(f: &mut Frame<'_>, th: &Theme, ui: &mut Ui, d: &DeviceView, inner: Rect) {
+    let Some(shell) = ui.shells.get_mut(&d.id) else {
+        f.render_widget(
+            hint_lines(th, d.label.clone(), "Press s to open a shell", inner),
+            inner,
+        );
+        return;
+    };
+    shell.resize(inner.height, inner.width);
+    if let Ok(mut parser) = shell.parser.lock() {
+        parser.set_scrollback(shell.scroll);
+        f.render_widget(PseudoTerminal::new(parser.screen()), inner);
+        parser.set_scrollback(0);
+    }
+    if shell.exited.load(std::sync::atomic::Ordering::Relaxed) {
+        let note = Paragraph::new(Line::styled(" shell ended: s opens a new one ", th.dim()))
+            .alignment(Alignment::Right);
+        let [_, bottom] =
+            Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+        f.render_widget(note, bottom);
+    }
+}
+
+fn draw_info(f: &mut Frame<'_>, m: &Model, th: &Theme, d: &DeviceView, inner: Rect) {
+    let local = m
+        .devices
+        .iter()
+        .position(|x| x.id == d.id)
+        .and_then(|i| m.serials.get(i))
+        .and_then(|s| s.as_deref());
+    let mut rows: Vec<(&str, String)> = vec![
+        ("id", d.id.clone()),
+        ("label", d.label.clone()),
+        ("state", d.state.clone()),
+        ("model", d.model.clone().unwrap_or_default()),
+        ("product", d.product.clone().unwrap_or_default()),
+        ("codename", d.device.clone().unwrap_or_default()),
+        ("kind", d.form_factor.clone()),
+        ("serial", d.serial.clone().unwrap_or_default()),
+        ("transport", d.transport.clone().unwrap_or_default()),
+    ];
+    if let Some(l) = local {
+        rows.push(("local serial", l.to_owned()));
+    }
+    if let Some(p) = d.proxy_port {
+        rows.push(("proxy port", p.to_string()));
+    }
+    if let Some(node) = &d.server {
+        rows.push(("via", node.clone()));
+    }
+    if d.confirm.connect {
+        rows.push(("confirm", format!("{} connect", th.st.icon(Glyph::Lock))));
+    }
+    let lines: Vec<Line> = rows
+        .into_iter()
+        .filter(|(_, v)| !v.trim().is_empty())
+        .map(|(k, v)| {
+            Line::from(vec![
+                Span::styled(format!("{k:<14}"), th.dim()),
+                Span::raw(v),
+            ])
+        })
+        .collect();
+    f.render_widget(Paragraph::new(lines), inner);
+}

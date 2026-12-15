@@ -9,6 +9,7 @@ use ratatui::widgets::{Block, BorderType, Padding, Paragraph};
 use crate::adb::DeviceView;
 use crate::render::{kind_glyph, transport_glyph};
 use crate::style::{Glyph, Style};
+use crate::tui::panes::{self, Ui};
 
 /// What a key press asks the main loop to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,9 +17,60 @@ pub enum Action {
     None,
     Quit,
     Refresh,
+    /// External scrcpy window (`adbhub scrcpy`).
     Scrcpy,
+    /// Full-screen `adb shell`, the TUI stepping aside.
     Shell,
     Connect,
+    /// Show the device screen in the right pane and focus it.
+    OpenScreen,
+    /// Open an embedded shell in the right pane and focus it.
+    OpenShell,
+}
+
+/// The tabs of the right pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tab {
+    #[default]
+    Screen,
+    Shell,
+    Info,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 3] = [Tab::Screen, Tab::Shell, Tab::Info];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Tab::Screen => "Screen",
+            Tab::Shell => "Shell",
+            Tab::Info => "Info",
+        }
+    }
+
+    pub fn next(self) -> Tab {
+        match self {
+            Tab::Screen => Tab::Shell,
+            Tab::Shell => Tab::Info,
+            Tab::Info => Tab::Screen,
+        }
+    }
+}
+
+/// Where the keys go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Focus {
+    #[default]
+    List,
+    Pane,
+}
+
+/// A confirmation (`confirm.connect`) waiting for y or n.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ask {
+    pub action: Action,
+    pub device: String,
+    pub label: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +104,9 @@ pub struct Model {
     pub tick: usize,
     /// Dim text on the right of the header: the hub, or this node and its route.
     pub endpoint: String,
+    pub tab: Tab,
+    pub focus: Focus,
+    pub ask: Option<Ask>,
 }
 
 /// "4 devices · 3 online · 1 via gk4".
@@ -158,9 +213,19 @@ impl Model {
                 Action::None
             }
             KeyCode::Char('r') => Action::Refresh,
-            KeyCode::Enter => Action::Scrcpy,
-            KeyCode::Char('s') => Action::Shell,
+            KeyCode::Enter => Action::OpenScreen,
+            KeyCode::Char('s') => Action::OpenShell,
+            KeyCode::Char('S') => Action::Shell,
+            KeyCode::Char('v') => Action::Scrcpy,
             KeyCode::Char('c') => Action::Connect,
+            KeyCode::Char('i') => {
+                self.tab = Tab::Info;
+                Action::None
+            }
+            KeyCode::Tab => {
+                self.tab = self.tab.next();
+                Action::None
+            }
             _ => Action::None,
         }
     }
@@ -169,12 +234,13 @@ impl Model {
 // ---- looks --------------------------------------------------------------------
 
 /// The palette: one accent, everything secondary dim; monochrome without colors.
+#[derive(Clone, Copy)]
 pub struct Theme {
     pub st: Style,
 }
 
 impl Theme {
-    fn accent(&self) -> Sty {
+    pub fn accent(&self) -> Sty {
         if self.st.color {
             Sty::default().fg(Color::Indexed(111))
         } else {
@@ -182,7 +248,7 @@ impl Theme {
         }
     }
 
-    fn dim(&self) -> Sty {
+    pub fn dim(&self) -> Sty {
         if self.st.color {
             Sty::default().fg(Color::Indexed(245))
         } else {
@@ -190,11 +256,11 @@ impl Theme {
         }
     }
 
-    fn bold(&self) -> Sty {
+    pub fn bold(&self) -> Sty {
         Sty::default().add_modifier(Modifier::BOLD)
     }
 
-    fn selected(&self) -> Sty {
+    pub fn selected(&self) -> Sty {
         if self.st.color {
             Sty::default().bg(Color::Indexed(236))
         } else {
@@ -202,7 +268,7 @@ impl Theme {
         }
     }
 
-    fn color(&self, c: Color) -> Sty {
+    pub fn color(&self, c: Color) -> Sty {
         if self.st.color {
             Sty::default().fg(c)
         } else {
@@ -210,11 +276,11 @@ impl Theme {
         }
     }
 
-    fn icon(&self, g: Glyph) -> &'static str {
+    pub fn icon(&self, g: Glyph) -> &'static str {
         self.st.icon(g)
     }
 
-    fn state(&self, state: &str) -> Sty {
+    pub fn state(&self, state: &str) -> Sty {
         match state {
             "device" | "online" => self.color(Color::Green),
             "offline" => self.color(Color::Red),
@@ -229,7 +295,7 @@ fn width(spans: &[Span<'_>]) -> usize {
 }
 
 /// `left` and `right` on one line of `w` cells.
-fn split_line<'a>(mut left: Vec<Span<'a>>, right: Vec<Span<'a>>, w: usize) -> Vec<Span<'a>> {
+pub fn split_line<'a>(mut left: Vec<Span<'a>>, right: Vec<Span<'a>>, w: usize) -> Vec<Span<'a>> {
     let gap = w.saturating_sub(width(&left) + width(&right)).max(1);
     left.push(Span::raw(" ".repeat(gap)));
     left.extend(right);
@@ -325,14 +391,14 @@ fn device_lines<'a>(
     }
 }
 
-fn centered<'a>(lines: Vec<Line<'a>>, area: Rect) -> Paragraph<'a> {
+pub fn centered<'a>(lines: Vec<Line<'a>>, area: Rect) -> Paragraph<'a> {
     let top = (area.height as usize).saturating_sub(lines.len()) / 2;
     let mut all = vec![Line::raw(""); top];
     all.extend(lines);
     Paragraph::new(all).alignment(Alignment::Center)
 }
 
-fn spinner(th: &Theme, tick: usize) -> &'static str {
+pub fn spinner(th: &Theme, tick: usize) -> &'static str {
     const BRAILLE: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     const ASCII: [&str; 4] = ["|", "/", "-", "\\"];
     if th.st.icons {
@@ -342,7 +408,7 @@ fn spinner(th: &Theme, tick: usize) -> &'static str {
     }
 }
 
-fn hints<'a>(th: &Theme, items: &[(&'a str, &'a str)]) -> Line<'a> {
+pub fn hints<'a>(th: &Theme, items: &[(&'a str, &'a str)]) -> Line<'a> {
     let mut spans = Vec::new();
     for (i, (key, what)) in items.iter().enumerate() {
         if i > 0 {
@@ -355,18 +421,16 @@ fn hints<'a>(th: &Theme, items: &[(&'a str, &'a str)]) -> Line<'a> {
 }
 
 /// Draw the whole screen.
-pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme) {
+pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme, ui: &mut Ui) {
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(th.dim())
         .padding(Padding::new(2, 2, 1, 0));
     let inner = block.inner(f.area());
     f.render_widget(block, f.area());
-    let show_filter = m.filtering || !m.filter.is_empty();
-    let [head, _, filter, list, foot] = Layout::vertical([
+    let [head, _, body, foot] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
-        Constraint::Length(u16::from(show_filter)),
         Constraint::Min(1),
         Constraint::Length(2),
     ])
@@ -387,6 +451,128 @@ pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme) {
     let right = vec![Span::styled(m.endpoint.as_str(), th.dim())];
     f.render_widget(Paragraph::new(Line::from(split_line(left, right, w))), head);
 
+    // Body: the device list on the left, the tabs on the right. A narrow terminal
+    // shows one of them, whichever has the focus.
+    let list_w = (inner.width * 35 / 100).clamp(38, 52);
+    let (list_area, pane_area) = if inner.width >= 84 {
+        let [l, _, r] = Layout::horizontal([
+            Constraint::Length(list_w),
+            Constraint::Length(2),
+            Constraint::Min(20),
+        ])
+        .areas(body);
+        (Some(l), Some(r))
+    } else if m.focus == Focus::Pane {
+        (None, Some(body))
+    } else {
+        (Some(body), None)
+    };
+    if let Some(area) = list_area {
+        draw_list(f, m, th, area);
+    }
+    if let Some(area) = pane_area {
+        panes::draw(f, m, th, ui, area);
+    }
+
+    // Footer: a notice, then the keys.
+    let [note, keys] = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(foot);
+    if let Some(n) = &m.notice {
+        let style = match n.level {
+            Level::Info => th.accent(),
+            Level::Ok => th.color(Color::Green),
+            Level::Err => th.color(Color::Red),
+        };
+        f.render_widget(Paragraph::new(Line::styled(n.text.as_str(), style)), note);
+    }
+    let line = if m.ask.is_some() {
+        hints(th, &[("y", "yes, connect"), ("n", "cancel")])
+    } else if m.filtering {
+        hints(th, &[("↑↓", "navigate"), ("⏎", "accept"), ("esc", "clear")])
+    } else if m.focus == Focus::Pane {
+        match m.tab {
+            Tab::Screen => hints(
+                th,
+                &[
+                    ("click", "tap"),
+                    ("drag", "swipe"),
+                    ("wheel", "scroll"),
+                    ("type", "text"),
+                    ("^H/^B/^S/^P", "home/back/apps/power"),
+                    ("^]", "back to list"),
+                ],
+            ),
+            Tab::Shell => hints(
+                th,
+                &[("shift+pgup/pgdn", "scrollback"), ("^]", "back to list")],
+            ),
+            Tab::Info => hints(th, &[("^]", "back to list"), ("tab", "next tab")]),
+        }
+    } else {
+        hints(
+            th,
+            &[
+                ("↑↓", "navigate"),
+                ("⏎", "screen"),
+                ("s", "shell"),
+                ("S", "full shell"),
+                ("v", "scrcpy"),
+                ("c", "connect"),
+                ("tab", "tabs"),
+                ("/", "filter"),
+                ("q", "quit"),
+            ],
+        )
+    };
+    f.render_widget(Paragraph::new(line), keys);
+
+    if let Some(ask) = &m.ask {
+        draw_ask(f, th, ask);
+    }
+}
+
+/// The confirmation dialog.
+fn draw_ask(f: &mut Frame<'_>, th: &Theme, ask: &Ask) {
+    let area = f.area();
+    let w = 52.min(area.width);
+    let h = 7.min(area.height);
+    let rect = Rect::new(
+        area.x + (area.width - w) / 2,
+        area.y + (area.height - h) / 2,
+        w,
+        h,
+    );
+    f.render_widget(ratatui::widgets::Clear, rect);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(th.accent())
+        .padding(Padding::new(2, 2, 1, 0))
+        .title(Span::styled(
+            th.st.with_icon(Glyph::Lock, " Confirm "),
+            th.accent(),
+        ));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+    let lines = vec![
+        Line::from(vec![
+            Span::raw("Connect to "),
+            Span::styled(ask.label.as_str(), th.bold()),
+            Span::raw("?"),
+        ]),
+        Line::raw(""),
+        hints(th, &[("y", "yes"), ("n", "no")]),
+    ];
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
+/// The filter box and the device rows.
+fn draw_list(f: &mut Frame<'_>, m: &Model, th: &Theme, area: Rect) {
+    let show_filter = m.filtering || !m.filter.is_empty();
+    let [filter, list] = Layout::vertical([
+        Constraint::Length(u16::from(show_filter)),
+        Constraint::Min(1),
+    ])
+    .areas(area);
+    let w = area.width as usize;
     if show_filter {
         let mut spans = vec![
             Span::styled("/ ", th.accent()),
@@ -469,34 +655,6 @@ pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme) {
         let shown: Vec<Line> = lines.into_iter().skip(offset).collect();
         f.render_widget(Paragraph::new(shown), list);
     }
-
-    // Footer: a notice, then the keys.
-    let [note, keys] = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(foot);
-    if let Some(n) = &m.notice {
-        let style = match n.level {
-            Level::Info => th.accent(),
-            Level::Ok => th.color(Color::Green),
-            Level::Err => th.color(Color::Red),
-        };
-        f.render_widget(Paragraph::new(Line::styled(n.text.as_str(), style)), note);
-    }
-    let line = if m.filtering {
-        hints(th, &[("↑↓", "navigate"), ("⏎", "accept"), ("esc", "clear")])
-    } else {
-        hints(
-            th,
-            &[
-                ("↑↓", "navigate"),
-                ("⏎", "scrcpy"),
-                ("s", "shell"),
-                ("c", "connect"),
-                ("/", "filter"),
-                ("r", "refresh"),
-                ("q", "quit"),
-            ],
-        )
-    };
-    f.render_widget(Paragraph::new(line), keys);
 }
 
 #[cfg(test)]
@@ -525,7 +683,9 @@ mod tests {
 
     fn render(m: &Model, st: Style, w: u16, h: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal.draw(|f| draw(f, m, &Theme { st })).unwrap();
+        terminal
+            .draw(|f| draw(f, m, &Theme { st }, &mut Ui::default()))
+            .unwrap();
         dump(&terminal)
     }
 
@@ -575,7 +735,7 @@ mod tests {
                 color: false,
                 icons: false,
             },
-            90,
+            150,
             26,
         );
         for want in [
@@ -588,7 +748,9 @@ mod tests {
             "usb",
             "127.0.0.1:55556",
             "via gk4",
-            "↑↓ navigate · ⏎ scrcpy · s shell · c connect · / filter · r refresh · q quit",
+            "↑↓ navigate · ⏎ screen · s shell · S full shell · v scrcpy · c connect · tab tabs · / filter · q quit",
+            "Screen │ Shell │ Info",
+            "Press ⏎ to show the screen",
         ] {
             assert!(out.contains(want), "missing {want:?}\n{out}");
         }
@@ -609,7 +771,7 @@ mod tests {
                 color: false,
                 icons: true,
             },
-            90,
+            150,
             26,
         );
         for g in [
@@ -671,8 +833,10 @@ mod tests {
         assert_eq!(m.handle_key(key(KeyCode::Esc)), Action::None);
         assert!(m.filter.is_empty());
         assert_eq!(m.handle_key(key(KeyCode::Esc)), Action::Quit);
-        assert_eq!(m.handle_key(key(KeyCode::Char('s'))), Action::Shell);
-        assert_eq!(m.handle_key(key(KeyCode::Enter)), Action::Scrcpy);
+        assert_eq!(m.handle_key(key(KeyCode::Char('s'))), Action::OpenShell);
+        assert_eq!(m.handle_key(key(KeyCode::Char('S'))), Action::Shell);
+        assert_eq!(m.handle_key(key(KeyCode::Char('v'))), Action::Scrcpy);
+        assert_eq!(m.handle_key(key(KeyCode::Enter)), Action::OpenScreen);
         assert_eq!(m.handle_key(key(KeyCode::Char('c'))), Action::Connect);
         // Navigation wraps.
         m.handle_key(key(KeyCode::Up));
@@ -700,27 +864,31 @@ mod tests {
     #[test]
     fn colored_render_uses_the_accent_and_state_colors() {
         let m = model();
-        let mut terminal = Terminal::new(TestBackend::new(90, 26)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(150, 26)).unwrap();
         let th = Theme {
             st: Style {
                 color: true,
                 icons: true,
             },
         };
-        terminal.draw(|f| draw(f, &m, &th)).unwrap();
+        terminal
+            .draw(|f| draw(f, &m, &th, &mut Ui::default()))
+            .unwrap();
         let buf = terminal.backend().buffer();
         let fg: Vec<Color> = buf.content().iter().map(|c| c.fg).collect();
         assert!(fg.contains(&Color::Indexed(111)), "accent");
         assert!(fg.contains(&Color::Green) && fg.contains(&Color::Red));
         // Monochrome uses no colors at all.
-        let mut terminal = Terminal::new(TestBackend::new(90, 26)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(150, 26)).unwrap();
         let th = Theme {
             st: Style {
                 color: false,
                 icons: true,
             },
         };
-        terminal.draw(|f| draw(f, &m, &th)).unwrap();
+        terminal
+            .draw(|f| draw(f, &m, &th, &mut Ui::default()))
+            .unwrap();
         assert!(
             terminal
                 .backend()
@@ -729,5 +897,76 @@ mod tests {
                 .iter()
                 .all(|c| c.fg == Color::Reset && c.bg == Color::Reset)
         );
+    }
+
+    #[test]
+    fn right_pane_tabs_info_and_focus_hints() {
+        let plain = Style::plain();
+        let mut m = model();
+        m.tab = Tab::Shell;
+        let out = render(&m, plain, 150, 26);
+        assert!(out.contains("Press s to open a shell"), "{out}");
+        m.tab = Tab::Info;
+        let out = render(&m, plain, 150, 26);
+        for want in ["serial", "zf10-serial", "PIXEL", "usb"] {
+            assert!(out.contains(want), "{want}\n{out}");
+        }
+        m.tab = Tab::Screen;
+        m.focus = Focus::Pane;
+        let out = render(&m, plain, 150, 26);
+        assert!(
+            out.contains("click tap · drag swipe · wheel scroll"),
+            "{out}"
+        );
+        assert!(out.contains("^] back to list"), "{out}");
+        m.tab = Tab::Shell;
+        assert!(render(&m, plain, 150, 26).contains("shift+pgup/pgdn scrollback"));
+    }
+
+    #[test]
+    fn narrow_terminals_show_one_side() {
+        let mut m = model();
+        let out = render(&m, Style::plain(), 70, 24);
+        assert!(out.contains("zf10") && !out.contains("Screen │"), "{out}");
+        m.focus = Focus::Pane;
+        let out = render(&m, Style::plain(), 70, 24);
+        assert!(out.contains("Screen │") && !out.contains("LOCAL"), "{out}");
+    }
+
+    #[test]
+    fn confirm_dialog_and_tab_keys() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut m = model();
+        m.ask = Some(Ask {
+            action: Action::OpenScreen,
+            device: "p11".into(),
+            label: "Pixel 11".into(),
+        });
+        let out = render(&m, Style::plain(), 150, 26);
+        assert!(
+            out.contains("Connect to Pixel 11?") && out.contains("y yes · n no"),
+            "{out}"
+        );
+        let mut m = model();
+        let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
+        assert_eq!(m.handle_key(tab), Action::None);
+        assert_eq!(m.tab, Tab::Shell);
+        m.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+        assert_eq!(m.tab, Tab::Info);
+    }
+
+    #[test]
+    fn layout_dump() {
+        let out = render(
+            &model(),
+            Style {
+                color: false,
+                icons: true,
+            },
+            150,
+            24,
+        );
+        println!("{out}");
+        assert!(out.lines().count() == 24);
     }
 }

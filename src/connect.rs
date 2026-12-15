@@ -354,8 +354,17 @@ impl Session {
         })
     }
 
+    /// `adb` as a command that talks to this host's adb server.
+    pub fn adb_command(&self) -> tokio::process::Command {
+        let mut command = tokio::process::Command::new(&self.tools.adb);
+        for (k, v) in self.adb_env() {
+            command.env(k, v);
+        }
+        command
+    }
+
     /// Environment that points `adb` and `scrcpy` at the right adb server.
-    fn adb_env(&self) -> Vec<(&'static str, String)> {
+    pub fn adb_env(&self) -> Vec<(&'static str, String)> {
         let mut env = Vec::new();
         if let Some(adb) = self.tools.explicit_adb() {
             env.push(("ADB", adb.to_owned()));

@@ -69,19 +69,40 @@ for shells and setups where the dynamic one does not fit.
 
 ## TUI
 
-A device picker with two-line rows: the label, state dot and transport on the first
-line, and model, serial, the local relay serial (on a node) and `via <node>` on the
-second. Devices are grouped into `LOCAL` and one `VIA <node>` section per node, and
-`confirm` devices show a lock. It reads the hub, or the local socket on a node, and
-refreshes every five seconds. It follows `--color` and `--icons`.
+The device list is on the left (rows grouped into `LOCAL` and one `VIA <node>`
+section per node, a lock on `confirm` devices), tabs on the right: **Screen**,
+**Shell** and **Info**. It reads the hub, or the local socket on a node, refreshes
+every five seconds and follows `--color` and `--icons`. Every device is reached
+through this host's adb server, resolved like `adbhub connect` (local USB or tcp, or
+the node's relay), so the hub and a node behave alike. A `confirm.connect` device
+asks once per run in a dialog.
+
+In the list:
 
 - `up` / `down` (or `j` / `k`): move the selection
-- `enter`: `scrcpy` the device, `s`: `shell`, `c`: `connect`. The TUI steps aside
-  while the command runs and comes back afterwards; confirmations are asked in the
-  terminal, as on the command line
-- `/`: filter by id, label or model (fuzzy); `enter` accepts, `esc` clears
-- `r`: refresh
-- `q`, `esc` or `Ctrl-c`: quit
+- `enter`: show the device's screen in the Screen tab and focus it
+- `s`: open an embedded shell in the Shell tab and focus it; `S`: a full-screen
+  `adb shell` (the TUI steps aside, as a fallback for odd terminals)
+- `v`: an external scrcpy window (`adbhub scrcpy`); `c`: `adbhub connect`
+- `tab` / `i`: switch tab; `/`: filter (same matching as a `DEVICE` argument),
+  `enter` accepts, `esc` clears; `r`: refresh; `q`, `esc` or `Ctrl-c`: quit
+
+In a focused pane, `Ctrl-]` (or `F12`) goes back to the list.
+
+- **Screen**: `adb exec-out screencap -p` at up to four frames a second, drawn with
+  kitty, sixel or iTerm2 graphics when the terminal supports them (else half
+  blocks), fitted to the pane with the aspect ratio kept. The mouse works on it:
+  click taps, drag swipes, the wheel scrolls. Typed text is sent with `input text`
+  (batched), Enter, Backspace, arrows and Tab as key events, `Esc` is Back. `Ctrl-H`
+  Home, `Ctrl-B` Back, `Ctrl-S` app switcher, `Ctrl-P` power; `F1` to `F4` the same,
+  `F5` / `F6` volume up and down. Input goes through one persistent `adb shell`.
+- **Shell**: `adb shell` in a PTY, drawn by a VT100 emulator, with all keys
+  forwarded, resizing and `Shift-PgUp` / `Shift-PgDn` scrollback. One shell is kept
+  per device while the TUI runs.
+- **Info**: the device's fields.
+
+Real-time video (scrcpy's H.264 stream) is not used yet; the screen is a stream of
+screenshots.
 
 ## Confirmations
 

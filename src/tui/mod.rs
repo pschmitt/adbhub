@@ -1,26 +1,49 @@
-//! `adbhub tui`: a device picker for the hub or, on a node, for the local socket.
+//! `adbhub tui`: a device picker for the hub or, on a node, for the local socket,
+//! with the device's screen and an embedded shell next to it.
+//!
+//! Every device is reached through this host's adb server, resolved the way
+//! `adbhub connect` does (local USB or tcp, or the node's relay), so the hub and a
+//! node behave the same.
 
+mod panes;
+mod screen;
+mod shell;
 mod view;
 
+use std::collections::HashSet;
 use std::io;
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
-use crossterm::event::{self, Event, KeyEventKind};
+use anyhow::{Context, Result};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
+use image::DynamicImage;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use ratatui_image::picker::Picker;
+use tokio::io::AsyncWriteExt;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 
 use crate::cli::HubClient;
 use crate::connect::{Session, Tools};
 use crate::style::Style;
-use view::{Action, Level, Model, Theme};
+use panes::{ScreenView, Ui};
+use screen::{Gesture, Input, coalesce, key_input};
+use shell::{Shell, encode_key};
+use view::{Action, Ask, Focus, Level, Model, Tab, Theme};
 
 const REFRESH_EVERY: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
+/// At most four frames a second; slower when `screencap` is.
+const FRAME_EVERY: Duration = Duration::from_millis(250);
 
 type Term = Terminal<CrosstermBackend<io::Stdout>>;
 
@@ -48,52 +71,408 @@ async fn refresh(client: &HubClient, tools: &Tools, m: &mut Model) {
 
 fn suspend(terminal: &mut Term) -> Result<()> {
     disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    execute!(
+        terminal.backend_mut(),
+        DisableMouseCapture,
+        LeaveAlternateScreen
+    )?;
     terminal.show_cursor()?;
     Ok(())
 }
 
 fn resume(terminal: &mut Term) -> Result<()> {
     enable_raw_mode()?;
-    execute!(terminal.backend_mut(), EnterAlternateScreen)?;
+    execute!(
+        terminal.backend_mut(),
+        EnterAlternateScreen,
+        EnableMouseCapture
+    )?;
     terminal.clear()?;
     Ok(())
 }
 
-/// Run `connect`, `scrcpy` or `shell` for the selected device with the terminal
-/// handed back, as the same code paths the CLI commands use.
-async fn run_action(
-    terminal: &mut Term,
-    client: &HubClient,
-    tools: &Tools,
-    action: Action,
-    name: &str,
-) -> Result<(Level, String)> {
-    suspend(terminal)?;
-    let result = async {
-        let session = Session::new(client.clone(), tools.clone(), false).await?;
-        match action {
-            Action::Connect => session
-                .connect(name)
-                .await
-                .map(|serial| format!("connected {name} ({serial})")),
-            Action::Scrcpy => session
-                .scrcpy(name, &[], false)
-                .await
-                .map(|code| format!("scrcpy for {name} ended ({code})")),
-            Action::Shell => session
-                .shell_status(name, &[])
-                .await
-                .map(|code| format!("shell on {name} ended ({code})")),
-            _ => Ok(String::new()),
+/// What the screen grabber sends.
+enum FrameMsg {
+    Image(DynamicImage),
+    Error(String),
+}
+
+/// `adb exec-out screencap -p` in a loop, at most four frames a second.
+async fn grab_frames(
+    adb: String,
+    env: Vec<(String, String)>,
+    serial: String,
+    tx: mpsc::UnboundedSender<FrameMsg>,
+) {
+    loop {
+        let started = Instant::now();
+        let output = tokio::process::Command::new(&adb)
+            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .args(["-s", &serial, "exec-out", "screencap", "-p"])
+            .stdin(Stdio::null())
+            .output()
+            .await;
+        let msg = match output {
+            Ok(out) if out.status.success() => {
+                match tokio::task::spawn_blocking(move || image::load_from_memory(&out.stdout))
+                    .await
+                {
+                    Ok(Ok(img)) => FrameMsg::Image(img),
+                    _ => FrameMsg::Error("cannot decode the screenshot".to_owned()),
+                }
+            }
+            Ok(out) => FrameMsg::Error(
+                String::from_utf8_lossy(&out.stderr)
+                    .trim()
+                    .lines()
+                    .next()
+                    .unwrap_or("screencap failed")
+                    .to_owned(),
+            ),
+            Err(err) => FrameMsg::Error(format!("running {adb}: {err}")),
+        };
+        let failed = matches!(msg, FrameMsg::Error(_));
+        if tx.send(msg).is_err() {
+            return;
+        }
+        let pause = if failed {
+            Duration::from_secs(2)
+        } else {
+            FRAME_EVERY.saturating_sub(started.elapsed())
+        };
+        tokio::time::sleep(pause).await;
+    }
+}
+
+/// A persistent `adb shell` that `input` commands are written to, so a tap does not
+/// pay for starting `adb` each time.
+struct InputShell {
+    child: tokio::process::Child,
+    stdin: tokio::process::ChildStdin,
+}
+
+impl InputShell {
+    fn spawn(session: &Session, serial: &str) -> Result<Self> {
+        let mut child = session
+            .adb_command()
+            .args(["-s", serial, "shell"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .context("starting adb shell for input")?;
+        let stdin = child.stdin.take().context("no stdin")?;
+        Ok(Self { child, stdin })
+    }
+
+    async fn send(&mut self, input: &Input) -> Result<()> {
+        self.stdin
+            .write_all(format!("{}\n", input.command()).as_bytes())
+            .await?;
+        self.stdin.flush().await?;
+        Ok(())
+    }
+}
+
+impl Drop for InputShell {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill();
+    }
+}
+
+/// The device the panes are connected to.
+struct Live {
+    device: String,
+    serial: String,
+    session: Session,
+    input: Option<InputShell>,
+    grabber: Option<JoinHandle<()>>,
+    frames: mpsc::UnboundedReceiver<FrameMsg>,
+    frame_tx: mpsc::UnboundedSender<FrameMsg>,
+}
+
+impl Live {
+    fn stop_grabber(&mut self) {
+        if let Some(handle) = self.grabber.take() {
+            handle.abort();
         }
     }
-    .await;
-    resume(terminal)?;
-    Ok(match result {
-        Ok(text) => (Level::Ok, text),
-        Err(err) => (Level::Err, format!("{err:#}")),
-    })
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.stop_grabber();
+    }
+}
+
+struct App {
+    client: HubClient,
+    tools: Tools,
+    theme: Theme,
+    m: Model,
+    ui: Ui,
+    live: Option<Live>,
+    /// Devices whose `confirm.connect` was answered yes in this run.
+    confirmed: HashSet<String>,
+    gesture: Gesture,
+    dirty: bool,
+}
+
+impl App {
+    fn draw(&mut self, terminal: &mut Term) -> Result<()> {
+        terminal.draw(|f| view::draw(f, &self.m, &self.theme, &mut self.ui))?;
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// Reach `name` through this host's adb server, like `adbhub connect`.
+    async fn connect(&mut self, name: &str) -> Result<()> {
+        if self.live.as_ref().is_some_and(|l| l.device == name) {
+            return Ok(());
+        }
+        // A confirmation was answered in the dialog already (or was not needed).
+        let session = Session::new(self.client.clone(), self.tools.clone(), true).await?;
+        let serial = session.connect(name).await?;
+        let (frame_tx, frames) = mpsc::unbounded_channel();
+        self.ui.screen = None;
+        self.live = Some(Live {
+            device: name.to_owned(),
+            serial,
+            session,
+            input: None,
+            grabber: None,
+            frames,
+            frame_tx,
+        });
+        Ok(())
+    }
+
+    /// Show the screen or open a shell for `name` in the right pane.
+    async fn open(&mut self, terminal: &Term, name: &str, action: Action) -> Result<()> {
+        self.connect(name).await?;
+        let live = self.live.as_mut().context("not connected")?;
+        match action {
+            Action::OpenScreen => {
+                self.m.tab = Tab::Screen;
+                if self.ui.screen.as_ref().is_none_or(|s| s.device != name) {
+                    self.ui.screen = Some(ScreenView::new(name));
+                }
+                if live.grabber.is_none() {
+                    let env = live
+                        .session
+                        .adb_env()
+                        .into_iter()
+                        .map(|(k, v)| (k.to_owned(), v))
+                        .collect();
+                    live.grabber = Some(tokio::spawn(grab_frames(
+                        live.session.tools.adb.clone(),
+                        env,
+                        live.serial.clone(),
+                        live.frame_tx.clone(),
+                    )));
+                }
+            }
+            Action::OpenShell => {
+                self.m.tab = Tab::Shell;
+                let running = self
+                    .ui
+                    .shells
+                    .get(name)
+                    .is_some_and(|s| !s.exited.load(std::sync::atomic::Ordering::Relaxed));
+                if !running {
+                    let size = terminal.size()?;
+                    let env = live.session.adb_env();
+                    let shell = Shell::spawn(
+                        &live.session.tools.adb,
+                        &env,
+                        &["-s", &live.serial, "shell"],
+                        size.height.saturating_sub(8).max(5),
+                        size.width.saturating_sub(50).max(20),
+                    )?;
+                    self.ui.shells.insert(name.to_owned(), shell);
+                }
+            }
+            _ => {}
+        }
+        self.m.focus = Focus::Pane;
+        Ok(())
+    }
+
+    /// `connect`, `scrcpy` or a full-screen `shell` with the terminal handed back.
+    async fn run_external(
+        &mut self,
+        terminal: &mut Term,
+        action: Action,
+        name: &str,
+    ) -> Result<(Level, String)> {
+        suspend(terminal)?;
+        let result = async {
+            let session = Session::new(self.client.clone(), self.tools.clone(), true).await?;
+            match action {
+                Action::Connect => session
+                    .connect(name)
+                    .await
+                    .map(|serial| format!("connected {name} ({serial})")),
+                Action::Scrcpy => session
+                    .scrcpy(name, &[], false)
+                    .await
+                    .map(|code| format!("scrcpy for {name} ended ({code})")),
+                _ => session
+                    .shell_status(name, &[])
+                    .await
+                    .map(|code| format!("shell on {name} ended ({code})")),
+            }
+        }
+        .await;
+        resume(terminal)?;
+        Ok(match result {
+            Ok(text) => (Level::Ok, text),
+            Err(err) => (Level::Err, format!("{err:#}")),
+        })
+    }
+
+    /// Run `action` for the selected device, asking first when it needs a yes.
+    async fn act(&mut self, terminal: &mut Term, action: Action) -> Result<()> {
+        let Some(device) = self.m.selected_device() else {
+            return Ok(());
+        };
+        let name = device.id.clone();
+        let label = device.label.clone();
+        if device.confirm.connect && !self.confirmed.contains(&name) {
+            self.m.ask = Some(Ask {
+                action,
+                device: name,
+                label,
+            });
+            return Ok(());
+        }
+        match action {
+            Action::OpenScreen | Action::OpenShell => {
+                self.m.notify(Level::Info, format!("connecting {label}"));
+                self.draw(terminal)?;
+                match self.open(terminal, &name, action).await {
+                    Ok(()) => self.m.notice = None,
+                    Err(err) => self.m.notify(Level::Err, format!("{err:#}")),
+                }
+            }
+            Action::Connect | Action::Scrcpy | Action::Shell => {
+                let (level, text) = self.run_external(terminal, action, &name).await?;
+                self.m.notify(level, text);
+                refresh(&self.client, &self.tools, &mut self.m).await;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Frames and shell output that arrived since the last pass.
+    fn poll_panes(&mut self) {
+        let selected = self.m.selected_device().map(|d| d.id.clone());
+        let want_screen = self.m.tab == Tab::Screen
+            && selected.is_some()
+            && selected == self.live.as_ref().map(|l| l.device.clone());
+        if let Some(live) = self.live.as_mut() {
+            // No frames for a device that is not on show.
+            if !want_screen {
+                live.stop_grabber();
+            }
+            let mut latest = None;
+            while let Ok(msg) = live.frames.try_recv() {
+                match msg {
+                    FrameMsg::Image(img) => latest = Some(img),
+                    FrameMsg::Error(err) => {
+                        if let Some(screen) = self.ui.screen.as_mut() {
+                            screen.status = err;
+                            screen.proto = None;
+                            self.dirty = true;
+                        }
+                    }
+                }
+            }
+            if let Some(img) = latest {
+                let device = live.device.clone();
+                self.ui.set_frame(&device, img);
+                self.dirty = true;
+            }
+        }
+        for shell in self.ui.shells.values() {
+            if shell
+                .dirty
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
+            {
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// Whether something live is on show, so the loop must poll quickly.
+    fn animated(&self) -> bool {
+        let screen =
+            self.m.tab == Tab::Screen && self.live.as_ref().is_some_and(|l| l.grabber.is_some());
+        let shell = self.m.tab == Tab::Shell && !self.ui.shells.is_empty();
+        screen || shell
+    }
+
+    /// The key a focused pane gets; the inputs for the device are returned.
+    fn pane_key(&mut self, key: KeyEvent) -> Vec<Input> {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if key.code == KeyCode::F(12) || (ctrl && matches!(key.code, KeyCode::Char(']' | '5'))) {
+            self.m.focus = Focus::List;
+            return Vec::new();
+        }
+        match self.m.tab {
+            Tab::Screen => key_input(key).into_iter().collect(),
+            Tab::Shell => {
+                let id = self.m.selected_device().map(|d| d.id.clone());
+                if let Some(shell) = id.and_then(|id| self.ui.shells.get_mut(&id)) {
+                    let page = usize::from(shell.size().0 / 2).max(1);
+                    match key.code {
+                        KeyCode::PageUp if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                            shell.scroll_by(true, page)
+                        }
+                        KeyCode::PageDown if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                            shell.scroll_by(false, page)
+                        }
+                        _ => shell.write(&encode_key(key)),
+                    }
+                }
+                Vec::new()
+            }
+            Tab::Info => {
+                if key.code == KeyCode::Tab {
+                    self.m.tab = self.m.tab.next();
+                }
+                Vec::new()
+            }
+        }
+    }
+
+    /// Send inputs to the device through the persistent shell.
+    async fn send_inputs(&mut self, inputs: Vec<Input>) {
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        for input in coalesce(inputs) {
+            if live.input.is_none() {
+                match InputShell::spawn(&live.session, &live.serial) {
+                    Ok(shell) => live.input = Some(shell),
+                    Err(err) => {
+                        self.m.notify(Level::Err, format!("{err:#}"));
+                        return;
+                    }
+                }
+            }
+            let sent = match live.input.as_mut() {
+                Some(shell) => shell.send(&input).await,
+                None => Ok(()),
+            };
+            if sent.is_err() {
+                // The shell died (the device went away): start a new one next time.
+                live.input = None;
+            }
+        }
+    }
 }
 
 pub async fn run_tui(
@@ -103,79 +482,143 @@ pub async fn run_tui(
     style: Style,
 ) -> Result<()> {
     let client = HubClient::new(base_url, token_file);
-    let theme = Theme { st: style };
-    let mut m = Model {
-        endpoint: if client.is_node() {
-            format!("node · {base_url}")
-        } else {
-            base_url.to_owned()
+    let mut app = App {
+        theme: Theme { st: style },
+        m: Model {
+            endpoint: if client.is_node() {
+                format!("node · {base_url}")
+            } else {
+                base_url.to_owned()
+            },
+            ..Model::default()
         },
-        ..Model::default()
+        ui: Ui::default(),
+        live: None,
+        confirmed: HashSet::new(),
+        gesture: Gesture::default(),
+        dirty: true,
+        client,
+        tools,
     };
 
     enable_raw_mode()?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
+    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
+    // Kitty, sixel or iTerm2 graphics when the terminal answers, else half blocks.
+    app.ui.picker =
+        Some(Picker::from_query_stdio().unwrap_or_else(|_| Picker::from_fontsize((8, 16))));
 
-    let res: Result<()> = async {
-        let mut dirty = true;
+    let res = app.event_loop(&mut terminal).await;
+
+    app.ui.shells.clear();
+    app.live = None;
+    suspend(&mut terminal)?;
+    res
+}
+
+impl App {
+    async fn event_loop(&mut self, terminal: &mut Term) -> Result<()> {
         let mut last = None::<Instant>;
         loop {
             if last.is_none_or(|t| t.elapsed() >= REFRESH_EVERY) {
                 // First paint before the (possibly slow) first fetch.
                 if last.is_none() {
-                    terminal.draw(|f| view::draw(f, &m, &theme))?;
+                    self.draw(terminal)?;
                 }
-                refresh(&client, &tools, &mut m).await;
+                refresh(&self.client, &self.tools, &mut self.m).await;
                 last = Some(Instant::now());
-                dirty = true;
+                self.dirty = true;
             }
-            if dirty {
-                terminal.draw(|f| view::draw(f, &m, &theme))?;
-                dirty = false;
+            self.poll_panes();
+            if self.dirty {
+                self.draw(terminal)?;
             }
-            // Only the spinner animates; otherwise redraw on input or data alone.
-            let animated = !m.loaded || m.error.is_some();
-            if !event::poll(Duration::from_millis(if animated { 120 } else { 500 }))? {
-                if animated {
-                    m.tick += 1;
-                    dirty = true;
+            // Only live panes and the spinner animate; otherwise redraw on input or data.
+            let spinner = !self.m.loaded || self.m.error.is_some();
+            let wait = if self.animated() {
+                30
+            } else if spinner {
+                120
+            } else {
+                500
+            };
+            if !event::poll(Duration::from_millis(wait))? {
+                if spinner {
+                    self.m.tick += 1;
+                    self.dirty = true;
                 }
                 continue;
             }
-            match event::read()? {
-                Event::Key(key) if key.kind != KeyEventKind::Release => {
-                    dirty = true;
-                    match m.handle_key(key) {
-                        Action::Quit => return Ok(()),
-                        Action::None => {}
-                        Action::Refresh => {
-                            m.notify(Level::Info, "refreshing");
-                            refresh(&client, &tools, &mut m).await;
-                            last = Some(Instant::now());
-                            m.notify(Level::Ok, format!("{} devices", m.devices.len()));
-                        }
-                        act => {
-                            let Some(device) = m.selected_device() else {
-                                continue;
-                            };
-                            let name = device.id.clone();
-                            let (level, text) =
-                                run_action(&mut terminal, &client, &tools, act, &name).await?;
-                            m.notify(level, text);
-                            refresh(&client, &tools, &mut m).await;
-                            last = Some(Instant::now());
+            // Everything that is waiting, so typed text goes out as one command.
+            let mut inputs = Vec::new();
+            loop {
+                match event::read()? {
+                    Event::Key(key) if key.kind != KeyEventKind::Release => {
+                        self.dirty = true;
+                        if self.key(terminal, key, &mut inputs).await? {
+                            return Ok(());
                         }
                     }
+                    Event::Mouse(ev) => {
+                        if self.m.focus == Focus::Pane
+                            && self.m.tab == Tab::Screen
+                            && let Some(screen) = self.ui.screen.as_ref()
+                            && let Some(input) = self.gesture.mouse(ev, screen.fit, screen.size)
+                        {
+                            inputs.push(input);
+                        }
+                    }
+                    Event::Resize(..) => self.dirty = true,
+                    _ => {}
                 }
-                Event::Resize(..) => dirty = true,
-                _ => {}
+                if !event::poll(Duration::ZERO)? {
+                    break;
+                }
+            }
+            if !inputs.is_empty() {
+                self.send_inputs(inputs).await;
+            }
+            if last.is_some_and(|t| t.elapsed() >= REFRESH_EVERY) {
+                last = None;
             }
         }
     }
-    .await;
 
-    suspend(&mut terminal)?;
-    res
+    /// Handle a key; true: quit.
+    async fn key(
+        &mut self,
+        terminal: &mut Term,
+        key: KeyEvent,
+        inputs: &mut Vec<Input>,
+    ) -> Result<bool> {
+        // A confirmation dialog takes every key.
+        if let Some(ask) = self.m.ask.take() {
+            match key.code {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+                    self.confirmed.insert(ask.device.clone());
+                    self.act(terminal, ask.action).await?;
+                }
+                KeyCode::Char('n' | 'N') | KeyCode::Esc => self.m.notify(Level::Info, "cancelled"),
+                _ => self.m.ask = Some(ask),
+            }
+            return Ok(false);
+        }
+        if self.m.focus == Focus::Pane {
+            inputs.extend(self.pane_key(key));
+            return Ok(false);
+        }
+        match self.m.handle_key(key) {
+            Action::Quit => return Ok(true),
+            Action::None => {}
+            Action::Refresh => {
+                self.m.notify(Level::Info, "refreshing");
+                refresh(&self.client, &self.tools, &mut self.m).await;
+                let n = self.m.devices.len();
+                self.m.notify(Level::Ok, format!("{n} devices"));
+            }
+            action => self.act(terminal, action).await?,
+        }
+        Ok(false)
+    }
 }

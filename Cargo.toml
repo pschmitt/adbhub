@@ -13,6 +13,10 @@ axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
+portable-pty = "0.9"
+vt100 = "0.15"
+tui-term = "0.2"
+ratatui-image = "5"
 clap_complete = { version = "4", features = ["unstable-dynamic"] }
 crossterm = "0.29"
 futures-util = "0.3"
