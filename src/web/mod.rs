@@ -71,6 +71,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/adb/pair/qr/{id}", get(adb_pair_qr_status))
         // Declaroid SSE endpoints
         .route("/api/devices/{id}/declaroid/diff", get(declaroid_diff))
+        .route("/api/devices/{id}/declaroid/modules", get(declaroid_modules))
         .route("/api/devices/{id}/declaroid/apply", post(declaroid_apply))
         // WebSockets
         .route("/api/ws/events", get(ws_events))
@@ -658,8 +659,31 @@ async fn app_icon(
     }
 }
 
-async fn declaroid_diff(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
-    run_declaroid_sse(state, id, DeclaroidAction::Diff).await
+#[derive(Deserialize, Default)]
+struct DeclaroidDiffQuery {
+    full: Option<bool>,
+}
+
+async fn declaroid_diff(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(q): Query<DeclaroidDiffQuery>,
+) -> Response {
+    run_declaroid_sse(
+        state,
+        id,
+        DeclaroidAction::Diff {
+            full: q.full.unwrap_or(false),
+        },
+    )
+    .await
+}
+
+async fn declaroid_modules(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    run_declaroid_sse(state, id, DeclaroidAction::Modules).await
 }
 
 #[derive(Deserialize, Default)]

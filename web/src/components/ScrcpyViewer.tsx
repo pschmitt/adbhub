@@ -68,7 +68,7 @@ export function ScrcpyViewer({
   };
 
   useEffect(() => {
-    if (!startApp || displayPreset === "device") return;
+    if (displayPreset === "device") return;
     const onFsChange = () => {
       if (autoResizeFs || displayPreset === "window") {
         window.setTimeout(() => resizeToViewport(), 120);
@@ -76,7 +76,7 @@ export function ScrcpyViewer({
     };
     document.addEventListener("fullscreenchange", onFsChange);
     return () => document.removeEventListener("fullscreenchange", onFsChange);
-  }, [startApp, displayPreset, autoResizeFs]);
+  }, [displayPreset, autoResizeFs]);
 
   const triggerUnlock = async () => {
     setUnlocking(true);
@@ -159,15 +159,17 @@ export function ScrcpyViewer({
     params.set("stay_awake", stayAwake ? "true" : "false");
     if (startApp) {
       params.set("start_app", startApp);
-      if (displayPreset === "phone") {
+    }
+    if startApp || displayPreset !== "device" {
+      if displayPreset === "phone" {
         params.set("width", "1080");
         params.set("height", "2340");
         params.set("dpi", "420");
-      } else if (displayPreset === "tablet") {
+      } else if displayPreset === "tablet" {
         params.set("width", "1600");
         params.set("height", "1000");
         params.set("dpi", "240");
-      } else if (displayPreset === "window") {
+      } else if displayPreset === "window" {
         const dpr = Math.min(window.devicePixelRatio || 2, 3);
         const w = Math.max(480, Math.round(window.innerWidth * dpr) & ~7);
         const h = Math.max(640, Math.round((window.innerHeight - 46) * dpr) & ~7);
@@ -175,7 +177,7 @@ export function ScrcpyViewer({
         params.set("height", String(h));
         params.set("dpi", String(Math.round(160 * dpr)));
       }
-      // displayPreset === "device": omit width/height so app opens on the device's real screen
+      // displayPreset === "device": omit width/height to mirror the physical screen
     }
 
     const url = `${proto}//${window.location.host}/api/ws/scrcpy/${encodeURIComponent(deviceId)}?${params.toString()}`;

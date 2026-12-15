@@ -8,7 +8,8 @@ use tokio::sync::mpsc;
 
 #[derive(Debug, Clone, Copy)]
 pub enum DeclaroidAction {
-    Diff,
+    Diff { full: bool },
+    Modules,
     Apply { enforce: bool },
 }
 
@@ -20,9 +21,16 @@ pub fn spawn_declaroid(
     action: DeclaroidAction,
 ) -> Result<mpsc::Receiver<String>> {
     let mut cmd = Command::new(bin);
+    cmd.env("NO_COLOR", "1");
     match action {
-        DeclaroidAction::Diff => {
+        DeclaroidAction::Diff { full } => {
             cmd.arg("diff");
+            if full {
+                cmd.arg("--full");
+            }
+        }
+        DeclaroidAction::Modules => {
+            cmd.arg("modules");
         }
         DeclaroidAction::Apply { enforce } => {
             cmd.arg("apply").arg("--yes");
@@ -31,9 +39,9 @@ pub fn spawn_declaroid(
             }
         }
     }
-    cmd.arg("--serial").arg(serial);
+    cmd.arg("-d").arg(serial);
     if let Some(cfg) = config_path {
-        cmd.arg("--config").arg(cfg);
+        cmd.arg("-c").arg(cfg);
     }
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 

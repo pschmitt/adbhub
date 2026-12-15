@@ -125,6 +125,7 @@ export function App() {
   const [displayPreset, setDisplayPreset] = useState<DisplayPreset>(
     () => (localStorage.getItem("adbhub.displayPreset") as DisplayPreset) || "phone",
   );
+  const [screenVirtual, setScreenVirtual] = useState(false);
   const [declaroidLogs, setDeclaroidLogs] = useState<string>("");
   const [declaroidRunning, setDeclaroidRunning] = useState(false);
   const [showConnect, setShowConnect] = useState(false);
@@ -233,15 +234,25 @@ export function App() {
     }
   }, [tab, selected?.id, selected?.online]);
 
-  const runDeclaroid = async (apply: boolean, enforce = false) => {
+  const runDeclaroid = async (
+    action: "diff" | "diff-full" | "modules" | "apply" | "apply-enforce",
+  ) => {
     if (!selected) return;
     setDeclaroidRunning(true);
     setDeclaroidLogs("");
-    const url = apply
-      ? `/api/devices/${encodeURIComponent(selected.id)}/declaroid/apply?enforce=${enforce}`
-      : `/api/devices/${encodeURIComponent(selected.id)}/declaroid/diff`;
+    const id = encodeURIComponent(selected.id);
+    const [url, method] =
+      action === "apply"
+        ? [`/api/devices/${id}/declaroid/apply?enforce=false`, "POST"]
+        : action === "apply-enforce"
+          ? [`/api/devices/${id}/declaroid/apply?enforce=true`, "POST"]
+          : action === "modules"
+            ? [`/api/devices/${id}/declaroid/modules`, "GET"]
+            : action === "diff-full"
+              ? [`/api/devices/${id}/declaroid/diff?full=true`, "GET"]
+              : [`/api/devices/${id}/declaroid/diff`, "GET"];
     try {
-      const res = await fetch(url, { method: apply ? "POST" : "GET" });
+      const res = await fetch(url, { method });
       if (!res.body) return;
       const reader = res.body.getReader();
       const dec = new TextDecoder();
@@ -255,7 +266,13 @@ export function App() {
           const line = buf.slice(0, idx).replace(/\r$/, "");
           buf = buf.slice(idx + 1);
           if (line.startsWith("data: ")) {
-            setDeclaroidLogs((prev) => prev + line.slice(6) + "\n");
+            const payload = line.slice(6);
+            if (payload.startsWith("__EXIT__:")) {
+              const code = payload.slice(9);
+              setDeclaroidLogs((prev) => `${prev}\n[exit ${code}]\n`);
+            } else {
+              setDeclaroidLogs((prev) => prev + payload + "\n");
+            }
           }
         }
       }
@@ -291,6 +308,7 @@ export function App() {
   const selectDevice = (id: string) => {
     setSelectedId(id);
     setActiveRemoteApp(null);
+    setDeclaroidLogs("");
     setCmdStatus(null);
     const dev = devices.find((d) => d.id === id);
     if (dev && !dev.online) {
@@ -514,7 +532,22 @@ export function App() {
                               </button>
                             </>
                           )}
-                          {activeRemoteApp && displayPreset !== "device" && (
+                          {!activeRemoteApp && tab === "screen" && (
+                            <button
+                              class="menu-item"
+                              onClick={() => {
+                                setScreenVirtual((v) => !v);
+                                setMenuOpen(false);
+                              }}
+                            >
+                              <span>Display mode</span>
+                              <span class={screenVirtual ? "menu-pill on" : "menu-pill"}>
+                                {screenVirtual ? "Virtual" : "Physical"}
+                              </span>
+                            </button>
+                          )}
+                          {((activeRemoteApp && displayPreset !== "device") ||
+                            (!activeRemoteApp && tab === "screen" && screenVirtual)) && (
                             <>
                               <div class="menu-sep" />
                               <button
@@ -626,8 +659,9 @@ export function App() {
                 />
               ) : tab === "screen" ? (
                 <ScrcpyViewer
-                  key={`${selected.id}:${selected.transport}`}
+                  key={`${selected.id}:${selected.transport}:${screenVirtual ? "virtual" : "physical"}`}
                   deviceId={selected.id}
+                  displayPreset={screenVirtual ? displayPreset : "device"}
                   stayAwake={stayAwake}
                   autoUnlock={autoUnlock}
                   autoResizeFs={autoResizeFs}
@@ -722,27 +756,42 @@ export function App() {
                     <button
                       class="btn primary"
                       disabled={declaroidRunning}
-                      onClick={() => runDeclaroid(false)}
+                      onClick={() => void runDeclaroid("diff")}
                     >
-                      Run diff
+                      Diff
                     </button>
                     <button
                       class="btn"
                       disabled={declaroidRunning}
-                      onClick={() => runDeclaroid(true, false)}
+                      onClick={() => void runDeclaroid("diff-full")}
+                    >
+                      Diff (full)
+                    </button>
+                    <button
+                      class="btn"
+                      disabled={declaroidRunning}
+                      onClick={() => void runDeclaroid("modules")}
+                    >
+                      Modules
+                    </button>
+                    <button
+                      class="btn"
+                      disabled={declaroidRunning}
+                      onClick={() => void runDeclaroid("apply")}
                     >
                       Apply
                     </button>
                     <button
                       class="btn"
                       disabled={declaroidRunning}
-                      onClick={() => runDeclaroid(true, true)}
+                      onClick={() => void runDeclaroid("apply-enforce")}
                     >
-                      Apply with enforce
+                      Apply --enforce
                     </button>
                   </div>
                   <pre class="term-box">
-                    {declaroidLogs || "Run diff or apply to stream declaroid output."}
+                    {declaroidLogs ||
+                      `Select an action to run declaroid for ${selected.label}.`}
                   </pre>
                 </div>
               )}

@@ -275,8 +275,7 @@ pub async fn start_session(
         args.push("stay_awake=true".to_owned());
         args.push("power_on=true".to_owned());
     }
-    if opts.start_app.is_some()
-        && let (Some(w), Some(h)) = (opts.width, opts.height)
+    if let (Some(w), Some(h)) = (opts.width, opts.height)
         && w > 0
         && h > 0
     {
