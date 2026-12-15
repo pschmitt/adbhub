@@ -1,3 +1,4 @@
+import { createPortal } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { createDecoder, VideoMeta } from "../scrcpy";
 import { BarIcon, FloatIcon, FloatingNav, NavStyle, loadNavStyle, saveNavStyle } from "./FloatingNav";
@@ -44,6 +45,29 @@ interface Props {
 
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>;
+}
+
+const CTX_ICONS = {
+  back: "M19 12H5 M12 19l-7-7 7-7",
+  home: "M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14z",
+  recents: "M6 6h12v12H6z",
+  bell: "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9 M10.3 21a1.9 1.9 0 0 0 3.4 0",
+  volUp: "M11 5 6 9H2v6h4l5 4z M15.5 8.5a5 5 0 0 1 0 7 M19 5a10 10 0 0 1 0 14",
+  volDown: "M11 5 6 9H2v6h4l5 4z M15.5 8.5a5 5 0 0 1 0 7",
+  power: "M12 2v10 M18.4 6.6a9 9 0 1 1-12.8 0",
+  paste: "M9 4h6v3H9z M8 5H5v16h14V5h-3 M9 13h6 M9 17h4",
+  rotate: "M21 12a9 9 0 1 1-3-6.7L21 8 M21 3v5h-5",
+  fit: "M15 3h6v6 M9 21H3v-6 M21 3l-7 7 M3 21l7-7",
+  fullscreen: "M8 3H5a2 2 0 0 0-2 2v3 M21 8V5a2 2 0 0 0-2-2h-3 M3 16v3a2 2 0 0 0 2 2h3 M16 21h3a2 2 0 0 0 2-2v-3",
+  reconnect: "M3 12a9 9 0 1 0 3-6.7L3 8 M3 3v5h5",
+} as const;
+
+function CtxIcon({ name }: { name: keyof typeof CTX_ICONS }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d={CTX_ICONS[name]} />
+    </svg>
+  );
 }
 
 /** Status texts that mean "working on it" (shown with a spinner). */
@@ -225,6 +249,14 @@ export function ScrcpyViewer({
       }
       // displayPreset === "device": omit width/height to mirror the physical screen
     }
+    if (params.has("width")) {
+      // A virtual screen can be resized later (fit window, fullscreen), but
+      // never beyond the max_size it started with: allow this monitor's
+      // full resolution (scrcpy still keeps within the encoder's limits).
+      const dpr = window.devicePixelRatio || 1;
+      const native = Math.round(Math.max(window.screen.width, window.screen.height) * dpr);
+      params.set("max_size", String(Math.min(4096, Math.max(1920, native))));
+    }
 
     const url = `${proto}//${window.location.host}/api/ws/scrcpy/${encodeURIComponent(deviceId)}?${params.toString()}`;
     const ws = new WebSocket(url);
@@ -403,6 +435,8 @@ export function ScrcpyViewer({
   };
 
   const onPointer = (action: number) => (e: PointerEvent) => {
+    // The mouse's right button opens our menu; it is no touch.
+    if (e.pointerType === "mouse" && (e.button === 2 || (action === 2 && !(e.buttons & 1)))) return;
     if (action === 2 && e.buttons === 0) return;
     if (action === 0) {
       const el = e.currentTarget as HTMLElement;
@@ -423,6 +457,35 @@ export function ScrcpyViewer({
   const sendKey = (keycode: number, metastate = 0) => {
     sendControl({ type: "key", action: 0, keycode, metastate });
     sendControl({ type: "key", action: 1, keycode, metastate });
+  };
+
+  // Right-click menu (mouse only: a touch long-press goes to the device).
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  const ctxRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const onDown = (e: Event) => {
+      if (!ctxRef.current?.contains(e.target as Node)) setCtxMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setCtxMenu(null);
+    document.addEventListener("pointerdown", onDown, true);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("pointerdown", onDown, true);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [ctxMenu]);
+
+  const onContextMenu = (e: MouseEvent) => {
+    e.preventDefault();
+    if ((e as PointerEvent).pointerType && (e as PointerEvent).pointerType !== "mouse") return;
+    if (e.button !== 2) return;
+    const w = 240;
+    const h = 470;
+    setCtxMenu({
+      x: Math.max(8, Math.min(e.clientX, window.innerWidth - w - 8)),
+      y: Math.max(8, Math.min(e.clientY, window.innerHeight - h - 8)),
+    });
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -577,6 +640,7 @@ export function ScrcpyViewer({
           onPointerMove={onPointer(2)}
           onPointerUp={onPointer(1)}
           onPointerCancel={onPointer(1)}
+          onContextMenu={onContextMenu}
           onWheel={(e: WheelEvent) => {
             e.preventDefault();
             const canvas = canvasRef.current;
@@ -594,6 +658,74 @@ export function ScrcpyViewer({
           }}
         />
       </div>
+      {ctxMenu &&
+        createPortal(
+          <div
+            ref={ctxRef}
+            class="menu-dropdown pointer-menu"
+            style={{ top: `${ctxMenu.y}px`, left: `${ctxMenu.x}px` }}
+          >
+            {(
+              [
+                ["back", "Back", "Esc", () => sendKey(4)],
+                ["home", "Home", "", () => sendKey(3)],
+                ["recents", "Recent apps", "", () => sendKey(187)],
+                ["bell", "Notifications", "", () => sendKey(83)],
+                null,
+                ["volUp", "Volume up", "", () => sendKey(24)],
+                ["volDown", "Volume down", "", () => sendKey(25)],
+                ["power", "Power", "", () => sendKey(26)],
+                null,
+                [
+                  "paste",
+                  "Paste from clipboard",
+                  "Ctrl+V",
+                  () =>
+                    void navigator.clipboard
+                      ?.readText()
+                      .then((text) => text && sendControl({ type: "clipboard", text, paste: true })),
+                ],
+                ["rotate", "Rotate", "", () => sendControl({ type: "rotate" })],
+                ...(displayPreset !== "device" || startApp
+                  ? [["fit", "Fit the window", "", resizeToViewport] as const]
+                  : []),
+                ["fullscreen", "Fullscreen", "", toggleFullscreen],
+                null,
+                [
+                  "reconnect",
+                  "Reconnect",
+                  "",
+                  () => {
+                    autoRetryRef.current = 0;
+                    setStatus("Connecting...");
+                    setAttempt((n) => n + 1);
+                  },
+                ],
+              ] as const
+            ).map((it, i) =>
+              it === null ? (
+                <div key={i} class="menu-sep" />
+              ) : (
+                <button
+                  key={it[0]}
+                  class="menu-item"
+                  onClick={() => {
+                    setCtxMenu(null);
+                    it[3]();
+                    canvasRef.current?.focus({ preventScroll: true });
+                  }}
+                >
+                  <span class="menu-item-icon">
+                    <CtxIcon name={it[0]} />
+                    {it[1]}
+                  </span>
+                  <span class="menu-kbd">{it[2]}</span>
+                </button>
+              ),
+            )}
+          </div>,
+          document.body,
+        )}
       {floating && (
         <FloatingNav>
           {navKeys}
