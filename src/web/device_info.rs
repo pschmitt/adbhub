@@ -349,30 +349,32 @@ fn parse_info(out: &str) -> Vec<InfoSection> {
             note: None,
         });
     }
-    net.add("wifi_mac", "Wi-Fi MAC", get("wlan0_mac"));
+    // MACs are shown in upper case, whatever the source prints.
+    let wlan = get("wlan0_mac").map(|m| m.to_uppercase());
+    let factory = parse_wifi_factory_mac(wifi);
+    net.add("wifi_mac", "Wi-Fi MAC", wlan.clone());
     let in_use = parse_wifi_mac_in_use(wifi);
-    if in_use != get("wlan0_mac") {
+    if in_use != wlan {
         net.add("wifi_mac_used", "Wi-Fi MAC (current network)", in_use);
     }
-    // Android hands out a randomized MAC per Wi-Fi network.
+    // Only when the device demonstrably uses another MAC than its factory
+    // one: Android's per-network randomization.
     for f in net
         .fields
         .iter_mut()
-        .filter(|f| f.key.starts_with("wifi_mac"))
+        .filter(|f| f.key == "wifi_mac" || f.key == "wifi_mac_used")
     {
-        if f.key != "wifi_mac_factory" {
-            f.note = Some("Randomized per Wi-Fi network by Android.".to_owned());
+        if factory.is_some() && f.value.is_some() && f.value != factory {
+            f.note = Some("Randomized: not the factory MAC (Android per-network MAC)".to_owned());
         }
     }
-    net.add(
-        "wifi_mac_factory",
-        "Wi-Fi MAC (factory)",
-        parse_wifi_factory_mac(wifi),
-    );
+    net.add("wifi_mac_factory", "Wi-Fi MAC (factory)", factory);
     net.add(
         "bt_mac",
         "Bluetooth MAC",
-        get("bt_mac").filter(|v| v != "null"),
+        get("bt_mac")
+            .filter(|v| v != "null")
+            .map(|m| m.to_uppercase()),
     );
     net.add(
         "carrier",
@@ -527,7 +529,7 @@ fn find_mac(s: &str) -> Option<String> {
             let p: Vec<&str> = t.split(':').collect();
             p.len() == 6 && p.iter().all(|x| x.len() == 2)
         })
-        .map(str::to_lowercase)
+        .map(str::to_uppercase)
 }
 
 /// `SSID: "name"` of the `mWifiInfo` line (not `BSSID`); hidden SSIDs are dropped.
@@ -657,11 +659,11 @@ mod tests {
         assert_eq!(parse_wifi_ssid(raw).as_deref(), Some("Test Net"));
         assert_eq!(
             parse_wifi_mac_in_use(raw).as_deref(),
-            Some("02:aa:bb:cc:dd:ee")
+            Some("02:AA:BB:CC:DD:EE")
         );
         assert_eq!(
             parse_wifi_factory_mac(raw).as_deref(),
-            Some("00:de:ad:be:ef:00")
+            Some("00:DE:AD:BE:EF:00")
         );
         assert_eq!(
             parse_wifi_ssid("mWifiInfo SSID: <unknown ssid>, BSSID: 02:00:00:00:00:00"),
@@ -671,7 +673,7 @@ mod tests {
         assert_eq!(parse_wifi_ssid(two).as_deref(), Some("Second"));
         assert_eq!(
             parse_wifi_factory_mac(two).as_deref(),
-            Some("00:bb:bb:bb:bb:bb")
+            Some("00:BB:BB:BB:BB:BB")
         );
     }
 

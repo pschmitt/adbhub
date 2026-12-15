@@ -1718,8 +1718,9 @@ a.menu-item {
 
 .device-info-btn {
   position: absolute;
-  top: 6px;
-  right: 6px;
+  top: 50%;
+  right: 8px;
+  transform: translateY(-50%);
   width: 24px;
   height: 24px;
   display: flex;

@@ -93,6 +93,14 @@ const ICONS = {
   ),
   moon: <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />,
   bolt: <path d="M13 2 4 14h7l-1 8 9-12h-7z" />,
+  thermo: <path d="M14 14.8V4a2 2 0 0 0-4 0v10.8a4 4 0 1 0 4 0z" />,
+  port: (
+    <>
+      <path d="M5 12h4M15 12h4" />
+      <rect x="9" y="8" width="6" height="8" rx="1.5" />
+      <path d="M11 8V5M13 8V5" />
+    </>
+  ),
   tablet: (
     <>
       <rect x="4" y="2" width="16" height="20" rx="2.5" />
@@ -124,6 +132,33 @@ function Icon({ name, size = 15 }: { name: keyof typeof ICONS; size?: number }) 
 const GLANCE_EVERY = 30_000;
 const SHOT_EVERY = 10_000;
 
+const SHOT_CACHE = "adbhub-dash-shots";
+const shotKey = (id: string) => `/__dash-shot/${encodeURIComponent(id)}`;
+
+/** Last dashboard screenshot of a device, if the browser kept one. */
+async function cachedShot(id: string): Promise<Blob | null> {
+  if (!("caches" in window)) return null;
+  try {
+    const res = await (await caches.open(SHOT_CACHE)).match(shotKey(id));
+    return res ? await res.blob() : null;
+  } catch {
+    return null;
+  }
+}
+
+async function storeShot(id: string, blob: Blob) {
+  if (!("caches" in window)) return;
+  try {
+    const cache = await caches.open(SHOT_CACHE);
+    await cache.put(
+      shotKey(id),
+      new Response(blob, { headers: { "content-type": blob.type || "image/png" } }),
+    );
+  } catch {
+    // Storage full or unavailable: the dashboard works without it.
+  }
+}
+
 /** Run `fn` now (after `delay`) and then `every` ms after each run ends. */
 function useLoop(fn: () => Promise<void>, every: number, delay: number, enabled: boolean) {
   const ref = useRef(fn);
@@ -153,14 +188,22 @@ type Shot = { url: string | null; off: boolean };
 function BatteryChip({ glance }: { glance: Glance }) {
   if (glance.battery_level === undefined) return null;
   const level = glance.battery_level;
-  const cls = glance.charging ? "charging" : level <= 15 ? "low" : "";
+  // Neutral unless low; charging shows a yellow bolt over the battery.
+  const low = !glance.charging && level <= 15;
   return (
-    <span class={`dash-battery ${cls}`} title={glance.charging ? "Charging" : "On battery"}>
+    <span
+      class={low ? "dash-battery low" : "dash-battery"}
+      title={`${level}%, ${glance.charging ? "charging" : "on battery"}`}
+    >
       <span class="dash-battery-body">
         <span class="dash-battery-fill" style={{ width: `${level}%` }} />
+        {glance.charging && (
+          <span class="dash-battery-bolt">
+            <Icon name="bolt" size={11} />
+          </span>
+        )}
       </span>
       <span>{level}%</span>
-      {glance.charging && <Icon name="bolt" size={12} />}
     </span>
   );
 }
@@ -198,6 +241,17 @@ function DeviceCard({
   const alive = useRef(true);
   const id = encodeURIComponent(device.id);
   const active = device.online && visible;
+
+  // Show the last picture right away (kept in Cache Storage across
+  // visits) until a fresh one arrives.
+  useEffect(() => {
+    void cachedShot(device.id).then((blob) => {
+      if (!blob || !alive.current || urlRef.current || !device.online) return;
+      const url = URL.createObjectURL(blob);
+      urlRef.current = url;
+      setShot({ url, off: false });
+    });
+  }, [device.id]);
 
   useEffect(() => {
     alive.current = true;
@@ -237,7 +291,9 @@ function DeviceCard({
         return;
       }
       if (!res.ok) return;
-      const url = URL.createObjectURL(await res.blob());
+      const blob = await res.blob();
+      void storeShot(device.id, blob);
+      const url = URL.createObjectURL(blob);
       if (!alive.current) {
         URL.revokeObjectURL(url);
         return;
@@ -314,6 +370,16 @@ function DeviceCard({
             <strong>{device.label}</strong>
             <span>{device.model ?? device.id}</span>
           </div>
+          {device.online && (
+            <button
+              class="dash-info-btn"
+              title="Device info"
+              aria-label={`Info for ${device.label}`}
+              onClick={() => onInfo(device.id)}
+            >
+              <Icon name="info" size={16} />
+            </button>
+          )}
         </div>
         <div class="dash-chips">
           {device.online &&
@@ -323,18 +389,21 @@ function DeviceCard({
                 {t}
               </span>
             ))}
-          {device.proxy_port && <span class="dash-chip">:{device.proxy_port}</span>}
+          {device.proxy_port && (
+            <span class="dash-chip" title="adbhub ADB proxy port">
+              <Icon name="port" size={12} />:{device.proxy_port}
+            </span>
+          )}
           {glance.temperature !== undefined && device.online && (
-            <span class="dash-chip">{glance.temperature.toFixed(1)} °C</span>
+            <span class="dash-chip" title="Battery temperature">
+              <Icon name="thermo" size={12} />
+              {glance.temperature.toFixed(1)} °C
+            </span>
           )}
         </div>
         <div class="dash-actions">
           {device.online ? (
             <>
-              <button class="btn primary" onClick={() => onOpen(device.id, "screen")}>
-                <Icon name="screen" />
-                Open screen
-              </button>
               <button class="btn" onClick={() => onOpen(device.id, "shell")}>
                 <Icon name="shell" />
                 Shell
@@ -342,10 +411,6 @@ function DeviceCard({
               <button class="btn" onClick={() => onOpen(device.id, "apps")}>
                 <Icon name="apps" />
                 Apps
-              </button>
-              <button class="btn" onClick={() => onInfo(device.id)}>
-                <Icon name="info" />
-                Info
               </button>
             </>
           ) : device.connect_targets.length > 0 ? (
