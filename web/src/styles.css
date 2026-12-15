@@ -1431,3 +1431,16 @@ input:focus-visible {
     display: none;
   }
 }
+
+/* Shell context menu */
+.term-menu {
+  position: fixed;
+  right: auto;
+  min-width: 220px;
+}
+
+.menu-kbd {
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
