@@ -316,7 +316,8 @@ export function App() {
                       setActiveRemoteApp(null);
                     }}
                   >
-                    Screen
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+                    <span>Screen</span>
                   </button>
                   <button
                     role="tab"
@@ -324,7 +325,8 @@ export function App() {
                     class={tab === "apps" ? "seg-btn active" : "seg-btn"}
                     onClick={() => setTab("apps")}
                   >
-                    Apps
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+                    <span>Apps</span>
                   </button>
                   <button
                     role="tab"
@@ -335,7 +337,8 @@ export function App() {
                       setActiveRemoteApp(null);
                     }}
                   >
-                    Shell
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                    <span>Shell</span>
                   </button>
                   <button
                     role="tab"
@@ -343,7 +346,8 @@ export function App() {
                     class={tab === "declaroid" ? "seg-btn active" : "seg-btn"}
                     onClick={() => setTab("declaroid")}
                   >
-                    Declaroid
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+                    <span>Declaroid</span>
                   </button>
                 </div>
               </div>

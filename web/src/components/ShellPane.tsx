@@ -4,20 +4,42 @@ interface Props {
   deviceId: string;
 }
 
-// Strip ANSI escape sequences so output stays crisp in a plain monospace pane.
-function stripAnsi(text: string): string {
+// Apply basic terminal control characters (CR, BS, ANSI CSI strip) cleanly to a text buffer.
+function applyTerminalChunk(prev: string, raw: string): string {
+  // Strip ANSI escape sequences (CSI / OSC)
   // eslint-disable-next-line no-control-regex
-  return text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g, "");
+  const clean = raw.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g, "");
+  let out = prev;
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    if (ch === "\r") {
+      if (clean[i + 1] === "\n") {
+        out += "\n";
+        i++;
+      } else {
+        // Carriage return: rewind to start of current line
+        const nl = out.lastIndexOf("\n");
+        out = nl === -1 ? "" : out.slice(0, nl + 1);
+      }
+    } else if (ch === "\x08" || ch === "\x7f") {
+      // Backspace: erase one char on the current line
+      if (out.length > 0 && !out.endsWith("\n")) {
+        out = out.slice(0, -1);
+      }
+    } else if (ch === "\x07") {
+      // Bell: ignore
+    } else {
+      out += ch;
+    }
+  }
+  return out.length > 200_000 ? out.slice(out.length - 200_000) : out;
 }
 
 export function ShellPane({ deviceId }: Props) {
   const [output, setOutput] = useState("");
-  const [input, setInput] = useState("");
   const [connected, setConnected] = useState(false);
-  const [history, setHistory] = useState<string[]>([]);
-  const [histIdx, setHistIdx] = useState(-1);
   const wsRef = useRef<WebSocket | null>(null);
-  const outRef = useRef<HTMLPreElement>(null);
+  const termRef = useRef<HTMLPreElement>(null);
 
   useEffect(() => {
     setOutput("");
@@ -27,15 +49,14 @@ export function ShellPane({ deviceId }: Props) {
     );
     wsRef.current = ws;
 
-    ws.onopen = () => setConnected(true);
+    ws.onopen = () => {
+      setConnected(true);
+      termRef.current?.focus();
+    };
     ws.onclose = () => setConnected(false);
     ws.onmessage = (ev) => {
       if (typeof ev.data === "string") {
-        const cleaned = stripAnsi(ev.data).replace(/\r\n/g, "\n").replace(/\r/g, "");
-        setOutput((prev) => {
-          const next = prev + cleaned;
-          return next.length > 200_000 ? next.slice(next.length - 200_000) : next;
-        });
+        setOutput((prev) => applyTerminalChunk(prev, ev.data));
       }
     };
 
@@ -46,8 +67,8 @@ export function ShellPane({ deviceId }: Props) {
   }, [deviceId]);
 
   useEffect(() => {
-    if (outRef.current) {
-      outRef.current.scrollTop = outRef.current.scrollHeight;
+    if (termRef.current) {
+      termRef.current.scrollTop = termRef.current.scrollHeight;
     }
   }, [output]);
 
@@ -57,37 +78,53 @@ export function ShellPane({ deviceId }: Props) {
     }
   };
 
-  const submit = (e: Event) => {
-    e.preventDefault();
-    sendRaw(`${input}\n`);
-    if (input.trim()) {
-      setHistory((prev) => [input, ...prev.slice(0, 99)]);
+  const onKeyDown = (e: KeyboardEvent) => {
+    // Allow browser paste (Ctrl+V / Cmd+V) and copy (Ctrl+Shift+C / Cmd+C when text selected)
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" && window.getSelection()?.toString()) {
+      return;
     }
-    setHistIdx(-1);
-    setInput("");
+
+    e.preventDefault();
+
+    if (e.ctrlKey && e.key.length === 1) {
+      const code = e.key.toUpperCase().charCodeAt(0) - 64;
+      if (code >= 1 && code <= 26) {
+        if (code === 12) setOutput(""); // Ctrl+L also clears view
+        sendRaw(String.fromCharCode(code));
+        return;
+      }
+    }
+
+    const map: Record<string, string> = {
+      Enter: "\r",
+      Backspace: "\x7f",
+      Tab: "\t",
+      Escape: "\x1b",
+      ArrowUp: "\x1b[A",
+      ArrowDown: "\x1b[B",
+      ArrowRight: "\x1b[C",
+      ArrowLeft: "\x1b[D",
+      Home: "\x1b[H",
+      End: "\x1b[F",
+      Delete: "\x1b[3~",
+    };
+
+    if (e.key in map) {
+      sendRaw(map[e.key]);
+      return;
+    }
+
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) {
+      sendRaw(e.key);
+    }
   };
 
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "ArrowUp") {
+  const onPaste = (e: ClipboardEvent) => {
+    const text = e.clipboardData?.getData("text");
+    if (text) {
       e.preventDefault();
-      const nextIdx = Math.min(histIdx + 1, history.length - 1);
-      if (nextIdx >= 0 && history[nextIdx] !== undefined) {
-        setHistIdx(nextIdx);
-        setInput(history[nextIdx]);
-      }
-    } else if (e.key === "ArrowDown") {
-      e.preventDefault();
-      const nextIdx = histIdx - 1;
-      if (nextIdx < 0) {
-        setHistIdx(-1);
-        setInput("");
-      } else {
-        setHistIdx(nextIdx);
-        setInput(history[nextIdx]);
-      }
-    } else if (e.ctrlKey && e.key.toLowerCase() === "c" && !input) {
-      e.preventDefault();
-      sendRaw("\x03");
+      sendRaw(text);
     }
   };
 
@@ -96,33 +133,38 @@ export function ShellPane({ deviceId }: Props) {
       <div class="declaroid-bar">
         <span class={connected ? "status-dot online" : "status-dot"} />
         <span class="apps-count" style={{ marginLeft: 0 }}>
-          {connected ? "Connected" : "Disconnected"}
+          {connected ? "Connected — click and type directly" : "Disconnected"}
         </span>
-        <button class="btn" onClick={() => sendRaw("\x03")}>
+        <button
+          class="btn"
+          onClick={() => {
+            sendRaw("\x03");
+            termRef.current?.focus();
+          }}
+        >
           Ctrl+C
         </button>
-        <button class="btn" onClick={() => setOutput("")}>
+        <button
+          class="btn"
+          onClick={() => {
+            setOutput("");
+            termRef.current?.focus();
+          }}
+        >
           Clear
         </button>
       </div>
-      <pre ref={outRef} class="term-box">
-        {output || "Connecting to adb shell..."}
+      <pre
+        ref={termRef}
+        class="term-box term-interactive"
+        tabIndex={0}
+        onClick={() => termRef.current?.focus()}
+        onKeyDown={onKeyDown}
+        onPaste={onPaste}
+      >
+        {output}
+        <span class="term-cursor" />
       </pre>
-      <form class="shell-form" onSubmit={submit}>
-        <span class="shell-prompt">$</span>
-        <input
-          class="shell-input"
-          value={input}
-          placeholder="Enter shell command..."
-          onInput={(e) => setInput((e.target as HTMLInputElement).value)}
-          onKeyDown={onKeyDown}
-          autoComplete="off"
-          spellcheck={false}
-        />
-        <button class="btn primary" type="submit" disabled={!connected}>
-          Run
-        </button>
-      </form>
     </div>
   );
 }
