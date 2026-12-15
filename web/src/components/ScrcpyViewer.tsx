@@ -18,9 +18,10 @@ export function ScrcpyViewer({
   standalone = false,
   onExitRemoteApp,
 }: Props) {
+  const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
-  const metaRef = useRef<VideoMeta | null>(null);
+  const [meta, setMeta] = useState<VideoMeta | null>(null);
   const [status, setStatus] = useState("Connecting...");
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
 
@@ -40,13 +41,13 @@ export function ScrcpyViewer({
     const decoder = new ScrcpyDecoder(canvas);
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const params = new URLSearchParams();
-    params.set("max_size", standalone ? "1920" : "1920");
+    params.set("max_size", "1920");
     params.set("bitrate", "8000000");
     params.set("fps", "60");
     if (startApp) {
       const dpr = Math.min(window.devicePixelRatio || 2, 3);
       const w = Math.max(480, Math.round(window.innerWidth * dpr) & ~7);
-      const h = Math.max(640, Math.round((window.innerHeight - 44) * dpr) & ~7);
+      const h = Math.max(640, Math.round((window.innerHeight - 46) * dpr) & ~7);
       params.set("start_app", startApp);
       params.set("width", String(w));
       params.set("height", String(h));
@@ -58,22 +59,23 @@ export function ScrcpyViewer({
     ws.binaryType = "arraybuffer";
     wsRef.current = ws;
 
-    ws.onopen = () => setStatus("Starting scrcpy session...");
+    ws.onopen = () => setStatus("Starting stream...");
     ws.onclose = () => setStatus("Disconnected");
     ws.onerror = () => setStatus("Connection error");
     ws.onmessage = (ev) => {
       if (typeof ev.data === "string") {
         const msg = JSON.parse(ev.data);
         if (msg.type === "meta") {
-          metaRef.current = msg.meta as VideoMeta;
+          const m = msg.meta as VideoMeta;
+          setMeta(m);
           try {
-            decoder.configure(msg.meta);
+            decoder.configure(m);
             setStatus("");
           } catch (err) {
             setStatus(String(err));
           }
         } else if (msg.type === "error") {
-          setStatus(`Error: ${msg.message}`);
+          setStatus(msg.message);
         }
       } else if (ev.data instanceof ArrayBuffer) {
         decoder.feedPacket(ev.data);
@@ -98,7 +100,6 @@ export function ScrcpyViewer({
     const canvas = canvasRef.current;
     if (!canvas || !canvas.width || !canvas.height) return null;
     const rect = canvas.getBoundingClientRect();
-    // Account for `object-fit: contain` letterboxing inside the canvas box
     const canvasAspect = canvas.width / canvas.height;
     const rectAspect = rect.width / rect.height;
     let drawW = rect.width;
@@ -143,9 +144,17 @@ export function ScrcpyViewer({
     sendControl({ type: "key", action: 1, keycode });
   };
 
+  const toggleFullscreen = () => {
+    if (!document.fullscreenElement) {
+      wrapRef.current?.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  };
+
   return (
-    <div class={standalone ? "viewer-wrap standalone" : "viewer-wrap"}>
-      {status && <div class="status-banner">{status}</div>}
+    <div ref={wrapRef} class={standalone ? "viewer-wrap standalone" : "viewer-wrap"}>
+      {status && <div class="status-pill">{status}</div>}
       <canvas
         ref={canvasRef}
         class="viewer-canvas"
@@ -169,11 +178,30 @@ export function ScrcpyViewer({
           });
         }}
       />
-      <div class="viewer-controls">
-        <button class="btn" onClick={() => sendKey(4)}>Back</button>
-        <button class="btn" onClick={() => sendKey(3)}>Home</button>
-        <button class="btn" onClick={() => sendKey(187)}>Recents</button>
-        <button class="btn" onClick={() => sendControl({ type: "rotate" })}>Rotate</button>
+      <div class="viewer-dock">
+        <button class="btn icon-only" title="Back" onClick={() => sendKey(4)}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>
+        </button>
+        <button class="btn icon-only" title="Home" onClick={() => sendKey(3)}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/></svg>
+        </button>
+        <button class="btn icon-only" title="Recents" onClick={() => sendKey(187)}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+        </button>
+        <span class="dock-sep" />
+        <button class="btn icon-only" title="Rotate screen" onClick={() => sendControl({ type: "rotate" })}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+        </button>
+        {!standalone && (
+          <button class="btn icon-only" title="Fullscreen" onClick={toggleFullscreen}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
+          </button>
+        )}
+        {meta && (
+          <span class="dock-meta">
+            {meta.width}x{meta.height}
+          </span>
+        )}
         {installEvent && (
           <button
             class="btn primary"
@@ -182,11 +210,13 @@ export function ScrcpyViewer({
               setInstallEvent(null);
             }}
           >
-            Install App
+            Install app
           </button>
         )}
         {onExitRemoteApp && (
-          <button class="btn" onClick={onExitRemoteApp}>Close App</button>
+          <button class="btn" onClick={onExitRemoteApp}>
+            Close app
+          </button>
         )}
       </div>
     </div>

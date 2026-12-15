@@ -30,7 +30,6 @@ function parseRemoteAppRoute(): { device: string; pkg: string } | null {
 }
 
 export function App() {
-  // Standalone remote-app PWA mode: /app/<device>/<package>/
   const remoteRoute = parseRemoteAppRoute();
   if (remoteRoute) {
     return (
@@ -60,7 +59,7 @@ export function App() {
       if (msg.type === "devices") {
         const list = msg.devices as DeviceView[];
         setDevices(list);
-        setSelectedId((prev) => prev ?? list[0]?.id ?? null);
+        setSelectedId((prev) => prev ?? list.find((d) => d.online)?.id ?? list[0]?.id ?? null);
       }
     };
     return () => ws.close();
@@ -110,14 +109,18 @@ export function App() {
           const line = buf.slice(0, idx).replace(/\r$/, "");
           buf = buf.slice(idx + 1);
           if (line.startsWith("data: ")) {
-            const data = line.slice(6);
-            setDeclaroidLogs((prev) => prev + data + "\n");
+            setDeclaroidLogs((prev) => prev + line.slice(6) + "\n");
           }
         }
       }
     } finally {
       setDeclaroidRunning(false);
     }
+  };
+
+  const selectDevice = (id: string) => {
+    setSelectedId(id);
+    setActiveRemoteApp(null);
   };
 
   const filteredApps = apps.filter(
@@ -127,63 +130,84 @@ export function App() {
   );
 
   return (
-    <div class="layout">
+    <div class="shell">
       <aside class="sidebar">
         <div class="brand">
           <img src="/icon.svg" alt="adbhub" />
-          <h1>adbhub</h1>
+          <span class="brand-name">adbhub</span>
         </div>
-        {devices.length === 0 && (
-          <div class="meta-line">No devices detected on adb-server.</div>
-        )}
+        <div class="device-list">
+          {devices.length === 0 && (
+            <div class="device-meta">No devices on adb-server.</div>
+          )}
+          {devices.map((d) => (
+            <button
+              key={d.id}
+              class={d.id === selectedId ? "device-item active" : "device-item"}
+              onClick={() => selectDevice(d.id)}
+            >
+              <div class="device-item-top">
+                <span class={d.online ? "status-dot online" : "status-dot"} />
+                <span class="device-label">{d.label}</span>
+              </div>
+              <div class="device-meta">
+                <span>{d.online ? (d.transport ?? "online") : d.state}</span>
+                {d.proxy_port && <span>:{d.proxy_port}</span>}
+                {d.model && d.model !== d.label && <span>{d.model}</span>}
+              </div>
+            </button>
+          ))}
+        </div>
+      </aside>
+
+      <div class="mobile-devices">
+        <img class="mobile-brand" src="/icon.svg" alt="adbhub" />
         {devices.map((d) => (
           <button
             key={d.id}
-            class={d.id === selectedId ? "device-card active" : "device-card"}
-            onClick={() => {
-              setSelectedId(d.id);
-              setActiveRemoteApp(null);
-            }}
+            class={d.id === selectedId ? "device-chip active" : "device-chip"}
+            onClick={() => selectDevice(d.id)}
           >
-            <div class="device-row">
-              <span class="device-name">{d.label}</span>
-              <span class={d.online ? "pill online" : "pill"}>{d.state}</span>
-            </div>
-            <div class="meta-line">
-              {d.transport && <span>{d.transport}</span>}
-              {d.proxy_port && <span>proxy :{d.proxy_port}</span>}
-              {d.model && <span>{d.model}</span>}
-            </div>
+            <span class={d.online ? "status-dot online" : "status-dot"} />
+            <span>{d.id}</span>
           </button>
         ))}
-      </aside>
+      </div>
 
       <main class="main">
         {selected ? (
           <>
             <header class="topbar">
-              <div class="tabs">
-                <button
-                  class={tab === "screen" ? "tab active" : "tab"}
-                  onClick={() => {
-                    setTab("screen");
-                    setActiveRemoteApp(null);
-                  }}
-                >
-                  Screen
-                </button>
-                <button
-                  class={tab === "apps" ? "tab active" : "tab"}
-                  onClick={() => setTab("apps")}
-                >
-                  Remote Apps
-                </button>
-                <button
-                  class={tab === "declaroid" ? "tab active" : "tab"}
-                  onClick={() => setTab("declaroid")}
-                >
-                  Declaroid
-                </button>
+              <div class="topbar-left">
+                <div class="segmented" role="tablist">
+                  <button
+                    role="tab"
+                    aria-selected={tab === "screen"}
+                    class={tab === "screen" ? "seg-btn active" : "seg-btn"}
+                    onClick={() => {
+                      setTab("screen");
+                      setActiveRemoteApp(null);
+                    }}
+                  >
+                    Screen
+                  </button>
+                  <button
+                    role="tab"
+                    aria-selected={tab === "apps"}
+                    class={tab === "apps" ? "seg-btn active" : "seg-btn"}
+                    onClick={() => setTab("apps")}
+                  >
+                    Apps
+                  </button>
+                  <button
+                    role="tab"
+                    aria-selected={tab === "declaroid"}
+                    class={tab === "declaroid" ? "seg-btn active" : "seg-btn"}
+                    onClick={() => setTab("declaroid")}
+                  >
+                    Declaroid
+                  </button>
+                </div>
               </div>
               {selected.connect_targets.length > 0 && (
                 <button
@@ -199,10 +223,11 @@ export function App() {
               )}
             </header>
 
-            <section class="content">
+            <section class="stage">
               {!selected.online ? (
-                <div class="status-banner">
-                  Device <strong>{selected.id}</strong> is offline.
+                <div class="empty-state">
+                  <strong>{selected.label} is offline</strong>
+                  <span>Connect the device over USB or trigger a reconnect.</span>
                 </div>
               ) : activeRemoteApp ? (
                 <ScrcpyViewer
@@ -213,7 +238,7 @@ export function App() {
               ) : tab === "screen" ? (
                 <ScrcpyViewer deviceId={selected.id} />
               ) : tab === "apps" ? (
-                <>
+                <div class="stage-scroll">
                   <div class="apps-toolbar">
                     <input
                       class="search-input"
@@ -229,18 +254,26 @@ export function App() {
                     >
                       {appsLoading ? "Refreshing..." : "Refresh"}
                     </button>
+                    <span class="apps-count">{filteredApps.length} apps</span>
                   </div>
                   <div class="apps-grid">
                     {filteredApps.map((app) => (
-                      <div key={app.package} class="app-card">
-                        <img
-                          src={`/api/devices/${encodeURIComponent(selected.id)}/apps/${encodeURIComponent(app.package)}/icon.png`}
-                          alt={app.label}
-                          loading="lazy"
-                        />
-                        <div class="app-label">{app.label}</div>
-                        <div class="app-pkg">{app.package}</div>
-                        <div class="app-actions">
+                      <div key={app.package} class="app-tile">
+                        <button
+                          class="app-open-hit"
+                          title={`Open ${app.label} in virtual display`}
+                          onClick={() => setActiveRemoteApp(app.package)}
+                        >
+                          <img
+                            class="app-icon"
+                            src={`/api/devices/${encodeURIComponent(selected.id)}/apps/${encodeURIComponent(app.package)}/icon.png`}
+                            alt={app.label}
+                            loading="lazy"
+                          />
+                          <span class="app-name">{app.label}</span>
+                          <span class="app-pkg">{app.package}</span>
+                        </button>
+                        <div class="app-footer">
                           <button
                             class="btn primary"
                             onClick={() => setActiveRemoteApp(app.package)}
@@ -260,16 +293,16 @@ export function App() {
                       </div>
                     ))}
                   </div>
-                </>
+                </div>
               ) : (
-                <>
-                  <div class="tabs">
+                <div class="declaroid-wrap">
+                  <div class="declaroid-bar">
                     <button
                       class="btn primary"
                       disabled={declaroidRunning}
                       onClick={() => runDeclaroid(false)}
                     >
-                      Diff
+                      Run diff
                     </button>
                     <button
                       class="btn"
@@ -283,20 +316,21 @@ export function App() {
                       disabled={declaroidRunning}
                       onClick={() => runDeclaroid(true, true)}
                     >
-                      Apply --enforce
+                      Apply with enforce
                     </button>
                   </div>
                   <pre class="term-box">
-                    {declaroidLogs || "Run Diff or Apply to stream declaroid output."}
+                    {declaroidLogs || "Run diff or apply to stream declaroid output."}
                   </pre>
-                </>
+                </div>
               )}
             </section>
           </>
         ) : (
-          <section class="content">
-            <div class="status-banner">Select a device to begin.</div>
-          </section>
+          <div class="empty-state">
+            <strong>Select a device</strong>
+            <span>Choose a connected phone or tablet to view its screen, apps, or declaroid status.</span>
+          </div>
         )}
       </main>
     </div>
