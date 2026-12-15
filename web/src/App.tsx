@@ -1,4 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
+import { ConnectModal } from "./components/ConnectModal";
 import { ScrcpyViewer } from "./components/ScrcpyViewer";
 
 interface DeviceView {
@@ -50,6 +51,7 @@ export function App() {
   const [activeRemoteApp, setActiveRemoteApp] = useState<string | null>(null);
   const [declaroidLogs, setDeclaroidLogs] = useState<string>("");
   const [declaroidRunning, setDeclaroidRunning] = useState(false);
+  const [showConnect, setShowConnect] = useState(false);
 
   useEffect(() => {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -135,6 +137,13 @@ export function App() {
         <div class="brand">
           <img src="/icon.svg" alt="adbhub" />
           <span class="brand-name">adbhub</span>
+          <button
+            class="btn icon-only brand-add"
+            title="Connect or pair device"
+            onClick={() => setShowConnect(true)}
+          >
+            +
+          </button>
         </div>
         <div class="device-list">
           {devices.length === 0 && (
@@ -162,6 +171,13 @@ export function App() {
 
       <div class="mobile-devices">
         <img class="mobile-brand" src="/icon.svg" alt="adbhub" />
+        <button
+          class="device-chip"
+          title="Connect or pair device"
+          onClick={() => setShowConnect(true)}
+        >
+          + Pair
+        </button>
         {devices.map((d) => (
           <button
             key={d.id}
@@ -333,6 +349,7 @@ export function App() {
           </div>
         )}
       </main>
+      {showConnect && <ConnectModal onClose={() => setShowConnect(false)} />}
     </div>
   );
 }

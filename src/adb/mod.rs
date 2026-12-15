@@ -124,6 +124,18 @@ impl AdbClient {
         self.server_query(&format!("host:connect:{target}")).await
     }
 
+    /// Ask adb server to `adb disconnect <target>`.
+    pub async fn disconnect(&self, target: &str) -> Result<String> {
+        self.server_query(&format!("host:disconnect:{target}"))
+            .await
+    }
+
+    /// Ask adb server to `adb pair <target> <code>` (Android 11+ Wireless Debugging).
+    pub async fn pair(&self, target: &str, code: &str) -> Result<String> {
+        self.server_query(&format!("host:pair:{code}:{target}"))
+            .await
+    }
+
     /// Execute a shell command and return stdout+stderr as a string.
     pub async fn shell(&self, serial: &str, cmd: &str) -> Result<String> {
         let mut stream = self

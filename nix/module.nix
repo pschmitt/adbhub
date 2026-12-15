@@ -253,6 +253,7 @@ in
             after = [ "network-online.target" ] ++ lib.optional cfg.manageAdbServer "adb-server.service";
             wants = [ "network-online.target" ];
             requires = lib.optional cfg.manageAdbServer "adb-server.service";
+            path = [ pkgs.avahi ];
             serviceConfig = {
               User = cfg.user;
               CacheDirectory = "adbhub";

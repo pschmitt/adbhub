@@ -191,6 +191,7 @@ async fn run_server(cfg: Config) -> Result<()> {
         config: cfg.clone(),
         registry,
         apps,
+        qr_sessions: Default::default(),
     });
 
     let app = web::router(state);

@@ -1,5 +1,7 @@
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
@@ -10,8 +12,10 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use rust_embed::Embed;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::process::Command;
+use tokio::sync::RwLock;
 use tokio_stream::wrappers::ReceiverStream;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
@@ -29,10 +33,22 @@ struct WebAssets;
 
 const LOGO_SVG: &str = include_str!("../../assets/logo.svg");
 
+#[derive(Debug, Clone, Serialize)]
+pub struct QrPairSession {
+    pub id: String,
+    pub name: String,
+    pub password: String,
+    pub qr_payload: String,
+    pub status: String,
+    pub message: String,
+    pub target: Option<String>,
+}
+
 pub struct AppState {
     pub config: Config,
     pub registry: Arc<DeviceRegistry>,
     pub apps: AppCatalog,
+    pub qr_sessions: RwLock<HashMap<String, QrPairSession>>,
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -43,6 +59,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/devices/{id}/reconnect", post(reconnect_device))
         .route("/api/devices/{id}/apps", get(list_apps))
         .route("/api/devices/{id}/apps/{pkg}/icon.png", get(app_icon))
+        // Ad-hoc ADB connect / disconnect / pairing (code & QR)
+        .route("/api/adb/connect", post(adb_connect))
+        .route("/api/adb/disconnect", post(adb_disconnect))
+        .route("/api/adb/pair", post(adb_pair))
+        .route("/api/adb/pair/qr", post(adb_pair_qr_start))
+        .route("/api/adb/pair/qr/{id}", get(adb_pair_qr_status))
         // Declaroid SSE endpoints
         .route("/api/devices/{id}/declaroid/diff", get(declaroid_diff))
         .route("/api/devices/{id}/declaroid/apply", post(declaroid_apply))
@@ -100,6 +122,227 @@ async fn reconnect_device(State(state): State<Arc<AppState>>, Path(id): Path<Str
     }
     let _ = state.registry.refresh_once().await;
     Json(json!({ "device": id, "results": results })).into_response()
+}
+
+#[derive(Deserialize)]
+struct TargetRequest {
+    target: String,
+}
+
+async fn adb_connect(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<TargetRequest>,
+) -> Response {
+    let target = req.target.trim();
+    if target.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "target is required" })),
+        )
+            .into_response();
+    }
+    match state.registry.adb().connect(target).await {
+        Ok(msg) => {
+            let _ = state.registry.refresh_once().await;
+            Json(json!({ "ok": true, "message": msg.trim() })).into_response()
+        }
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn adb_disconnect(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<TargetRequest>,
+) -> Response {
+    let target = req.target.trim();
+    match state.registry.adb().disconnect(target).await {
+        Ok(msg) => {
+            let _ = state.registry.refresh_once().await;
+            Json(json!({ "ok": true, "message": msg.trim() })).into_response()
+        }
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct PairRequest {
+    target: String,
+    code: String,
+}
+
+async fn adb_pair(State(state): State<Arc<AppState>>, Json(req): Json<PairRequest>) -> Response {
+    let target = req.target.trim();
+    let code = req.code.trim();
+    if target.is_empty() || code.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "target and pairing code are required" })),
+        )
+            .into_response();
+    }
+    match state.registry.adb().pair(target, code).await {
+        Ok(msg) => {
+            let _ = state.registry.refresh_once().await;
+            Json(json!({ "ok": true, "message": msg.trim() })).into_response()
+        }
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn adb_pair_qr_start(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let id = format!("{:08x}", rand::random::<u32>());
+    let name = format!("adbhub-{id}");
+    let password = format!("{:012x}", rand::random::<u64>() & 0xFFFF_FFFF_FFFF);
+    let qr_payload = format!("WIFI:T:ADB;S:{name};P:{password};;");
+
+    let session = QrPairSession {
+        id: id.clone(),
+        name: name.clone(),
+        password: password.clone(),
+        qr_payload,
+        status: "waiting".to_owned(),
+        message: "Scan this QR code in Android Wireless Debugging -> Pair device with QR code."
+            .to_owned(),
+        target: None,
+    };
+
+    state
+        .qr_sessions
+        .write()
+        .await
+        .insert(id.clone(), session.clone());
+
+    let state_bg = Arc::clone(&state);
+    tokio::spawn(async move {
+        run_qr_pair_watcher(state_bg, id, name, password).await;
+    });
+
+    Json(session)
+}
+
+async fn adb_pair_qr_status(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let sessions = state.qr_sessions.read().await;
+    match sessions.get(&id) {
+        Some(s) => Json(s.clone()).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "pairing session not found" })),
+        )
+            .into_response(),
+    }
+}
+
+async fn run_qr_pair_watcher(state: Arc<AppState>, id: String, name: String, password: String) {
+    // Poll avahi-browse for up to 120 seconds for `_adb-tls-pairing._tcp` matching `name`.
+    for _ in 0..60 {
+        if let Some((ip, port)) = find_avahi_service("_adb-tls-pairing._tcp", Some(&name), None).await
+        {
+            let target = format!("{ip}:{port}");
+            info!(%id, %target, "discovered QR pairing target via mDNS");
+            match state.registry.adb().pair(&target, &password).await {
+                Ok(msg) => {
+                    // Try to discover and auto-connect `_adb-tls-connect._tcp` on the same IP
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    let mut final_status = "paired".to_owned();
+                    let mut final_msg = msg.trim().to_owned();
+                    let mut final_target = target;
+
+                    if let Some((cip, cport)) =
+                        find_avahi_service("_adb-tls-connect._tcp", None, Some(&ip)).await
+                    {
+                        let conn_target = format!("{cip}:{cport}");
+                        if let Ok(cmsg) = state.registry.adb().connect(&conn_target).await {
+                            final_status = "connected".to_owned();
+                            final_msg = format!("{final_msg}; {}", cmsg.trim());
+                            final_target = conn_target;
+                        }
+                    }
+
+                    let _ = state.registry.refresh_once().await;
+                    if let Some(s) = state.qr_sessions.write().await.get_mut(&id) {
+                        s.status = final_status;
+                        s.message = final_msg;
+                        s.target = Some(final_target);
+                    }
+                    return;
+                }
+                Err(err) => {
+                    if let Some(s) = state.qr_sessions.write().await.get_mut(&id) {
+                        s.status = "error".to_owned();
+                        s.message = format!("Pairing failed: {err}");
+                        s.target = Some(target);
+                    }
+                    return;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+
+    if let Some(s) = state.qr_sessions.write().await.get_mut(&id) {
+        if s.status == "waiting" {
+            s.status = "expired".to_owned();
+            s.message = "QR pairing timed out. Generate a new QR code to try again.".to_owned();
+        }
+    }
+}
+
+async fn find_avahi_service(
+    service_type: &str,
+    match_name: Option<&str>,
+    match_ip: Option<&str>,
+) -> Option<(String, u16)> {
+    let out = Command::new("avahi-browse")
+        .args(["-r", "-p", "-t", service_type])
+        .output()
+        .await
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        // Resolved parsable line: =;iface;IPv4;name;type;domain;host;address;port;txt
+        if !line.starts_with("=;") {
+            continue;
+        }
+        let cols: Vec<&str> = line.split(';').collect();
+        if cols.len() < 9 {
+            continue;
+        }
+        let svc_name = cols[3];
+        let ip = cols[7];
+        let Ok(port) = cols[8].parse::<u16>() else {
+            continue;
+        };
+        if let Some(want_name) = match_name
+            && !svc_name.contains(want_name)
+        {
+            continue;
+        }
+        if let Some(want_ip) = match_ip
+            && ip != want_ip
+        {
+            continue;
+        }
+        return Some((ip.to_owned(), port));
+    }
+    None
 }
 
 #[derive(Deserialize)]
