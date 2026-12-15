@@ -8,6 +8,7 @@ import {
 } from "./components/AppAdmin";
 import { CommandPalette, PaletteEntry } from "./components/CommandPalette";
 import { DeclaroidPanel } from "./components/DeclaroidPanel";
+import { InstallSheet } from "./components/InstallSheet";
 import { ConnectModal } from "./components/ConnectModal";
 import { BellIcon } from "./components/NotifyToggle";
 import { NotifySettings } from "./components/NotifySettings";
@@ -398,19 +399,39 @@ function routePath(device: string, tab: Tab, app: string | null): string {
   return app ? `${base}/${encodeURIComponent(app)}` : base;
 }
 
-export function App() {
-  const remoteRoute = parseRemoteAppRoute();
-  if (remoteRoute) {
+/** A remote app's own page: the stream, or first its install screen. */
+function RemoteAppPage({ device, pkg }: { device: string; pkg: string }) {
+  const [installing, setInstalling] = useState(
+    () =>
+      new URLSearchParams(window.location.search).has("install") &&
+      !window.matchMedia("(display-mode: standalone)").matches,
+  );
+  if (installing) {
     return (
-      <ScrcpyViewer
-        deviceId={remoteRoute.device}
-        startApp={remoteRoute.pkg}
-        // The app's own display, sized to this screen.
-        displayPreset="window"
-        standalone
+      <InstallSheet
+        device={device}
+        pkg={pkg}
+        onOpen={() => {
+          window.history.replaceState(null, "", window.location.pathname);
+          setInstalling(false);
+        }}
       />
     );
   }
+  return (
+    <ScrcpyViewer
+      deviceId={device}
+      startApp={pkg}
+      // The app's own display, sized to this screen.
+      displayPreset="window"
+      standalone
+    />
+  );
+}
+
+export function App() {
+  const remoteRoute = parseRemoteAppRoute();
+  if (remoteRoute) return <RemoteAppPage device={remoteRoute.device} pkg={remoteRoute.pkg} />;
 
   const initialRoute = parseDeviceRoute();
   const [devices, setDevices] = useState<DeviceView[]>([]);

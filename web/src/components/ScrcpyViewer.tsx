@@ -165,12 +165,18 @@ export function ScrcpyViewer({
     }
   };
 
+  // An app on its own (virtual) display runs while the phone is locked: the
+  // lock screen only matters when mirroring the physical screen.
+  const virtualDisplay = Boolean(startApp) || displayPreset !== "device";
+
   useEffect(() => {
     autoAttemptedRef.current = false;
+    setLocked(false);
+    if (virtualDisplay) return;
     void checkLockState();
     const timer = window.setInterval(() => void checkLockState(), 10000);
     return () => window.clearInterval(timer);
-  }, [deviceId, autoUnlock]);
+  }, [deviceId, autoUnlock, virtualDisplay]);
 
   useEffect(() => {
     const onPrompt = (e: Event) => {

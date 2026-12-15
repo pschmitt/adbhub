@@ -98,6 +98,28 @@ function Icon({ name }: { name: keyof typeof ICONS }) {
 }
 
 /** The three-dot (and right-click / long-press) menu of an app tile. */
+/**
+ * Installs the remote app's page as an app. Chrome's Web Install API
+ * (`navigator.install`) does it from here; elsewhere the app's page opens on
+ * its install screen, since browsers only offer to install the page shown.
+ */
+async function installPwa(href: string) {
+  const nav = navigator as Navigator & {
+    install?: (url: string, manifestId: string) => Promise<unknown>;
+  };
+  if (nav.install) {
+    try {
+      const url = new URL(href, window.location.href).href;
+      await nav.install(url, url);
+      return;
+    } catch (err) {
+      // Declined by the user: done. Anything else: the install screen.
+      if (err instanceof DOMException && err.name === "AbortError") return;
+    }
+  }
+  window.open(`${href}?install=1`, "_blank", "noopener");
+}
+
 export function AppTileMenu({ app, onAction, onOpen, pwaHref, openAtRef }: MenuProps) {
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -175,9 +197,9 @@ export function AppTileMenu({ app, onAction, onOpen, pwaHref, openAtRef }: MenuP
           <div class="menu-label app-menu-title">{app.label}</div>
           <button class="menu-item" onClick={() => { setPos(null); onOpen(); }}><span class="menu-item-icon"><Icon name="open" />Open</span></button>
           <button class="menu-item" onClick={() => act("app_info")}><span class="menu-item-icon"><Icon name="info" />App info (on device)</span></button>
-          <a class="menu-item" href={pwaHref} target="_blank" rel="noreferrer" onClick={() => setPos(null)}>
+          <button class="menu-item" onClick={() => { setPos(null); void installPwa(pwaHref); }}>
             <span class="menu-item-icon"><Icon name="pwa" />Install as app / PWA</span>
-          </a>
+          </button>
           <div class="menu-sep" />
           <button class="menu-item" onClick={() => act("force_stop")}><span class="menu-item-icon"><Icon name="stop" />Force stop</span></button>
           <button class="menu-item" onClick={() => act("clear_cache")}><span class="menu-item-icon"><Icon name="cache" />Clear cache</span></button>
