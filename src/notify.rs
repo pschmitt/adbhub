@@ -236,7 +236,7 @@ fn build_message(device: &str, ev: &Event, label: &str, title: &str, body: &str)
         device: device.to_owned(),
         package: ev.pkg.clone(),
         app_payload: common(app_title, format!("/app/{device}/{}/", ev.pkg)),
-        hub_payload: common(hub_title, format!("/device/{device}/apps/{}", ev.pkg)),
+        hub_payload: common(hub_title, format!("/hub/device/{device}/apps/{}", ev.pkg)),
     }
 }
 
@@ -311,7 +311,7 @@ mod tests {
         assert_eq!(m.app_payload["key"], "k1");
         assert_eq!(m.app_payload["device"], "dev");
         assert_eq!(m.app_payload["url"], "/app/dev/a.b/");
-        assert_eq!(m.hub_payload["url"], "/device/dev/apps/a.b");
+        assert_eq!(m.hub_payload["url"], "/hub/device/dev/apps/a.b");
         assert_eq!(m.app_payload["has_intent"], true);
         assert_eq!(m.app_payload["actions"], json!([]));
         let m = build_message("dev", &ev, "App", "", "World");
