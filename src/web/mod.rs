@@ -23,7 +23,7 @@ use tracing::{debug, info, warn};
 
 use crate::adb::DeviceRegistry;
 use crate::apps::AppCatalog;
-use crate::config::Config;
+use crate::config::{Config, RbwApiConfig, RbwPinRef};
 use crate::declaroid::{DeclaroidAction, spawn_declaroid};
 use crate::scrcpy::{self, ControlEvent, ScrcpyOptions};
 
@@ -210,7 +210,7 @@ async fn device_lock_state(
         .config
         .devices
         .get(&id)
-        .is_some_and(|d| d.pin_command.is_some());
+        .is_some_and(|d| d.rbw_pin.is_some() || d.pin_command.is_some());
     match state.registry.adb().lock_state(&dev.serial).await {
         Ok((locked, screen_on)) => Json(json!({
             "locked": locked,
@@ -237,42 +237,55 @@ async fn unlock_device(State(state): State<Arc<AppState>>, Path(id): Path<String
                 .into_response();
         }
     };
-    let Some(pin_cmd) = state
-        .config
-        .devices
-        .get(&id)
-        .and_then(|d| d.pin_command.as_deref())
-    else {
+    let Some(dev_cfg) = state.config.devices.get(&id) else {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": "no pin_command configured for this device" })),
+            Json(json!({ "ok": false, "error": "device not configured for unlock" })),
         )
             .into_response();
     };
 
-    let out = match Command::new("/bin/sh").args(["-lc", pin_cmd]).output().await {
-        Ok(o) if o.status.success() => o,
-        Ok(o) => {
-            let stderr = String::from_utf8_lossy(&o.stderr).trim().to_owned();
-            return (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({
-                    "ok": false,
-                    "error": if stderr.is_empty() { "pin_command failed".to_owned() } else { stderr },
-                })),
-            )
-                .into_response();
+    let pin = if let (Some(api_cfg), Some(pin_ref)) = (&state.config.rbw_api, &dev_cfg.rbw_pin) {
+        match fetch_rbw_pin(api_cfg, pin_ref).await {
+            Ok(p) => p,
+            Err(err) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({ "ok": false, "error": err })),
+                )
+                    .into_response();
+            }
         }
-        Err(err) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "ok": false, "error": err.to_string() })),
-            )
-                .into_response();
-        }
+    } else if let Some(pin_cmd) = dev_cfg.pin_command.as_deref() {
+        let out = match Command::new("/bin/sh").args(["-lc", pin_cmd]).output().await {
+            Ok(o) if o.status.success() => o,
+            Ok(o) => {
+                let stderr = String::from_utf8_lossy(&o.stderr).trim().to_owned();
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({
+                        "ok": false,
+                        "error": if stderr.is_empty() { "pin_command failed".to_owned() } else { stderr },
+                    })),
+                )
+                    .into_response();
+            }
+            Err(err) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "ok": false, "error": err.to_string() })),
+                )
+                    .into_response();
+            }
+        };
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    } else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "no rbw_pin or pin_command configured for this device" })),
+        )
+            .into_response();
     };
-
-    let pin = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     if pin.is_empty() {
         return (
             StatusCode::BAD_GATEWAY,
@@ -297,6 +310,68 @@ async fn unlock_device(State(state): State<Arc<AppState>>, Path(id): Path<String
         .await
         .unwrap_or((false, true));
     Json(json!({ "ok": true, "locked": locked, "screen_on": screen_on })).into_response()
+}
+
+async fn fetch_rbw_pin(api: &RbwApiConfig, pin_ref: &RbwPinRef) -> Result<String, String> {
+    let ca_pem = tokio::fs::read(&api.ca_cert)
+        .await
+        .map_err(|e| format!("reading rbw CA cert: {e}"))?;
+    let cert_pem = tokio::fs::read(&api.client_cert)
+        .await
+        .map_err(|e| format!("reading rbw client cert: {e}"))?;
+    let key_pem = tokio::fs::read(&api.client_key)
+        .await
+        .map_err(|e| format!("reading rbw client key: {e}"))?;
+
+    let mut combined = cert_pem;
+    if !combined.ends_with(b"\n") {
+        combined.push(b'\n');
+    }
+    combined.extend_from_slice(&key_pem);
+
+    let ca = reqwest::Certificate::from_pem(&ca_pem)
+        .map_err(|e| format!("parsing rbw CA cert: {e}"))?;
+    let identity = reqwest::Identity::from_pem(&combined)
+        .map_err(|e| format!("parsing rbw client identity: {e}"))?;
+
+    let client = reqwest::Client::builder()
+        .add_root_certificate(ca)
+        .identity(identity)
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|e| format!("building rbw mTLS client: {e}"))?;
+
+    let base = api.url.trim_end_matches('/');
+    let url = format!("{base}/v1/items/{}/fields/{}", pin_ref.item_id, pin_ref.field);
+    let mut req = client.get(&url);
+    if let Some(acct) = pin_ref.account.as_deref().or(api.account.as_deref()) {
+        req = req.header("X-Rbw-Account", acct);
+    }
+
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("rbw API request failed: {e}"))?;
+
+    if resp.status() == reqwest::StatusCode::LOCKED {
+        return Err("rbw vault is locked — unlock rbw first".to_owned());
+    }
+    if !resp.status().is_success() {
+        return Err(format!("rbw API returned HTTP {}", resp.status()));
+    }
+
+    #[derive(Deserialize)]
+    struct FieldResp {
+        value: Option<String>,
+    }
+    let body: FieldResp = resp
+        .json()
+        .await
+        .map_err(|e| format!("decoding rbw API response: {e}"))?;
+    body.value
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| "rbw field value is empty".to_owned())
 }
 
 #[derive(Deserialize)]

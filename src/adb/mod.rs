@@ -576,7 +576,7 @@ impl DeviceRegistry {
                     proxy_port: cfg.proxy.as_ref().filter(|p| p.enable).map(|p| p.port),
                     connect_targets: cfg.connect.clone(),
                     commands,
-                    can_unlock: cfg.pin_command.is_some(),
+                    can_unlock: cfg.rbw_pin.is_some() || cfg.pin_command.is_some(),
                 });
             } else {
                 let form_factor = detect_form_factor(name, Some(&cfg.match_str), None, None);
@@ -597,7 +597,7 @@ impl DeviceRegistry {
                     proxy_port: cfg.proxy.as_ref().filter(|p| p.enable).map(|p| p.port),
                     connect_targets: cfg.connect.clone(),
                     commands,
-                    can_unlock: cfg.pin_command.is_some(),
+                    can_unlock: cfg.rbw_pin.is_some() || cfg.pin_command.is_some(),
                 });
             }
         }

@@ -71,6 +71,31 @@ let
           description = "Optional host command printing the device unlock PIN/password to stdout.";
         };
 
+        rbwPin = mkOption {
+          type = types.nullOr (
+            types.submodule {
+              options = {
+                itemId = mkOption {
+                  type = types.str;
+                  description = "Bitwarden/rbw item UUID granted to the adbhub rbw API client.";
+                };
+                field = mkOption {
+                  type = types.str;
+                  default = "password";
+                  description = "Granted rbw field token (e.g. password or custom/pin).";
+                };
+                account = mkOption {
+                  type = types.nullOr types.str;
+                  default = null;
+                  description = "Optional rbw account override (sent in X-Rbw-Account).";
+                };
+              };
+            }
+          );
+          default = null;
+          description = "Least-privilege rbw Remote Field API reference for device PIN unlock.";
+        };
+
         commands = mkOption {
           type = types.attrsOf (
             types.submodule (
@@ -170,6 +195,13 @@ let
         // lib.optionalAttrs (d.imageUrl != null) { image_url = d.imageUrl; }
         // lib.optionalAttrs (d.declaroidConfig != null) { declaroid_config = d.declaroidConfig; }
         // lib.optionalAttrs (d.pinCommand != null) { pin_command = d.pinCommand; }
+        // lib.optionalAttrs (d.rbwPin != null) {
+          rbw_pin = {
+            item_id = d.rbwPin.itemId;
+            inherit (d.rbwPin) field;
+          }
+          // lib.optionalAttrs (d.rbwPin.account != null) { inherit (d.rbwPin) account; };
+        }
         // lib.optionalAttrs (d.commands != { }) {
           commands = lib.mapAttrs (_: c: {
             inherit (c) label exec;
@@ -194,6 +226,15 @@ let
     }
     // lib.optionalAttrs (cfg.declaroidConfig != null) {
       declaroid_config = cfg.declaroidConfig;
+    }
+    // lib.optionalAttrs (cfg.rbwApi != null) {
+      rbw_api = {
+        inherit (cfg.rbwApi) url;
+        ca_cert = cfg.rbwApi.caCert;
+        client_cert = cfg.rbwApi.clientCert;
+        client_key = cfg.rbwApi.clientKey;
+      }
+      // lib.optionalAttrs (cfg.rbwApi.account != null) { inherit (cfg.rbwApi) account; };
     }
   );
 in
@@ -274,6 +315,39 @@ in
       type = types.listOf types.package;
       default = [ ];
       description = "Additional packages added to adbhub.service PATH for custom commands.";
+    };
+
+    rbwApi = mkOption {
+      type = types.nullOr (
+        types.submodule {
+          options = {
+            url = mkOption {
+              type = types.str;
+              example = "https://127.0.0.1:24871";
+              description = "Base URL of the rbw Remote Field API listener.";
+            };
+            caCert = mkOption {
+              type = types.str;
+              description = "Path to the rbw API CA certificate PEM.";
+            };
+            clientCert = mkOption {
+              type = types.str;
+              description = "Path to the adbhub mTLS client certificate PEM.";
+            };
+            clientKey = mkOption {
+              type = types.str;
+              description = "Path to the adbhub mTLS client private key PEM.";
+            };
+            account = mkOption {
+              type = types.nullOr types.str;
+              default = null;
+              description = "Default rbw account name (X-Rbw-Account).";
+            };
+          };
+        }
+      );
+      default = null;
+      description = "Optional mTLS rbw Remote Field API client configuration.";
     };
 
     devices = mkOption {

@@ -29,8 +29,31 @@ pub struct Config {
     pub cache_dir: PathBuf,
     /// Optional directory serving the web UI from disk instead of embedded assets.
     pub web_dir: Option<PathBuf>,
+    /// Optional mTLS rbw Remote Field API configuration for least-privilege PIN reads.
+    pub rbw_api: Option<RbwApiConfig>,
     /// Named devices managed by this hub.
     pub devices: BTreeMap<String, DeviceConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RbwApiConfig {
+    pub url: String,
+    pub ca_cert: PathBuf,
+    pub client_cert: PathBuf,
+    pub client_key: PathBuf,
+    pub account: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RbwPinRef {
+    pub item_id: String,
+    #[serde(default = "default_pin_field")]
+    pub field: String,
+    pub account: Option<String>,
+}
+
+fn default_pin_field() -> String {
+    "password".to_owned()
 }
 
 impl Default for Config {
@@ -47,6 +70,7 @@ impl Default for Config {
             declaroid_config: None,
             cache_dir: PathBuf::from("/var/cache/adbhub"),
             web_dir: None,
+            rbw_api: None,
             devices: BTreeMap::new(),
         }
     }
@@ -71,6 +95,8 @@ pub struct DeviceConfig {
     pub declaroid_config: Option<PathBuf>,
     /// Optional host command that prints the device unlock PIN/password to stdout (e.g. `rbw get ...`).
     pub pin_command: Option<String>,
+    /// Optional rbw Remote Field API item/field reference for least-privilege PIN unlock.
+    pub rbw_pin: Option<RbwPinRef>,
     /// Custom host commands exposed as buttons (and optional auto-run when selecting an offline device).
     pub commands: BTreeMap<String, CommandConfig>,
 }
@@ -107,6 +133,7 @@ impl Default for DeviceConfig {
             proxy: None,
             declaroid_config: None,
             pin_command: None,
+            rbw_pin: None,
             commands: BTreeMap::new(),
         }
     }
