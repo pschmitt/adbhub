@@ -3,6 +3,7 @@ mod apps;
 mod auth;
 mod cli;
 mod cluster;
+mod complete;
 mod config;
 mod connect;
 mod declaroid;
@@ -22,7 +23,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand, ValueHint};
+use clap_complete::engine::ArgValueCompleter;
 use tokio::net::TcpListener;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
@@ -47,11 +49,11 @@ struct Cli {
     url: Option<String>,
 
     /// The `adb` binary used by `connect`, `scrcpy` and `shell`.
-    #[arg(long, env = "ADBHUB_ADB", default_value = "adb", global = true)]
+    #[arg(long, env = "ADBHUB_ADB", default_value = "adb", global = true, value_hint = ValueHint::CommandName)]
     adb: String,
 
     /// The `scrcpy` binary used by `scrcpy`.
-    #[arg(long, env = "ADBHUB_SCRCPY", default_value = "scrcpy", global = true)]
+    #[arg(long, env = "ADBHUB_SCRCPY", default_value = "scrcpy", global = true, value_hint = ValueHint::CommandName)]
     scrcpy: String,
 
     /// Colored output: on a terminal (and without NO_COLOR) by default.
@@ -78,7 +80,8 @@ struct Cli {
     #[arg(
         long,
         env = "ADBHUB_TOKEN_FILE",
-        default_value = "/run/adbhub/api-token"
+        default_value = "/run/adbhub/api-token",
+        value_hint = ValueHint::FilePath
     )]
     token_file: PathBuf,
 
@@ -91,7 +94,7 @@ enum Commands {
     /// Run the adbhub daemon (HTTP/WS API, embedded web UI, and ADB TCP proxies).
     Serve {
         /// Path to adbhub.toml.
-        #[arg(short, long, env = "ADBHUB_CONFIG")]
+        #[arg(short, long, env = "ADBHUB_CONFIG", value_hint = ValueHint::FilePath)]
         config: Option<PathBuf>,
         /// Override HTTP listen address.
         #[arg(long)]
@@ -100,7 +103,7 @@ enum Commands {
         #[arg(long)]
         adb_addr: Option<String>,
         /// Serve web assets from a local directory instead of embedded files.
-        #[arg(long)]
+        #[arg(long, value_hint = ValueHint::DirPath)]
         web_dir: Option<PathBuf>,
         /// Node-only mode: no web UI/API, just serve this host's adb to the cluster.
         #[arg(long)]
@@ -113,6 +116,7 @@ enum Commands {
     },
     /// List launchable apps on a device.
     Apps {
+        #[arg(add = ArgValueCompleter::new(complete::device))]
         device: String,
         #[arg(long)]
         refresh: bool,
@@ -126,8 +130,14 @@ enum Commands {
     },
     /// Open the interactive terminal dashboard.
     Tui,
+    /// Print a static completion script (the dynamic one: `COMPLETE=<shell> adbhub`).
+    Completions {
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
     /// Put a device on this host's adb server and print its serial.
     Connect {
+        #[arg(add = ArgValueCompleter::new(complete::device))]
         device: String,
         /// Answer confirmation questions (`confirm.connect`) with yes.
         #[arg(short, long)]
@@ -135,6 +145,7 @@ enum Commands {
     },
     /// Mirror a device with scrcpy (focus its window, or run a reconnecting session).
     Scrcpy {
+        #[arg(add = ArgValueCompleter::new(complete::device))]
         device: String,
         /// Desktop notifications on connect, reconnect and failure.
         #[arg(long)]
@@ -148,18 +159,19 @@ enum Commands {
     },
     /// Open `adb shell` on a device (or run a command), passing its exit code through.
     Shell {
+        #[arg(add = ArgValueCompleter::new(complete::device))]
         device: String,
         /// Answer confirmation questions (`confirm.connect`) with yes.
         #[arg(short, long)]
         yes: bool,
         /// The command to run, after `--`; none: an interactive shell.
-        #[arg(last = true)]
+        #[arg(last = true, value_hint = ValueHint::CommandWithArguments)]
         command: Vec<String>,
     },
     /// Write one `adbhub-scrcpy-<id>.desktop` launcher per configured device.
     DesktopEntries {
         /// Where to write them (default: ~/.local/share/applications).
-        #[arg(long)]
+        #[arg(long, value_hint = ValueHint::DirPath)]
         dir: Option<PathBuf>,
     },
 }
@@ -167,17 +179,27 @@ enum Commands {
 #[derive(Subcommand)]
 enum DeclaroidSubcommand {
     /// Show declaroid drift for a device.
-    Diff { device: String },
+    Diff {
+        #[arg(add = ArgValueCompleter::new(complete::device))]
+        device: String,
+    },
     /// Apply declaroid configuration to a device.
     Apply {
+        #[arg(add = ArgValueCompleter::new(complete::device))]
         device: String,
         #[arg(long)]
         enforce: bool,
     },
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // `COMPLETE=<shell> adbhub` prints the registration script; on every <TAB> the
+    // shell calls back into the binary, which answers and exits here.
+    clap_complete::CompleteEnv::with_factory(Cli::command).complete();
+    tokio::runtime::Runtime::new()?.block_on(run())
+}
+
+async fn run() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("adbhub=info")),
@@ -270,6 +292,11 @@ async fn main() -> Result<()> {
                     client.declaroid_stream(&device, true, enforce).await
                 }
             }
+        }
+        Commands::Completions { shell } => {
+            let mut cmd = Cli::command();
+            clap_complete::generate(shell, &mut cmd, "adbhub", &mut std::io::stdout());
+            Ok(())
         }
         Commands::Tui => {
             let theme = style::Style::for_stdout(cli.color, cli.icons);

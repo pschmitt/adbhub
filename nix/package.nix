@@ -2,6 +2,8 @@
   lib,
   runCommand,
   makeWrapper,
+  installShellFiles,
+  stdenv,
   scrcpy,
   android-tools,
   craneLib,
@@ -67,7 +69,10 @@ craneLib.buildPackage (
     cargoArtifacts = deps;
     doCheck = true;
 
-    nativeBuildInputs = [ makeWrapper ];
+    nativeBuildInputs = [
+      makeWrapper
+      installShellFiles
+    ];
 
     # `adbhub connect`, `scrcpy` and `shell` need adb and scrcpy: bring them
     # along, behind whatever the caller has on PATH. `--adb`/`ADBHUB_ADB` and
@@ -82,6 +87,15 @@ craneLib.buildPackage (
             android-tools
           ]
         }
+
+      # Dynamic completion: small registration scripts that call back into the
+      # binary, so subcommands, flags and live device ids all complete.
+      ${lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
+        installShellCompletion --cmd adbhub \
+          --bash <(COMPLETE=bash $out/bin/adbhub) \
+          --zsh <(COMPLETE=zsh $out/bin/adbhub) \
+          --fish <(COMPLETE=fish $out/bin/adbhub)
+      ''}
     '';
 
     preBuild = ''

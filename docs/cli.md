@@ -31,6 +31,25 @@ adbhub desktop-entries [--dir DIR]            # one scrcpy launcher per configur
 
 `connect`, `scrcpy` and `shell` are meant for [cluster nodes](cluster.md#the-cli-on-a-node).
 
+## Shell completion
+
+The Nix package installs completions for bash, zsh and fish. They are dynamic: on
+every `<TAB>` the shell asks `adbhub`, so subcommands, flags, `--color`/`--icons`
+values and directory/file arguments complete, and so do device ids (read live from
+the hub or the node's local socket, with the label, model and state as the
+description; silently nothing when the hub does not answer within 300 ms).
+
+Without Nix, load the script yourself:
+
+```sh
+source <(COMPLETE=bash adbhub)                      # ~/.bashrc
+source <(COMPLETE=zsh adbhub)                       # ~/.zshrc, after compinit
+COMPLETE=fish adbhub | source                       # config.fish
+```
+
+`adbhub completions <bash|zsh|fish|...>` prints a static script (no live device ids)
+for shells and setups where the dynamic one does not fit.
+
 ## TUI
 
 A device picker with two-line rows: the label, state dot and transport on the first
