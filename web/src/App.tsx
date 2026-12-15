@@ -349,6 +349,15 @@ const MENU_ICONS: Record<string, JSX.Element> = {
 };
 
 /** A 16px stroke icon for overflow-menu items. */
+/** A Material-style on/off switch for menu rows (the row is the button). */
+function Switch({ on }: { on: boolean }) {
+  return (
+    <span class={on ? "switch on" : "switch"} aria-hidden="true">
+      <span class="switch-thumb" />
+    </span>
+  );
+}
+
 function MenuIcon({ name }: { name: keyof typeof MENU_ICONS }) {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -988,11 +997,9 @@ export function App() {
                               ))}
                             </div>
                           </div>
-                          <button class="menu-item" onClick={toggleStayAwake}>
+                          <button class="menu-item" role="switch" aria-checked={stayAwake} onClick={toggleStayAwake}>
                             <span class="menu-item-icon"><MenuIcon name="sun" />Keep screen awake</span>
-                            <span class={stayAwake ? "menu-pill on" : "menu-pill"}>
-                              {stayAwake ? "On" : "Off"}
-                            </span>
+                            <Switch on={stayAwake} />
                           </button>
                           {selected.can_unlock && (
                             <div class="menu-split">
@@ -1006,27 +1013,27 @@ export function App() {
                                 <span class="menu-item-icon"><MenuIcon name="unlock" />Unlock device</span>
                               </button>
                               <button
-                                class={autoUnlock ? "menu-pill on" : "menu-pill"}
-                                title={`Unlock automatically when the screen is locked (${autoUnlock ? "on" : "off"})`}
+                                class="menu-switch"
+                                role="switch"
+                                aria-checked={autoUnlock}
+                                title="Unlock automatically when the screen is locked"
                                 onClick={toggleAutoUnlock}
                               >
-                                <MenuIcon name="key" />
                                 Auto
+                                <Switch on={autoUnlock} />
                               </button>
                             </div>
                           )}
                           {!activeRemoteApp && tab === "screen" && (
                             <button
                               class="menu-item"
-                              onClick={() => {
-                                setScreenVirtual((v) => !v);
-                                setMenuOpen(false);
-                              }}
+                              role="switch"
+                              aria-checked={screenVirtual}
+                              title="A virtual screen of its own instead of mirroring the phone's"
+                              onClick={() => setScreenVirtual((v) => !v)}
                             >
-                              <span class="menu-item-icon"><MenuIcon name="monitor" />Display mode</span>
-                              <span class={screenVirtual ? "menu-pill on" : "menu-pill"}>
-                                {screenVirtual ? "Virtual" : "Physical"}
-                              </span>
+                              <span class="menu-item-icon"><MenuIcon name="monitor" />Virtual screen</span>
+                              <Switch on={screenVirtual} />
                             </button>
                           )}
                           {((activeRemoteApp && displayPreset !== "device") ||

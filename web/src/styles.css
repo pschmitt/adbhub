@@ -1572,3 +1572,51 @@ a.menu-item {
 .menu-seg .seg-btn svg {
   display: block;
 }
+
+/* Material-style switch */
+.switch {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 14px;
+  margin: 0 3px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  transition: background 0.18s ease;
+}
+
+.switch-thumb {
+  position: absolute;
+  top: 50%;
+  left: -3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #cfd5df;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+  transform: translateY(-50%);
+  transition: left 0.18s ease, background 0.18s ease;
+}
+
+.switch.on {
+  background: color-mix(in srgb, var(--live) 45%, transparent);
+}
+
+.switch.on .switch-thumb {
+  left: 17px;
+  background: var(--live);
+}
+
+.menu-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px 6px 10px;
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
