@@ -86,6 +86,9 @@ function CtxIcon({ name }: { name: keyof typeof CTX_ICONS }) {
 }
 
 /** Status texts that mean "working on it" (shown with a spinner). */
+/** How far (px, after damping) the lost screen must be pulled to reconnect. */
+const PULL_TRIGGER = 70;
+
 const BUSY = /^(Connecting|Starting|Reconnecting|Waiting|Unlocking)/;
 
 export function ScrcpyViewer({
@@ -584,6 +587,16 @@ export function ScrcpyViewer({
     };
   }, [ctxMenu]);
 
+  // Pull down on the "lost" screen to reconnect (installed apps have no
+  // browser pull-to-refresh).
+  const [pull, setPull] = useState(0);
+  const pullRef = useRef<{ id: number; y: number } | null>(null);
+  const retryNow = () => {
+    setStatus("Connecting...");
+    autoRetryRef.current = 0;
+    setAttempt((n) => n + 1);
+  };
+
   const onContextMenu = (e: MouseEvent) => {
     e.preventDefault();
     if ((e as PointerEvent).pointerType && (e as PointerEvent).pointerType !== "mouse") return;
@@ -705,9 +718,43 @@ export function ScrcpyViewer({
     >
       {status && (
         // A loading screen over the stream: connecting and recovering get a
-        // spinner, a lost stream a Reconnect button.
-        <div class={BUSY.test(status) && !closed ? "stream-overlay busy" : "stream-overlay"}>
-          <div class="stream-overlay-card">
+        // spinner, a lost stream a Reconnect button (and pull down to retry,
+        // like pull-to-refresh).
+        <div
+          class={BUSY.test(status) && !closed ? "stream-overlay busy" : closed ? "stream-overlay pullable" : "stream-overlay"}
+          onPointerDown={(e) => {
+            if (!closed || (e.target as HTMLElement).closest("button")) return;
+            pullRef.current = { id: e.pointerId, y: e.clientY };
+            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+          }}
+          onPointerMove={(e) => {
+            const p = pullRef.current;
+            if (!p || p.id !== e.pointerId) return;
+            setPull(Math.max(0, Math.min(140, (e.clientY - p.y) * 0.6)));
+          }}
+          onPointerUp={(e) => {
+            const p = pullRef.current;
+            if (!p || p.id !== e.pointerId) return;
+            pullRef.current = null;
+            const go = pull >= PULL_TRIGGER;
+            setPull(0);
+            if (go) retryNow();
+          }}
+          onPointerCancel={() => {
+            pullRef.current = null;
+            setPull(0);
+          }}
+        >
+          {closed && (
+            <div class={pull >= PULL_TRIGGER ? "stream-pull ready" : "stream-pull"} style={{ opacity: Math.min(1, pull / PULL_TRIGGER) }}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style={{ transform: `rotate(${pull * 2.6}deg)` }}>
+                <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
+                <path d="M21 3v5h-5" />
+              </svg>
+              <span>{pull >= PULL_TRIGGER ? "Release to reconnect" : "Pull to reconnect"}</span>
+            </div>
+          )}
+          <div class="stream-overlay-card" style={pull ? { transform: `translateY(${pull}px)`, transition: "none" } : undefined}>
             {BUSY.test(status) && !closed ? (
               <span class="stream-spinner" />
             ) : (
@@ -719,14 +766,7 @@ export function ScrcpyViewer({
             )}
             <span class="stream-overlay-text">{status}</span>
             {closed && (
-              <button
-                class="btn primary stream-overlay-btn"
-                onClick={() => {
-                  setStatus("Connecting...");
-                  autoRetryRef.current = 0;
-                  setAttempt((n) => n + 1);
-                }}
-              >
+              <button class="btn primary stream-overlay-btn" onClick={retryNow}>
                 Reconnect
               </button>
             )}

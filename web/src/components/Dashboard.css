@@ -180,8 +180,7 @@
   pointer-events: none;
 }
 
-.dash-state,
-.dash-battery {
+.dash-state {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -189,6 +188,16 @@
   color: var(--text);
   /* No pill: plain text over the picture, kept legible by a soft shadow. */
   text-shadow: 0 1px 3px color-mix(in srgb, var(--bg) 80%, transparent);
+}
+
+/* Right of the device name (in the info button's old place). */
+.dash-battery {
+  flex: none;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.78rem;
+  gap: 3px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -201,19 +210,19 @@
   position: relative;
   display: grid;
   place-items: center;
-  width: 38px;
-  height: 17px;
-  border: 1.5px solid color-mix(in srgb, var(--text) 70%, transparent);
+  width: 26px;
+  height: 13px;
+  border: 1.25px solid color-mix(in srgb, var(--text) 70%, transparent);
   border-radius: 4px;
 }
 
 .dash-battery-body::after {
   content: "";
   position: absolute;
-  right: -4px;
+  right: -3.5px;
   top: 50%;
   width: 2px;
-  height: 7px;
+  height: 5px;
   border-radius: 0 2px 2px 0;
   background: color-mix(in srgb, var(--text) 70%, transparent);
   transform: translateY(-50%);
@@ -229,7 +238,7 @@
 
 .dash-battery-level {
   position: relative;
-  font-size: 0.7rem;
+  font-size: 0.6rem;
   font-weight: 700;
   line-height: 1;
   text-shadow: 0 0 3px rgba(0, 0, 0, 0.8);
@@ -399,4 +408,15 @@
   .dash-grid {
     grid-template-columns: 1fr;
   }
+}
+
+/* The info button over the picture, top right (the badges row ignores the
+   pointer; the button takes it back). */
+.dash-info-btn.dash-badge-btn {
+  margin-left: 0;
+  pointer-events: auto;
+  color: var(--text);
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+  border-radius: 999px;
+  backdrop-filter: blur(4px);
 }

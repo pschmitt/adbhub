@@ -194,7 +194,7 @@ function BatteryChip({ glance }: { glance: Glance }) {
     >
       {glance.charging && (
         <span class="dash-battery-bolt">
-          <Icon name="bolt" size={13} />
+          <Icon name="bolt" size={11} />
         </span>
       )}
       <span class="dash-battery-body">
@@ -349,7 +349,16 @@ function DeviceCard({
             <span class="dash-dot" />
             {device.online ? "Online" : "Offline"}
           </span>
-          {device.online && <BatteryChip glance={glance} />}
+          {device.online && (
+            <button
+              class="dash-info-btn dash-badge-btn"
+              title="Device info"
+              aria-label={`Info for ${device.label}`}
+              onClick={() => onInfo(device.id)}
+            >
+              <Icon name="info" size={16} />
+            </button>
+          )}
         </span>
       </button>
       <div class="dash-body">
@@ -361,16 +370,7 @@ function DeviceCard({
             <strong>{device.label}</strong>
             <span>{device.model ?? device.id}</span>
           </div>
-          {device.online && (
-            <button
-              class="dash-info-btn"
-              title="Device info"
-              aria-label={`Info for ${device.label}`}
-              onClick={() => onInfo(device.id)}
-            >
-              <Icon name="info" size={16} />
-            </button>
-          )}
+          {device.online && <BatteryChip glance={glance} />}
         </div>
         <div class="dash-chips">
           {device.online &&

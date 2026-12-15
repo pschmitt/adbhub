@@ -2268,3 +2268,33 @@ html {
   max-height: calc(100vh - 70px);
   overflow-y: auto;
 }
+
+/* Pull down on the lost-stream screen to reconnect (ScrcpyViewer) */
+.stream-overlay.pullable {
+  touch-action: none;
+  cursor: grab;
+}
+
+.stream-overlay.pullable .stream-overlay-card {
+  transition: transform 0.25s ease;
+}
+
+.stream-pull {
+  position: absolute;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(20, 23, 30, 0.82);
+  color: var(--muted);
+  font-size: 0.82rem;
+  pointer-events: none;
+}
+
+.stream-pull.ready {
+  color: var(--live);
+}
