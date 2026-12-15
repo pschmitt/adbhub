@@ -69,6 +69,8 @@ pub struct DeviceConfig {
     pub proxy: Option<ProxyConfig>,
     /// Optional per-device declaroid config override.
     pub declaroid_config: Option<PathBuf>,
+    /// Optional host command that prints the device unlock PIN/password to stdout (e.g. `rbw get ...`).
+    pub pin_command: Option<String>,
     /// Custom host commands exposed as buttons (and optional auto-run when selecting an offline device).
     pub commands: BTreeMap<String, CommandConfig>,
 }
@@ -104,6 +106,7 @@ impl Default for DeviceConfig {
             connect: Vec::new(),
             proxy: None,
             declaroid_config: None,
+            pin_command: None,
             commands: BTreeMap::new(),
         }
     }

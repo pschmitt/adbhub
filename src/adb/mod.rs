@@ -146,6 +146,43 @@ impl AdbClient {
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
+    /// Check whether the device screen is awake and whether the lockscreen/keyguard is showing.
+    pub async fn lock_state(&self, serial: &str) -> Result<(bool, bool)> {
+        let out = self
+            .shell(
+                serial,
+                "dumpsys window policy 2>/dev/null | grep -E 'isStatusBarKeyguard|mShowingLockscreen|mDreamingLockscreen|showing='; dumpsys power 2>/dev/null | grep -E 'mWakefulness=|Display Power: state='",
+            )
+            .await?;
+        let locked = out.contains("isStatusBarKeyguard=true")
+            || out.contains("mShowingLockscreen=true")
+            || out.contains("mDreamingLockscreen=true")
+            || out.contains("showing=true");
+        let screen_on = out.contains("mWakefulness=Awake") || out.contains("state=ON");
+        Ok((locked, screen_on))
+    }
+
+    /// Wake, dismiss keyguard swipe, and enter `pin` (using digit keyevents for numeric PINs).
+    pub async fn unlock_with_pin(&self, serial: &str, pin: &str) -> Result<()> {
+        // Wake up screen and swipe up to reveal PIN pad
+        let _ = self
+            .shell(serial, "input keyevent 224; sleep 0.3; input swipe 500 1600 500 400 200; sleep 0.4")
+            .await?;
+        if pin.chars().all(|c| c.is_ascii_digit()) {
+            let keycodes: Vec<String> = pin
+                .bytes()
+                .map(|b| ((b - b'0') as u32 + 7).to_string())
+                .collect();
+            let cmd = format!("input keyevent {} 66", keycodes.join(" "));
+            let _ = self.shell(serial, &cmd).await?;
+        } else {
+            let escaped = pin.replace('\'', "'\\''");
+            let cmd = format!("input text '{escaped}'; input keyevent 66");
+            let _ = self.shell(serial, &cmd).await?;
+        }
+        Ok(())
+    }
+
     /// Push bytes to `remote_path` on the device via ADB `sync:` protocol.
     pub async fn push_bytes(&self, serial: &str, remote_path: &str, data: &[u8]) -> Result<()> {
         let mut stream = self.open_device_service(serial, "sync:").await?;
@@ -347,6 +384,7 @@ pub struct DeviceView {
     pub proxy_port: Option<u16>,
     pub connect_targets: Vec<String>,
     pub commands: Vec<DeviceCommandView>,
+    pub can_unlock: bool,
 }
 
 /// Shared live device tracker backed by `host:track-devices-l`.
@@ -538,6 +576,7 @@ impl DeviceRegistry {
                     proxy_port: cfg.proxy.as_ref().filter(|p| p.enable).map(|p| p.port),
                     connect_targets: cfg.connect.clone(),
                     commands,
+                    can_unlock: cfg.pin_command.is_some(),
                 });
             } else {
                 let form_factor = detect_form_factor(name, Some(&cfg.match_str), None, None);
@@ -558,6 +597,7 @@ impl DeviceRegistry {
                     proxy_port: cfg.proxy.as_ref().filter(|p| p.enable).map(|p| p.port),
                     connect_targets: cfg.connect.clone(),
                     commands,
+                    can_unlock: cfg.pin_command.is_some(),
                 });
             }
         }
@@ -614,6 +654,7 @@ impl DeviceRegistry {
                 proxy_port: None,
                 connect_targets: Vec::new(),
                 commands: Vec::new(),
+                can_unlock: false,
             });
         }
 

@@ -59,6 +59,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/devices/{id}/reconnect", post(reconnect_device))
         .route("/api/devices/{id}/transport", post(select_device_transport))
         .route("/api/devices/{id}/commands/{cmd_id}", post(run_device_command))
+        .route("/api/devices/{id}/lock-state", get(device_lock_state))
+        .route("/api/devices/{id}/unlock", post(unlock_device))
         .route("/api/devices/{id}/apps", get(list_apps))
         .route("/api/devices/{id}/apps/{pkg}/icon.png", get(app_icon))
         // Ad-hoc ADB connect / disconnect / pairing (code & QR)
@@ -188,6 +190,113 @@ async fn run_device_command(
         )
             .into_response(),
     }
+}
+
+async fn device_lock_state(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let dev = match state.registry.resolve(&id).await {
+        Ok(d) => d,
+        Err(err) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let can_unlock = state
+        .config
+        .devices
+        .get(&id)
+        .is_some_and(|d| d.pin_command.is_some());
+    match state.registry.adb().lock_state(&dev.serial).await {
+        Ok((locked, screen_on)) => Json(json!({
+            "locked": locked,
+            "screen_on": screen_on,
+            "can_unlock": can_unlock,
+        }))
+        .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn unlock_device(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    let dev = match state.registry.resolve(&id).await {
+        Ok(d) => d,
+        Err(err) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let Some(pin_cmd) = state
+        .config
+        .devices
+        .get(&id)
+        .and_then(|d| d.pin_command.as_deref())
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "no pin_command configured for this device" })),
+        )
+            .into_response();
+    };
+
+    let out = match Command::new("sh").args(["-lc", pin_cmd]).output().await {
+        Ok(o) if o.status.success() => o,
+        Ok(o) => {
+            let stderr = String::from_utf8_lossy(&o.stderr).trim().to_owned();
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "ok": false,
+                    "error": if stderr.is_empty() { "pin_command failed".to_owned() } else { stderr },
+                })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+
+    let pin = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if pin.is_empty() {
+        return (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": "pin_command returned empty output" })),
+        )
+            .into_response();
+    }
+
+    if let Err(err) = state.registry.adb().unlock_with_pin(&dev.serial, &pin).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response();
+    }
+
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let (locked, screen_on) = state
+        .registry
+        .adb()
+        .lock_state(&dev.serial)
+        .await
+        .unwrap_or((false, true));
+    Json(json!({ "ok": true, "locked": locked, "screen_on": screen_on })).into_response()
 }
 
 #[derive(Deserialize)]

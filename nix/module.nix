@@ -65,6 +65,12 @@ let
           description = "Optional per-device declaroid config path.";
         };
 
+        pinCommand = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = "Optional host command printing the device unlock PIN/password to stdout.";
+        };
+
         commands = mkOption {
           type = types.attrsOf (
             types.submodule (
@@ -163,6 +169,7 @@ let
         // lib.optionalAttrs (d.label != null) { inherit (d) label; }
         // lib.optionalAttrs (d.imageUrl != null) { image_url = d.imageUrl; }
         // lib.optionalAttrs (d.declaroidConfig != null) { declaroid_config = d.declaroidConfig; }
+        // lib.optionalAttrs (d.pinCommand != null) { pin_command = d.pinCommand; }
         // lib.optionalAttrs (d.commands != { }) {
           commands = lib.mapAttrs (_: c: {
             inherit (c) label exec;

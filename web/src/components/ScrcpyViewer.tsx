@@ -23,7 +23,47 @@ export function ScrcpyViewer({
   const wsRef = useRef<WebSocket | null>(null);
   const [meta, setMeta] = useState<VideoMeta | null>(null);
   const [status, setStatus] = useState("Connecting...");
+  const [locked, setLocked] = useState(false);
+  const [canUnlock, setCanUnlock] = useState(false);
+  const [unlocking, setUnlocking] = useState(false);
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
+
+  const checkLockState = async () => {
+    try {
+      const res = await fetch(`/api/devices/${encodeURIComponent(deviceId)}/lock-state`);
+      if (res.ok) {
+        const data = await res.json();
+        setLocked(Boolean(data.locked));
+        setCanUnlock(Boolean(data.can_unlock));
+      }
+    } catch {
+      // ignore transient errors
+    }
+  };
+
+  useEffect(() => {
+    void checkLockState();
+    const timer = window.setInterval(() => void checkLockState(), 15000);
+    return () => window.clearInterval(timer);
+  }, [deviceId]);
+
+  const triggerUnlock = async () => {
+    setUnlocking(true);
+    try {
+      const res = await fetch(`/api/devices/${encodeURIComponent(deviceId)}/unlock`, {
+        method: "POST",
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setLocked(Boolean(data.locked));
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setStatus(data.error || "Unlock failed");
+      }
+    } finally {
+      setUnlocking(false);
+    }
+  };
 
   useEffect(() => {
     const onPrompt = (e: Event) => {
@@ -212,6 +252,21 @@ export function ScrcpyViewer({
   return (
     <div ref={wrapRef} class={standalone ? "viewer-wrap standalone" : "viewer-wrap"}>
       {status && <div class="status-pill">{status}</div>}
+      {!status && locked && (
+        <div class="status-pill" style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <span>Screen locked</span>
+          {canUnlock && (
+            <button
+              class="btn primary"
+              style={{ padding: "3px 10px", fontSize: "0.78rem" }}
+              disabled={unlocking}
+              onClick={() => void triggerUnlock()}
+            >
+              {unlocking ? "Unlocking..." : "Unlock"}
+            </button>
+          )}
+        </div>
+      )}
       <div class="viewer-stage">
         <canvas
           ref={canvasRef}
@@ -254,6 +309,16 @@ export function ScrcpyViewer({
         <button class="btn icon-only" title="Rotate screen" onClick={() => sendControl({ type: "rotate" })}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
         </button>
+        {canUnlock && (
+          <button
+            class={locked ? "btn icon-only primary" : "btn icon-only"}
+            title={locked ? "Unlock device" : "Send unlock PIN"}
+            disabled={unlocking}
+            onClick={() => void triggerUnlock()}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
+          </button>
+        )}
         {!standalone && (
           <button class="btn icon-only" title="Fullscreen" onClick={toggleFullscreen}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
