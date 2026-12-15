@@ -1479,8 +1479,8 @@ async fn remote_app_manifest(
         .map(|a| a.label)
         .unwrap_or_else(|| crate::apps::friendly_label_from_package(&pkg));
     let scope = format!("/app/{device}/{pkg}/");
-    // Versioned: a new URL makes Chrome rebuild installed icons (badge v2).
-    let icon = format!("/app/{device}/{pkg}/icon.png?v=2");
+    // Versioned: a new URL makes Chrome rebuild installed icons (badge v2, helper icons v3).
+    let icon = format!("/app/{device}/{pkg}/icon.png?v=3");
     (
         [(header::CONTENT_TYPE, "application/manifest+json")],
         Json(json!({

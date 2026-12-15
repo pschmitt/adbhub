@@ -795,7 +795,7 @@ export function App() {
           icon: (
             <img
               class="palette-app-icon"
-              src={`/api/devices/${encodeURIComponent(dev.id)}/apps/${encodeURIComponent(app.package)}/icon.png?v=2`}
+              src={`/api/devices/${encodeURIComponent(dev.id)}/apps/${encodeURIComponent(app.package)}/icon.png?v=3`}
               alt=""
               loading="lazy"
             />
@@ -995,7 +995,7 @@ export function App() {
                             </span>
                           </button>
                           {selected.can_unlock && (
-                            <>
+                            <div class="menu-split">
                               <button
                                 class="menu-item"
                                 onClick={() => {
@@ -1005,13 +1005,15 @@ export function App() {
                               >
                                 <span class="menu-item-icon"><MenuIcon name="unlock" />Unlock device</span>
                               </button>
-                              <button class="menu-item" onClick={toggleAutoUnlock}>
-                                <span class="menu-item-icon"><MenuIcon name="key" />Auto-unlock</span>
-                                <span class={autoUnlock ? "menu-pill on" : "menu-pill"}>
-                                  {autoUnlock ? "On" : "Off"}
-                                </span>
+                              <button
+                                class={autoUnlock ? "menu-pill on" : "menu-pill"}
+                                title={`Unlock automatically when the screen is locked (${autoUnlock ? "on" : "off"})`}
+                                onClick={toggleAutoUnlock}
+                              >
+                                <MenuIcon name="key" />
+                                Auto
                               </button>
-                            </>
+                            </div>
                           )}
                           {!activeRemoteApp && tab === "screen" && (
                             <button
@@ -1031,39 +1033,37 @@ export function App() {
                             (!activeRemoteApp && tab === "screen" && screenVirtual)) && (
                             <>
                               <div class="menu-sep" />
-                              <button
-                                class="menu-item"
-                                onClick={() => {
-                                  viewerActionsRef.current?.resize(1080, 2340);
-                                  setMenuOpen(false);
-                                }}
-                              >
-                                <span class="menu-item-icon"><MenuIcon name="phone" />Resize: Phone (1080×2340)</span>
-                              </button>
-                              <button
-                                class="menu-item"
-                                onClick={() => {
-                                  viewerActionsRef.current?.resize(1600, 1000);
-                                  setMenuOpen(false);
-                                }}
-                              >
-                                <span class="menu-item-icon"><MenuIcon name="tablet" />Resize: Tablet (1600×1000)</span>
-                              </button>
-                              <button
-                                class="menu-item"
-                                onClick={() => {
-                                  viewerActionsRef.current?.resizeToViewport();
-                                  setMenuOpen(false);
-                                }}
-                              >
-                                <span class="menu-item-icon"><MenuIcon name="fit" />Resize: Fit window</span>
-                              </button>
-                              <button class="menu-item" onClick={toggleAutoResizeFs}>
-                                <span class="menu-item-icon"><MenuIcon name="expand" />Resize on fullscreen</span>
-                                <span class={autoResizeFs ? "menu-pill on" : "menu-pill"}>
-                                  {autoResizeFs ? "On" : "Off"}
-                                </span>
-                              </button>
+                              <div class="menu-row">
+                                <span class="menu-label">Resize</span>
+                                <div class="segmented menu-seg">
+                                  {(
+                                    [
+                                      ["phone", "Phone (1080×2340)", () => viewerActionsRef.current?.resize(1080, 2340)],
+                                      ["tablet", "Tablet (1600×1000)", () => viewerActionsRef.current?.resize(1600, 1000)],
+                                      ["fit", "Fit the window", () => viewerActionsRef.current?.resizeToViewport()],
+                                    ] as const
+                                  ).map(([icon, title, run]) => (
+                                    <button
+                                      key={icon}
+                                      class="seg-btn"
+                                      title={title}
+                                      onClick={() => {
+                                        run();
+                                        setMenuOpen(false);
+                                      }}
+                                    >
+                                      <MenuIcon name={icon} />
+                                    </button>
+                                  ))}
+                                  <button
+                                    class={autoResizeFs ? "seg-btn active" : "seg-btn"}
+                                    title={`Resize to the screen on fullscreen (${autoResizeFs ? "on" : "off"})`}
+                                    onClick={toggleAutoResizeFs}
+                                  >
+                                    <MenuIcon name="expand" />
+                                  </button>
+                                </div>
+                              </div>
                             </>
                           )}
                           <div class="menu-sep" />
@@ -1157,7 +1157,10 @@ export function App() {
                 <ScrcpyViewer
                   key={`${selected.id}:${selected.transport}:${screenVirtual ? "virtual" : "physical"}`}
                   deviceId={selected.id}
-                  displayPreset={screenVirtual ? displayPreset : "device"}
+                  // "Device screen" means mirroring: a virtual screen then fits the window.
+                  displayPreset={
+                    screenVirtual ? (displayPreset === "device" ? "window" : displayPreset) : "device"
+                  }
                   stayAwake={stayAwake}
                   orientation={orientation}
                   autoUnlock={autoUnlock}
@@ -1275,7 +1278,7 @@ export function App() {
                         >
                           <img
                             class="app-icon"
-                            src={`/api/devices/${encodeURIComponent(selected.id)}/apps/${encodeURIComponent(app.package)}/icon.png?v=2`}
+                            src={`/api/devices/${encodeURIComponent(selected.id)}/apps/${encodeURIComponent(app.package)}/icon.png?v=3`}
                             alt={app.label}
                             loading="lazy"
                           />

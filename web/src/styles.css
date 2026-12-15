@@ -1541,3 +1541,34 @@ a.menu-item {
   font-size: 0.72rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
+
+/* A menu row with a main action and a toggle pill at its end */
+.menu-split {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 6px;
+}
+
+.menu-split > .menu-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.menu-split > .menu-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.72rem;
+}
+
+.menu-split > .menu-pill svg {
+  width: 12px;
+  height: 12px;
+}
+
+.menu-seg .seg-btn svg {
+  display: block;
+}

@@ -19,6 +19,10 @@ use crate::adb::AdbClient;
 use crate::helper;
 use crate::scrcpy::REMOTE_SCRCPY_JAR;
 
+/// The per-device app list. Versioned: a new name makes every device list
+/// its apps (and icons) again after the helper renders them differently.
+const CATALOG_FILE: &str = "apps.v3.json";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteApp {
     pub package: String,
@@ -94,7 +98,7 @@ impl AppCatalog {
         refresh: bool,
     ) -> Result<Vec<RemoteApp>> {
         let dir = self.device_dir(device_id);
-        let index_path = dir.join("apps.json");
+        let index_path = dir.join(CATALOG_FILE);
 
         if !refresh
             && index_path.exists()
@@ -209,12 +213,12 @@ impl AppCatalog {
 
     /// Drop the cached app list of a device so the next listing refetches it.
     pub async fn invalidate(&self, device_id: &str) {
-        let _ = tokio::fs::remove_file(self.device_dir(device_id).join("apps.json")).await;
+        let _ = tokio::fs::remove_file(self.device_dir(device_id).join(CATALOG_FILE)).await;
     }
 
     /// Return cached app info if known.
     pub async fn find_app(&self, device_id: &str, package: &str) -> Option<RemoteApp> {
-        let index_path = self.device_dir(device_id).join("apps.json");
+        let index_path = self.device_dir(device_id).join(CATALOG_FILE);
         let raw = tokio::fs::read_to_string(&index_path).await.ok()?;
         let apps: Vec<RemoteApp> = serde_json::from_str(&raw).ok()?;
         apps.into_iter().find(|a| a.package == package)
@@ -232,9 +236,9 @@ impl AppCatalog {
     ) -> Result<(Vec<u8>, bool)> {
         let icons_dir = self.device_dir(device_id).join("icons");
         let rendered_path = icons_dir.join(if badge {
-            format!("{package}.hub2.png")
+            format!("{package}.hub3.png")
         } else {
-            format!("{package}.raw.png")
+            format!("{package}.raw3.png")
         });
         if rendered_path.exists()
             && let Ok(bytes) = tokio::fs::read(&rendered_path).await

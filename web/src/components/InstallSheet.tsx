@@ -30,7 +30,7 @@ export function InstallSheet({ device, pkg, onOpen }: { device: string; pkg: str
   const [event, setEvent] = useState<BeforeInstallPromptEvent | null>(null);
   const [state, setState] = useState<State>("waiting");
   const label = document.title.replace(/\s*\([^)]*\)\s*$/, "") || pkg;
-  const icon = `/app/${encodeURIComponent(device)}/${encodeURIComponent(pkg)}/icon.png?v=2`;
+  const icon = `/app/${encodeURIComponent(device)}/${encodeURIComponent(pkg)}/icon.png?v=3`;
 
   useEffect(() => {
     const onPrompt = (e: Event) => {

@@ -4,8 +4,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.drawable.AdaptiveIconDrawable;
 import android.graphics.drawable.Drawable;
 import android.util.Base64;
@@ -48,14 +51,25 @@ final class AppList {
     Bitmap b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
     Canvas c = new Canvas(b);
     if (d instanceof AdaptiveIconDrawable) {
-      // full 108dp layers; the receiving launcher applies its own mask
+      // The full layers, unmasked: the receiving launcher applies its own
+      // mask. Drawn at their native size (108dp at the device's density) and
+      // then scaled: layers often size their content in dp (layer-list items
+      // with a width), which does not follow smaller bounds and came out
+      // small and off-centre.
       AdaptiveIconDrawable a = (AdaptiveIconDrawable) d;
-      int pad = (int) (size * AdaptiveIconDrawable.getExtraInsetFraction());
+      int full = Math.round(108 * Resources.getSystem().getDisplayMetrics().density);
+      Bitmap layers = Bitmap.createBitmap(full, full, Bitmap.Config.ARGB_8888);
+      Canvas lc = new Canvas(layers);
       for (Drawable layer : new Drawable[] {a.getBackground(), a.getForeground()}) {
         if (layer == null) continue;
-        layer.setBounds(-pad, -pad, size + pad, size + pad);
-        layer.draw(c);
+        layer.setBounds(0, 0, full, full);
+        layer.draw(lc);
       }
+      // The launcher shows the middle 72dp of the 108dp layers.
+      int inset = Math.round(full * 18f / 108f);
+      Rect src = new Rect(inset, inset, full - inset, full - inset);
+      c.drawBitmap(layers, src, new Rect(0, 0, size, size), new Paint(Paint.FILTER_BITMAP_FLAG));
+      layers.recycle();
     } else {
       d.setBounds(0, 0, size, size);
       d.draw(c);
