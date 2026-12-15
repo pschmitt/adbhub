@@ -76,6 +76,17 @@ export function App() {
   const [declaroidLogs, setDeclaroidLogs] = useState<string>("");
   const [declaroidRunning, setDeclaroidRunning] = useState(false);
   const [showConnect, setShowConnect] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(
+    () => localStorage.getItem("adbhub.sidebar") !== "closed",
+  );
+
+  const toggleSidebar = () => {
+    setSidebarOpen((prev) => {
+      const next = !prev;
+      localStorage.setItem("adbhub.sidebar", next ? "open" : "closed");
+      return next;
+    });
+  };
 
   useEffect(() => {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -156,7 +167,7 @@ export function App() {
   );
 
   return (
-    <div class="shell">
+    <div class={sidebarOpen ? "shell" : "shell sidebar-collapsed"}>
       <aside class="sidebar">
         <div class="brand">
           <img src="/icon.svg" alt="adbhub" />
@@ -224,6 +235,16 @@ export function App() {
           <>
             <header class="topbar">
               <div class="topbar-left">
+                <button
+                  class="btn icon-only sidebar-toggle"
+                  title={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+                  onClick={toggleSidebar}
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="3" width="18" height="18" rx="2" />
+                    <line x1="9" y1="3" x2="9" y2="21" />
+                  </svg>
+                </button>
                 <div class="segmented" role="tablist">
                   <button
                     role="tab"

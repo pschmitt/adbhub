@@ -126,7 +126,9 @@ export function ScrcpyViewer({
   const onPointer = (action: number) => (e: PointerEvent) => {
     if (action === 2 && e.buttons === 0) return;
     if (action === 0) {
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      const el = e.currentTarget as HTMLElement;
+      el.focus();
+      el.setPointerCapture(e.pointerId);
     }
     const coords = toDeviceCoords(e);
     if (!coords) return;
@@ -139,9 +141,64 @@ export function ScrcpyViewer({
     });
   };
 
-  const sendKey = (keycode: number) => {
-    sendControl({ type: "key", action: 0, keycode });
-    sendControl({ type: "key", action: 1, keycode });
+  const sendKey = (keycode: number, metastate = 0) => {
+    sendControl({ type: "key", action: 0, keycode, metastate });
+    sendControl({ type: "key", action: 1, keycode, metastate });
+  };
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    // Allow browser paste event to fire for Ctrl/Cmd+V
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
+      return;
+    }
+
+    const specialKeys: Record<string, number> = {
+      Enter: 66,
+      Backspace: 67,
+      Delete: 112,
+      Escape: 4, // Android BACK
+      Tab: 61,
+      ArrowUp: 19,
+      ArrowDown: 20,
+      ArrowLeft: 21,
+      ArrowRight: 22,
+      Home: 122,
+      End: 123,
+      PageUp: 92,
+      PageDown: 93,
+    };
+
+    if (e.key in specialKeys) {
+      e.preventDefault();
+      let meta = 0;
+      if (e.shiftKey) meta |= 0x1; // META_SHIFT_ON
+      if (e.ctrlKey) meta |= 0x1000; // META_CTRL_ON
+      sendKey(specialKeys[e.key], meta);
+      return;
+    }
+
+    if ((e.ctrlKey || e.metaKey) && e.key.length === 1) {
+      const ch = e.key.toLowerCase();
+      if (ch >= "a" && ch <= "z") {
+        e.preventDefault();
+        const keycode = 29 + (ch.charCodeAt(0) - 97); // KEYCODE_A = 29
+        sendKey(keycode, 0x1000); // META_CTRL_ON
+        return;
+      }
+    }
+
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) {
+      e.preventDefault();
+      sendControl({ type: "text", text: e.key });
+    }
+  };
+
+  const onPaste = (e: ClipboardEvent) => {
+    const text = e.clipboardData?.getData("text");
+    if (text) {
+      e.preventDefault();
+      sendControl({ type: "clipboard", text, paste: true });
+    }
   };
 
   const toggleFullscreen = () => {
@@ -159,6 +216,9 @@ export function ScrcpyViewer({
         <canvas
           ref={canvasRef}
           class="viewer-canvas"
+          tabIndex={0}
+          onKeyDown={onKeyDown}
+          onPaste={onPaste}
           onPointerDown={onPointer(0)}
           onPointerMove={onPointer(2)}
           onPointerUp={onPointer(1)}

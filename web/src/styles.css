@@ -72,6 +72,16 @@ input:focus-visible {
   display: grid;
   grid-template-columns: 268px minmax(0, 1fr);
   height: 100%;
+  transition: grid-template-columns 0.18s ease;
+}
+
+.shell.sidebar-collapsed {
+  grid-template-columns: 0 minmax(0, 1fr);
+}
+
+.shell.sidebar-collapsed .sidebar {
+  border-right: none;
+  overflow: hidden;
 }
 
 /* Sidebar */
@@ -727,7 +737,8 @@ input:focus-visible {
     grid-template-rows: auto minmax(0, 1fr);
   }
 
-  .sidebar {
+  .sidebar,
+  .sidebar-toggle {
     display: none;
   }
 
