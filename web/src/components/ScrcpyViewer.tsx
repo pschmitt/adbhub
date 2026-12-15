@@ -745,6 +745,7 @@ export function ScrcpyViewer({
   // menu or empty space) go to the device too, not only while the canvas
   // has focus.
   const onKeyDownRef = useRef(onKeyDown);
+  const onPasteRef = useRef((_e: ClipboardEvent) => {});
   onKeyDownRef.current = onKeyDown;
   useEffect(() => {
     const onDocKey = (e: KeyboardEvent) => {
@@ -755,7 +756,20 @@ export function ScrcpyViewer({
       onKeyDownRef.current(e);
     };
     document.addEventListener("keydown", onDocKey);
-    return () => document.removeEventListener("keydown", onDocKey);
+    // Ctrl+V: browsers deliver the paste event to the focused element only
+    // when it is editable, else to the body, so listen on the document and
+    // leave real text fields alone.
+    const onDocPaste = (e: ClipboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
+      if (t?.closest?.(".modal-backdrop, .menu-dropdown")) return;
+      onPasteRef.current(e);
+    };
+    document.addEventListener("paste", onDocPaste);
+    return () => {
+      document.removeEventListener("keydown", onDocKey);
+      document.removeEventListener("paste", onDocPaste);
+    };
   }, []);
 
   const onPaste = (e: ClipboardEvent) => {
@@ -766,6 +780,7 @@ export function ScrcpyViewer({
       sendControl({ type: "clipboard", text, paste: true });
     }
   };
+  onPasteRef.current = onPaste;
 
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
@@ -890,7 +905,6 @@ export function ScrcpyViewer({
           class="viewer-canvas"
           tabIndex={0}
           onKeyDown={onKeyDown}
-          onPaste={onPaste}
           onPointerDown={onPointer(0)}
           onPointerMove={onPointer(2)}
           onPointerUp={onPointer(1)}
