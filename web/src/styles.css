@@ -369,6 +369,43 @@ input:focus-visible {
   gap: 4px;
 }
 
+.via-badge {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.cluster-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.cluster-node {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cluster-node.up {
+  color: var(--text);
+}
+
+.cluster-name {
+  font-weight: 600;
+}
+
+.cluster-state {
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .device-item:hover {
   background: var(--surface-2);
 }

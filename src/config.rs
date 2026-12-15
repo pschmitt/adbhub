@@ -31,8 +31,69 @@ pub struct Config {
     pub rbw_api: Option<RbwApiConfig>,
     /// Web UI/API authentication (open when `auth.oidc` is unset).
     pub auth: AuthConfig,
+    /// Cluster peering: serve this host's adb server to peers and/or use peers' devices.
+    pub cluster: ClusterConfig,
+    /// Web UI/API switches.
+    pub web: WebConfig,
     /// Named devices managed by this hub.
     pub devices: BTreeMap<String, DeviceConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebConfig {
+    /// Serve the web UI and API. Off: node-only mode (just serve adb to the cluster).
+    pub enable: bool,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self { enable: true }
+    }
+}
+
+/// Port the cluster peer listener uses when an address has none.
+pub const DEFAULT_CLUSTER_PORT: u16 = 5038;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClusterConfig {
+    /// Hub side: `ip:port` addresses the cluster listener binds (e.g. the NetBird and
+    /// Tailscale IPs). Empty: no listener. Nodes dial in; nothing else listens.
+    pub listen: Vec<String>,
+    /// Hub side: only nodes whose source IP is inside one of these CIDRs are served.
+    pub allowed_cidrs: Vec<String>,
+    /// Hub side: names of the nodes allowed to connect (a node's device binding is
+    /// `devices.<id>.server = "<name>"`). Required with `listen`.
+    pub nodes: Vec<String>,
+    /// Node side: the hub to dial. Needs no listener and no open port.
+    pub hub: Option<HubConfig>,
+    /// File holding the pre-shared key (at least 32 bytes); needed on hub and node.
+    pub psk_file: Option<PathBuf>,
+}
+
+impl Default for ClusterConfig {
+    fn default() -> Self {
+        Self {
+            listen: Vec::new(),
+            allowed_cidrs: vec!["100.64.0.0/10".to_owned(), "fd7a:115c:a1e0::/48".to_owned()],
+            nodes: Vec::new(),
+            hub: None,
+            psk_file: None,
+        }
+    }
+}
+
+/// Node side: how to reach the hub.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HubConfig {
+    /// This node's name, as the hub lists it in `cluster.nodes`.
+    pub name: String,
+    /// `host:port` routes to the hub's listener, in order of preference. Each new
+    /// connection tries the route that worked last first; earlier routes are probed
+    /// again now and then and used again as soon as they work.
+    pub routes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -107,6 +168,8 @@ impl Default for Config {
             web_dir: None,
             rbw_api: None,
             auth: AuthConfig::default(),
+            cluster: ClusterConfig::default(),
+            web: WebConfig::default(),
             devices: BTreeMap::new(),
         }
     }
@@ -133,6 +196,8 @@ pub struct DeviceConfig {
     pub proxy: Option<ProxyConfig>,
     /// Optional per-device declaroid config override.
     pub declaroid_config: Option<PathBuf>,
+    /// Cluster peer whose adb server this device is bound to (`None`: the local server).
+    pub server: Option<String>,
     /// Optional host command that prints the device unlock PIN/password to stdout (e.g. `rbw get ...`).
     pub pin_command: Option<String>,
     /// Optional rbw Remote Field API item/field reference for least-privilege PIN unlock.
@@ -163,6 +228,7 @@ impl Default for DeviceConfig {
             connect: Vec::new(),
             proxy: None,
             declaroid_config: None,
+            server: None,
             pin_command: None,
             rbw_pin: None,
             commands: BTreeMap::new(),

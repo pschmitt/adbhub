@@ -77,6 +77,16 @@ let
           description = "Optional per-device declaroid config path.";
         };
 
+        server = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = ''
+            Pins the device to one cluster node (a name from `cluster.nodes`). Null: the
+            device is matched on every server (this host's adb server and all connected
+            nodes) and shows up wherever it is plugged in.
+          '';
+        };
+
         pinCommand = mkOption {
           type = types.nullOr types.str;
           default = null;
@@ -187,6 +197,14 @@ let
   tunnelUser = name: "adb-tunnel-${name}";
   needsNetRaw = lib.any (d: d.proxy.interfaces != [ ]) (lib.attrValues enabledDevices);
 
+  cluster = cfg.cluster;
+  hubMode = cluster.listen != [ ];
+  nodeMode = cluster.hub.routes != [ ];
+  # Credentials are copied into the unit's credential directory, so the PSK file
+  # may be readable by root only (e.g. a SOPS secret).
+  pskPath = "/run/credentials/adbhub.service/cluster-psk";
+  listenAddr = a: if lib.hasInfix ":" a then "[${a}]:${toString cluster.port}" else "${a}:${toString cluster.port}";
+
   configFile = tomlFormat.generate "adbhub.toml" (
     {
       inherit (cfg) listen;
@@ -204,6 +222,7 @@ let
           usb_selfheal = d.usbSelfHeal;
           inherit (d) connect;
         }
+        // lib.optionalAttrs (d.server != null) { inherit (d) server; }
         // lib.optionalAttrs (d.label != null) { inherit (d) label; }
         // lib.optionalAttrs (d.imageUrl != null) { image_url = d.imageUrl; }
         // lib.optionalAttrs (d.declaroidConfig != null) { declaroid_config = d.declaroidConfig; }
@@ -236,6 +255,24 @@ let
     }
     // lib.optionalAttrs (cfg.declaroidConfig != null) {
       declaroid_config = cfg.declaroidConfig;
+    }
+    // lib.optionalAttrs (hubMode || nodeMode) {
+      cluster = {
+        psk_file = pskPath;
+      }
+      // lib.optionalAttrs hubMode {
+        listen = map listenAddr cluster.listen;
+        allowed_cidrs = cluster.allowedCidrs;
+        inherit (cluster) nodes;
+      }
+      // lib.optionalAttrs nodeMode {
+        hub = {
+          inherit (cluster.hub) name routes;
+        };
+      };
+    }
+    // lib.optionalAttrs (!cfg.web.enable) {
+      web.enable = false;
     }
     // {
       auth = {
@@ -412,6 +449,104 @@ in
       };
     };
 
+    web.enable = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Serve the web UI and API. Off on a cluster node that only hands its adb
+        server to the hub (`cluster.hub.routes`).
+      '';
+    };
+
+    cluster = {
+      listen = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [ "100.64.0.10" ];
+        description = ''
+          Hub side: IP addresses (e.g. the host's NetBird and Tailscale addresses) the cluster
+          listener binds, on `cluster.port`. Nodes dial in here; nothing else listens. Needs
+          `cluster.nodes` and `cluster.pskFile`.
+        '';
+      };
+
+      port = mkOption {
+        type = types.port;
+        default = 5038;
+        description = "Hub side: TCP port of the cluster listener.";
+      };
+
+      allowedCidrs = mkOption {
+        type = types.listOf types.str;
+        default = [
+          "100.64.0.0/10"
+          "fd7a:115c:a1e0::/48"
+        ];
+        description = ''
+          Hub side: only nodes whose source address is inside one of these networks may
+          connect. The default covers the CGNAT range NetBird and Tailscale use; add e.g. a LAN
+          range here to allow it.
+        '';
+      };
+
+      nodes = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [ "gk4" ];
+        description = ''
+          Hub side: names of the nodes that may connect (`cluster.hub.name` on the node).
+          A node's devices are bound with `devices.<id>.server = "<name>"`.
+        '';
+      };
+
+      openFirewallInterfaces = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [
+          "wt0"
+          "tailscale0"
+        ];
+        description = ''
+          Hub side: interfaces on which `cluster.port` is opened in the firewall. Only those
+          interfaces; nothing is opened globally.
+        '';
+      };
+
+      hub = {
+        name = mkOption {
+          type = types.str;
+          default = config.networking.hostName;
+          defaultText = lib.literalExpression "config.networking.hostName";
+          description = "Node side: this node's name, as the hub lists it in `cluster.nodes`.";
+        };
+
+        routes = mkOption {
+          type = types.listOf types.str;
+          default = [ ];
+          example = [
+            "fnuc.netbird.example:5038"
+            "fnuc.tailnet.example:5038"
+          ];
+          description = ''
+            Node side: routes (`host:port`) to the hub's cluster listener, in order of
+            preference. Each new connection tries the route that worked last first; earlier
+            routes are probed again every few minutes and used again as soon as they work.
+            Nothing listens on a node and no firewall port is needed.
+          '';
+        };
+      };
+
+      pskFile = mkOption {
+        type = types.nullOr types.path;
+        default = null;
+        description = ''
+          File holding the cluster pre-shared key (at least 32 bytes), identical on the hub and
+          all nodes. Loaded as a systemd credential, so it may be root-only. Required with
+          `cluster.listen` or `cluster.hub.routes`.
+        '';
+      };
+    };
+
     devices = mkOption {
       type = types.attrsOf (types.submodule deviceModule);
       default = { };
@@ -455,12 +590,30 @@ in
               # Holds the API token for the local CLI/TUI.
               RuntimeDirectory = "adbhub";
               ExecStart = "${lib.getExe cfg.package} serve --config ${configFile}";
+              LoadCredential = lib.optional (cluster.pskFile != null) "cluster-psk:${cluster.pskFile}";
               Restart = "always";
               RestartSec = 3;
               AmbientCapabilities = lib.optional needsNetRaw "CAP_NET_RAW";
             };
           };
         };
+    }
+
+    {
+      assertions = [
+        {
+          assertion = (hubMode || nodeMode) -> cluster.pskFile != null;
+          message = "services.adbhub.cluster.pskFile is required with cluster.listen or cluster.hub.routes.";
+        }
+        {
+          assertion = hubMode -> cluster.nodes != [ ];
+          message = "services.adbhub.cluster.listen needs cluster.nodes: no node would be accepted otherwise.";
+        }
+        {
+          assertion = cfg.web.enable || nodeMode;
+          message = "services.adbhub.web.enable = false only makes sense on a cluster node (cluster.hub.routes).";
+        }
+      ];
     }
 
     (mkIf (tunnelDevices != { }) {
@@ -496,6 +649,12 @@ in
             PermitUserRC no
         '') (lib.attrNames tunnelDevices)
       );
+    })
+
+    (mkIf hubMode {
+      networking.firewall.interfaces = lib.genAttrs cluster.openFirewallInterfaces (_: {
+        allowedTCPPorts = [ cluster.port ];
+      });
     })
 
     {

@@ -55,6 +55,17 @@ interface DeviceView {
   commands?: DeviceCommandView[];
   can_unlock?: boolean;
   usb_stuck?: boolean;
+  /** Cluster node this device hangs off; null/absent: this host's adb server. */
+  server?: string | null;
+}
+
+interface ClusterNode {
+  name: string;
+  up: boolean;
+  route: string | null;
+  remote: string | null;
+  since: number | null;
+  last_error: string | null;
 }
 
 /** Icons for the remote-app display size presets. */
@@ -592,6 +603,23 @@ export function App() {
   const initialRoute = parseDeviceRoute();
   const initialFiles = initialRoute ? null : parseFilesRoute();
   const [devices, setDevices] = useState<DeviceView[]>([]);
+  const [cluster, setCluster] = useState<ClusterNode[]>([]);
+  useEffect(() => {
+    let stop = false;
+    const load = () =>
+      fetch("/api/cluster")
+        .then((r) => (r.ok ? r.json() : []))
+        .then((list: ClusterNode[]) => {
+          if (!stop) setCluster(list);
+        })
+        .catch(() => {});
+    load();
+    const timer = setInterval(load, 10000);
+    return () => {
+      stop = true;
+      clearInterval(timer);
+    };
+  }, []);
   const [selectedId, setSelectedId] = useState<string | null>(initialRoute?.device ?? null);
   // The dashboard is the landing view unless the URL selects a device.
   const [dashboard, setDashboard] = useState(!initialRoute);
@@ -1173,6 +1201,12 @@ export function App() {
                     <span>{d.state}</span>
                   )}
                   {d.proxy_port && <span>:{d.proxy_port}</span>}
+                  {d.server && (
+                    <span class="meta-badge" title={`Connected to the ${d.server} cluster node`}>
+                      <MenuIcon name="plug" />
+                      <span>via {d.server}</span>
+                    </span>
+                  )}
                 </div>
               </div>
             </button>
@@ -1192,6 +1226,17 @@ export function App() {
             </div>
           ))}
         </div>
+        {cluster.length > 0 && (
+          <div class="cluster-list">
+            {cluster.map((n) => (
+              <div key={n.name} class={n.up ? "cluster-node up" : "cluster-node"} title={n.up ? `${n.remote ?? ""} via ${n.route ?? "?"}` : (n.last_error ?? "not connected")}>
+                <MenuIcon name="plug" />
+                <span class="cluster-name">{n.name}</span>
+                <span class="cluster-state">{n.up ? `via ${n.route ?? "?"}` : "disconnected"}</span>
+              </div>
+            ))}
+          </div>
+        )}
       </aside>
 
       <div class="mobile-devices">
@@ -1275,6 +1320,12 @@ export function App() {
                     if (t === "screen" || t === "shell") setActiveRemoteApp(null);
                   }}
                 />
+                {selected.server && (
+                  <span class="meta-badge via-badge" title={`Connected to the ${selected.server} cluster node`}>
+                    <MenuIcon name="plug" />
+                    <span>via {selected.server}</span>
+                  </span>
+                )}
               </div>
               <div class="topbar-right">
                 <button

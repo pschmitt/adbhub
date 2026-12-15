@@ -17,6 +17,7 @@ use serde_json::json;
 use tokio::io::AsyncReadExt;
 
 use super::AppState;
+use crate::adb::AdbDevice;
 
 const SHELL_TIMEOUT: Duration = Duration::from_secs(6);
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -79,10 +80,13 @@ pub fn parse_glance(out: &str) -> Glance {
     g
 }
 
-async fn shell_glance(state: &AppState, serial: &str) -> Option<Glance> {
+async fn shell_glance(state: &AppState, dev: &AdbDevice) -> Option<Glance> {
     let out = tokio::time::timeout(
         SHELL_TIMEOUT,
-        state.registry.adb().shell(serial, GLANCE_SCRIPT),
+        state
+            .registry
+            .adb_for(dev)
+            .shell(&dev.serial, GLANCE_SCRIPT),
     )
     .await
     .ok()?
@@ -105,7 +109,7 @@ pub async fn device_glance(State(state): State<Arc<AppState>>, Path(id): Path<St
         Ok(d) => d,
         Err(err) => return not_found(err),
     };
-    match shell_glance(&state, &dev.serial).await {
+    match shell_glance(&state, &dev).await {
         Some(g) => Json(g).into_response(),
         None => (
             StatusCode::GATEWAY_TIMEOUT,
@@ -176,9 +180,7 @@ pub async fn device_screenshot(
     {
         return png_response(png.clone());
     }
-    let awake = shell_glance(&state, &dev.serial)
-        .await
-        .and_then(|g| g.screen_on);
+    let awake = shell_glance(&state, &dev).await.and_then(|g| g.screen_on);
     if awake == Some(false) {
         return (
             StatusCode::CONFLICT,
@@ -189,7 +191,7 @@ pub async fn device_screenshot(
     let capture = async {
         let mut stream = state
             .registry
-            .adb()
+            .adb_for(&dev)
             .open_device_service(&dev.serial, "exec:screencap -p")
             .await
             .map_err(|e| e.to_string())?;

@@ -1,0 +1,469 @@
+//! Node side: dial the hub, keep a control connection, and open data
+//! connections to the local adb server when the hub asks.
+//!
+//! The hub has an ordered list of routes (NetBird, Tailscale, ...): each new
+//! connection tries the route that worked last first, then the others in
+//! order. A background probe tries the earlier routes again every few minutes
+//! and, when one works, the control connection moves back to it. Nothing
+//! listens on a node.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+use tokio::sync::{Notify, watch};
+use tokio::task::JoinHandle;
+use tracing::{debug, info, warn};
+
+use super::handshake::{self, Psk};
+use super::{IDLE_TIMEOUT, PING_INTERVAL, PeerStatus, unix_now};
+use crate::config::{ClusterConfig, DEFAULT_CLUSTER_PORT};
+
+/// Connect timeout per route.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+/// How often earlier routes are probed again.
+pub const PROBE_INTERVAL: Duration = Duration::from_secs(300);
+const MAX_BACKOFF: Duration = Duration::from_secs(30);
+
+struct Shared {
+    name: String,
+    routes: Vec<String>,
+    psk: Psk,
+    adb_addr: String,
+    preferred: AtomicUsize,
+    status: watch::Sender<PeerStatus>,
+    /// Wakes the control loop when a more preferred route works again.
+    switch: Notify,
+}
+
+fn with_port(addr: &str) -> String {
+    match addr.rsplit_once(':') {
+        Some((_, port)) if port.parse::<u16>().is_ok() => addr.to_owned(),
+        _ => format!("{addr}:{DEFAULT_CLUSTER_PORT}"),
+    }
+}
+
+impl Shared {
+    async fn dial(&self, idx: usize) -> Result<TcpStream, String> {
+        let route = &self.routes[idx];
+        let mut stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(route))
+            .await
+            .map_err(|_| format!("{route}: connect timed out"))?
+            .map_err(|e| format!("{route}: {e}"))?;
+        let _ = stream.set_nodelay(true);
+        handshake::client(&mut stream, &self.psk)
+            .await
+            .map_err(|e| format!("{route}: {e}"))?;
+        Ok(stream)
+    }
+
+    fn note_route(&self, idx: usize) {
+        self.preferred.store(idx, Ordering::Relaxed);
+        let route = self.routes[idx].clone();
+        self.status.send_if_modified(|s| {
+            let changed = s.route_index != Some(idx);
+            if changed {
+                s.route = Some(route);
+                s.route_index = Some(idx);
+            }
+            changed
+        });
+    }
+
+    /// An authenticated connection over the first route that works, starting
+    /// with the one that worked last.
+    async fn connect_any(&self) -> Result<(TcpStream, usize), String> {
+        let first = self.preferred.load(Ordering::Relaxed);
+        let order = std::iter::once(first).chain((0..self.routes.len()).filter(|i| *i != first));
+        let mut errors = Vec::new();
+        for idx in order {
+            match self.dial(idx).await {
+                Ok(stream) => {
+                    if idx != first {
+                        info!(route = %self.routes[idx], "cluster hub route switched");
+                    }
+                    self.note_route(idx);
+                    return Ok((stream, idx));
+                }
+                Err(err) => errors.push(err),
+            }
+        }
+        Err(errors.join("; "))
+    }
+
+    /// One control connection, until it breaks or a preferred route is back.
+    async fn control_once(self: &Arc<Self>) -> Result<(), String> {
+        let (mut stream, idx) = self.connect_any().await?;
+        let route = &self.routes[idx];
+        stream
+            .write_all(format!("CONTROL {} {route}\n", self.name).as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        info!(%route, "connected to the cluster hub");
+        self.status.send_modify(|s| {
+            s.up = true;
+            s.since = Some(unix_now());
+            s.last_error = None;
+        });
+
+        let (read, mut write) = tokio::io::split(stream);
+        let mut lines = BufReader::new(read).lines();
+        let mut ping = tokio::time::interval(PING_INTERVAL);
+        ping.tick().await;
+        let idle = tokio::time::sleep(IDLE_TIMEOUT);
+        tokio::pin!(idle);
+        loop {
+            tokio::select! {
+                line = lines.next_line() => {
+                    let line = line.map_err(|e| e.to_string())?.ok_or("the hub closed the connection")?;
+                    idle.as_mut().reset(tokio::time::Instant::now() + IDLE_TIMEOUT);
+                    if let Some(id) = line.strip_prefix("OPEN ") {
+                        let shared = self.clone();
+                        let id = id.trim().to_owned();
+                        tokio::spawn(async move {
+                            if let Err(err) = shared.data(&id).await {
+                                debug!("cluster data connection failed: {err}");
+                            }
+                        });
+                    }
+                }
+                _ = ping.tick() => {
+                    write.write_all(b"PING\n").await.map_err(|e| e.to_string())?;
+                }
+                () = &mut idle => return Err("the hub went silent".to_owned()),
+                () = self.switch.notified() => {
+                    info!("moving the control connection to a preferred route");
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    /// Answer an `OPEN`: a new connection to the hub, spliced to the local adb server.
+    async fn data(&self, id: &str) -> Result<(), String> {
+        let mut adb = TcpStream::connect(&self.adb_addr)
+            .await
+            .map_err(|e| format!("local adb server {}: {e}", self.adb_addr))?;
+        let _ = adb.set_nodelay(true);
+        let (mut hub, _) = self.connect_any().await?;
+        hub.write_all(format!("DATA {} {id}\n", self.name).as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        let _ = tokio::io::copy_bidirectional(&mut hub, &mut adb).await;
+        Ok(())
+    }
+
+    async fn run(self: Arc<Self>) {
+        let mut backoff = Duration::from_secs(1);
+        let mut warned = false;
+        loop {
+            let started = tokio::time::Instant::now();
+            let result = self.control_once().await;
+            self.status.send_modify(|s| s.up = false);
+            match result {
+                Ok(()) => backoff = Duration::from_secs(1),
+                Err(err) => {
+                    if !warned || started.elapsed() > Duration::from_secs(60) {
+                        warn!("cluster hub connection lost: {err}; retrying");
+                    } else {
+                        debug!("cluster hub connection failed: {err}");
+                    }
+                    warned = true;
+                    self.status.send_modify(|s| s.last_error = Some(err));
+                    if started.elapsed() > Duration::from_secs(60) {
+                        backoff = Duration::from_secs(1);
+                    }
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(MAX_BACKOFF);
+                }
+            }
+        }
+    }
+
+    /// Move back to a more preferred route once it works again.
+    async fn probe(self: Arc<Self>, interval: Duration) {
+        loop {
+            tokio::time::sleep(interval).await;
+            let current = self.preferred.load(Ordering::Relaxed);
+            for idx in 0..current {
+                if self.dial(idx).await.is_ok() {
+                    info!(route = %self.routes[idx], "preferred cluster route is back");
+                    self.note_route(idx);
+                    self.switch.notify_one();
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// The node's status feed and its background tasks.
+pub type NodeHandle = (watch::Receiver<PeerStatus>, Vec<JoinHandle<()>>);
+
+/// Start the node client from the config. No-op without `cluster.hub`.
+pub fn start(cfg: &ClusterConfig, adb_addr: &str) -> Result<Option<NodeHandle>> {
+    let Some(hub) = &cfg.hub else {
+        return Ok(None);
+    };
+    anyhow::ensure!(!hub.name.is_empty(), "cluster.hub.name is empty");
+    anyhow::ensure!(!hub.routes.is_empty(), "cluster.hub.routes is empty");
+    let psk_file = cfg
+        .psk_file
+        .as_deref()
+        .context("cluster.hub is set but cluster.psk_file is not")?;
+    let psk = Psk::load(psk_file)?;
+    Ok(Some(spawn(
+        &hub.name,
+        &hub.routes,
+        psk,
+        adb_addr,
+        PROBE_INTERVAL,
+    )))
+}
+
+pub fn spawn(
+    name: &str,
+    routes: &[String],
+    psk: Psk,
+    adb_addr: &str,
+    probe_interval: Duration,
+) -> NodeHandle {
+    let routes: Vec<String> = routes.iter().map(|r| with_port(r)).collect();
+    let (status, rx) = watch::channel(PeerStatus {
+        routes: routes.clone(),
+        ..PeerStatus::default()
+    });
+    let shared = Arc::new(Shared {
+        name: name.to_owned(),
+        routes,
+        psk,
+        adb_addr: adb_addr.to_owned(),
+        preferred: AtomicUsize::new(0),
+        status,
+        switch: Notify::new(),
+    });
+    let tasks = vec![
+        tokio::spawn(shared.clone().run()),
+        tokio::spawn(shared.probe(probe_interval)),
+    ];
+    (rx, tasks)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+    use crate::cluster::hub::{HubCtx, build, serve};
+    use crate::cluster::{Cidr, PeerLink};
+
+    fn psk() -> Psk {
+        Psk::new(&[b'k'; 40]).unwrap()
+    }
+
+    /// A fake adb server answering every request with `OKAY` + a fixed length-prefixed payload.
+    async fn fake_adb() -> String {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = l.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut len = [0u8; 4];
+                    if s.read_exact(&mut len).await.is_err() {
+                        return;
+                    }
+                    let n = usize::from_str_radix(std::str::from_utf8(&len).unwrap(), 16).unwrap();
+                    let mut req = vec![0u8; n];
+                    let _ = s.read_exact(&mut req).await;
+                    let _ = s.write_all(b"OKAY0004beef").await;
+                });
+            }
+        });
+        addr
+    }
+
+    struct TestHub {
+        addr: String,
+        ctx: Arc<HubCtx>,
+        link: PeerLink,
+    }
+
+    async fn hub_with(allowed: &str, nodes: &[&str]) -> TestHub {
+        let nodes: Vec<String> = nodes.iter().map(|s| (*s).to_owned()).collect();
+        let (ctx, mut links) = build(psk(), vec![Cidr::parse(allowed).unwrap()], &nodes)
+            .await
+            .unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        tokio::spawn(serve(l, ctx.clone()));
+        let link = links.remove(&nodes[0]).unwrap();
+        TestHub { addr, ctx, link }
+    }
+
+    async fn wait_for<T: Clone>(
+        rx: &mut watch::Receiver<T>,
+        what: &str,
+        cond: impl Fn(&T) -> bool,
+    ) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if cond(&rx.borrow()) {
+                    return;
+                }
+                rx.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+    }
+
+    #[tokio::test]
+    async fn end_to_end_node_dials_hub() {
+        let adb = fake_adb().await;
+        let hub = hub_with("127.0.0.0/8", &["n1"]).await;
+        let (mut node_rx, _t) = spawn(
+            "n1",
+            std::slice::from_ref(&hub.addr),
+            psk(),
+            &adb,
+            PROBE_INTERVAL,
+        );
+        let mut rx = hub.link.subscribe();
+        wait_for(&mut rx, "node up", |s| s.up).await;
+        wait_for(&mut node_rx, "node status", |s| s.up).await;
+        let st = hub.link.status();
+        assert_eq!(st.route.as_deref(), Some(hub.addr.as_str()));
+        assert!(st.remote.is_some() && st.since.is_some());
+        assert_eq!(
+            hub.link.client.server_query("host:version").await.unwrap(),
+            "beef"
+        );
+        // Several connections in a row (each one is a reverse dial).
+        for _ in 0..3 {
+            assert_eq!(
+                hub.link.client.server_query("host:version").await.unwrap(),
+                "beef"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn wrong_psk_never_connects() {
+        let adb = fake_adb().await;
+        let hub = hub_with("127.0.0.0/8", &["n1"]).await;
+        let other = Psk::new(&[b'z'; 40]).unwrap();
+        let (_rx, _t) = spawn(
+            "n1",
+            std::slice::from_ref(&hub.addr),
+            other,
+            &adb,
+            PROBE_INTERVAL,
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!hub.link.status().up);
+        assert!(hub.link.client.server_query("host:version").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn unlisted_node_name_is_rejected() {
+        let adb = fake_adb().await;
+        let hub = hub_with("127.0.0.0/8", &["n1"]).await;
+        let (rx, _t) = spawn(
+            "intruder",
+            std::slice::from_ref(&hub.addr),
+            psk(),
+            &adb,
+            PROBE_INTERVAL,
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!hub.link.status().up);
+        assert!(!rx.borrow().up);
+    }
+
+    #[tokio::test]
+    async fn disallowed_source_is_dropped() {
+        let adb = fake_adb().await;
+        let hub = hub_with("100.64.0.0/10", &["n1"]).await;
+        let (_rx, _t) = spawn(
+            "n1",
+            std::slice::from_ref(&hub.addr),
+            psk(),
+            &adb,
+            PROBE_INTERVAL,
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!hub.link.status().up);
+    }
+
+    #[tokio::test]
+    async fn node_disconnect_marks_it_down() {
+        let adb = fake_adb().await;
+        let hub = hub_with("127.0.0.0/8", &["n1"]).await;
+        let (_rx, tasks) = spawn(
+            "n1",
+            std::slice::from_ref(&hub.addr),
+            psk(),
+            &adb,
+            PROBE_INTERVAL,
+        );
+        let mut rx = hub.link.subscribe();
+        wait_for(&mut rx, "node up", |s| s.up).await;
+        for t in tasks {
+            t.abort();
+        }
+        wait_for(&mut rx, "node down", |s| !s.up).await;
+        assert!(hub.link.client.server_query("host:version").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn fails_over_and_switches_back_to_the_preferred_route() {
+        let adb = fake_adb().await;
+        let hub = hub_with("127.0.0.0/8", &["n1"]).await;
+        // Reserve a port for the preferred route, but do not listen yet.
+        let reserve = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let first = reserve.local_addr().unwrap().to_string();
+        drop(reserve);
+
+        let (mut node_rx, _t) = spawn(
+            "n1",
+            &[first.clone(), hub.addr.clone()],
+            psk(),
+            &adb,
+            Duration::from_millis(100),
+        );
+        let mut rx = hub.link.subscribe();
+        wait_for(&mut rx, "node up", |s| s.up).await;
+        assert_eq!(node_rx.borrow().route_index, Some(1));
+        assert_eq!(hub.link.status().route.as_deref(), Some(hub.addr.as_str()));
+        assert_eq!(
+            hub.link.client.server_query("host:version").await.unwrap(),
+            "beef"
+        );
+
+        // The preferred route comes up (same hub); the probe moves the node back to it.
+        let l = TcpListener::bind(&first).await.unwrap();
+        tokio::spawn(serve(l, hub.ctx.clone()));
+        wait_for(&mut node_rx, "switch back", |s| s.route_index == Some(0)).await;
+        wait_for(&mut rx, "reconnect on the preferred route", |s| {
+            s.up && s.route.as_deref() == Some(first.as_str())
+        })
+        .await;
+        assert_eq!(
+            hub.link.client.server_query("host:version").await.unwrap(),
+            "beef"
+        );
+    }
+
+    #[test]
+    fn default_port_is_added() {
+        assert_eq!(with_port("hub.example"), "hub.example:5038");
+        assert_eq!(with_port("hub.example:6000"), "hub.example:6000");
+    }
+}

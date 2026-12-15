@@ -257,7 +257,10 @@ pub(super) async fn app_details(
     };
     let out = match tokio::time::timeout(
         TIMEOUT,
-        state.registry.adb().shell(&dev.serial, &script(&pkg)),
+        state
+            .registry
+            .adb_for(&dev)
+            .shell(&dev.serial, &script(&pkg)),
     )
     .await
     {

@@ -154,7 +154,7 @@ pub async fn device_info(State(state): State<Arc<AppState>>, Path(id): Path<Stri
     let mut sections = Vec::new();
     let run = tokio::time::timeout(
         INFO_TIMEOUT,
-        state.registry.adb().shell(&dev.serial, INFO_SCRIPT),
+        state.registry.adb_for(&dev).shell(&dev.serial, INFO_SCRIPT),
     )
     .await;
     match run {
@@ -162,7 +162,10 @@ pub async fn device_info(State(state): State<Arc<AppState>>, Path(id): Path<Stri
             if wants_su_imei(&out) {
                 let su = tokio::time::timeout(
                     SU_TIMEOUT,
-                    state.registry.adb().shell(&dev.serial, SU_IMEI_SCRIPT),
+                    state
+                        .registry
+                        .adb_for(&dev)
+                        .shell(&dev.serial, SU_IMEI_SCRIPT),
                 )
                 .await;
                 if let Ok(Ok(more)) = su {

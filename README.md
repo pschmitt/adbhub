@@ -100,6 +100,7 @@ apps as PWAs.
 | Topic | |
 |---|---|
 | [Architecture](docs/architecture.md) | Daemon layout, ADB server protocol, WebCodecs scrcpy streaming |
+| [Cluster](docs/cluster.md) | Several hosts, one hub: nodes dial in, shared devices, PSK handshake, routes |
 | [Proxy](docs/proxy.md) | Direct ADB TCP proxy, key auth, reconnect targets, reverse SSH tunnels |
 | [Remote apps](docs/remote-apps.md) | Virtual displays, per-app PWA manifests, Android WebAPK installation |
 | [Notifications](docs/notifications.md) | Helper app, Web Push, per-app and per-device forwarding |

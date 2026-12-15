@@ -6,13 +6,13 @@
 //! re-enumerate; without root we only report it.
 
 use std::collections::HashSet;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::time::timeout;
 use tracing::{debug, info, warn};
 
-use crate::adb::{AdbClient, AdbDevice};
+use crate::adb::{AdbDevice, DeviceRegistry};
 use crate::config::DeviceConfig;
 
 /// Seconds between checks.
@@ -138,7 +138,7 @@ pub fn decide(
 }
 
 /// Run the self-heal loop for one configured device.
-pub fn spawn(name: String, cfg: DeviceConfig, adb: AdbClient, own_proxy_ports: Vec<u16>) {
+pub fn spawn(name: String, cfg: DeviceConfig, registry: Arc<DeviceRegistry>) {
     tokio::spawn(async move {
         let mut consecutive = 0u32;
         let mut last_action: Option<Instant> = None;
@@ -146,31 +146,23 @@ pub fn spawn(name: String, cfg: DeviceConfig, adb: AdbClient, own_proxy_ports: V
         let mut warned = false;
         loop {
             tokio::time::sleep(CHECK_INTERVAL).await;
-            let live = match adb.list_devices().await {
-                Ok(l) => l,
-                Err(err) => {
-                    debug!(device = %name, "usb self-heal: listing devices failed: {err}");
-                    continue;
-                }
-            };
+            // Wherever the device is attached: local adb server or a cluster node.
+            let live = registry.candidates_for(&cfg).await;
             let mine: Vec<&AdbDevice> = live
                 .iter()
-                .filter(|d| {
-                    if let Some((_, p)) = d.serial.rsplit_once(':')
-                        && let Ok(port) = p.parse::<u16>()
-                        && own_proxy_ports.contains(&port)
-                    {
-                        return false;
-                    }
-                    d.matches(&cfg.match_str) || cfg.connect.iter().any(|t| t == &d.serial)
-                })
+                .filter(|d| d.matches(&cfg.match_str) || cfg.connect.iter().any(|t| t == &d.serial))
                 .collect();
             let has_usb = mine.iter().any(|d| d.is_usb());
             let net = mine.iter().find(|d| d.is_online() && !d.is_usb());
 
             let mut reading = UsbReading::Unknown;
             if let (Some(dev), false) = (net, has_usb) {
-                match timeout(SHELL_TIMEOUT, adb.shell(&dev.serial, PROBE_CMD)).await {
+                match timeout(
+                    SHELL_TIMEOUT,
+                    registry.adb_for(dev).shell(&dev.serial, PROBE_CMD),
+                )
+                .await
+                {
                     Ok(Ok(out)) => reading = parse_usb_reading(&out),
                     Ok(Err(err)) => debug!(device = %name, "usb self-heal probe failed: {err}"),
                     Err(_) => debug!(device = %name, "usb self-heal probe timed out"),
@@ -196,7 +188,7 @@ pub fn spawn(name: String, cfg: DeviceConfig, adb: AdbClient, own_proxy_ports: V
                 Some((false, at)) if at.elapsed() < ROOT_RECHECK => false,
                 _ => {
                     let r = matches!(
-                        timeout(SHELL_TIMEOUT, adb.shell(&dev.serial, "su -c id 2>&1")).await,
+                        timeout(SHELL_TIMEOUT, registry.adb_for(dev).shell(&dev.serial, "su -c id 2>&1")).await,
                         Ok(Ok(out)) if parse_root(&out)
                     );
                     root = Some((r, Instant::now()));
@@ -229,7 +221,9 @@ pub fn spawn(name: String, cfg: DeviceConfig, adb: AdbClient, own_proxy_ports: V
                     // adbd restart drops this very session: fire and forget.
                     let res = timeout(
                         SHELL_TIMEOUT,
-                        adb.shell(&dev.serial, "su -c 'setprop ctl.restart adbd'"),
+                        registry
+                            .adb_for(dev)
+                            .shell(&dev.serial, "su -c 'setprop ctl.restart adbd'"),
                     )
                     .await;
                     match res {

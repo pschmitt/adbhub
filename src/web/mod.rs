@@ -23,7 +23,7 @@ use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 use tracing::{debug, info, warn};
 
-use crate::adb::DeviceRegistry;
+use crate::adb::{AdbDevice, DeviceRegistry};
 use crate::apps::AppCatalog;
 use crate::config::{Config, RbwApiConfig, RbwPinRef};
 use crate::declaroid::{DeclaroidAction, Plan, parse_event_line, spawn_declaroid, supports_json};
@@ -239,6 +239,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/push/status", post(push_status))
         .route("/api/push/test", post(push_test))
         .route("/api/devices", get(list_devices))
+        .route("/api/cluster", get(cluster_status))
         .route("/api/devices/{id}/reconnect", post(reconnect_device))
         .route("/api/devices/{id}/transport", post(select_device_transport))
         .route(
@@ -440,6 +441,12 @@ async fn list_devices(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(devices)
 }
 
+/// GET /api/cluster: the nodes of this hub, whether they are connected, since
+/// when, the route they use (as reported by the node) and their remote address.
+async fn cluster_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(state.registry.cluster())
+}
+
 async fn reconnect_device(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
     let Some(cfg) = state.config.devices.get(&id) else {
         return (
@@ -448,9 +455,16 @@ async fn reconnect_device(State(state): State<Arc<AppState>>, Path(id): Path<Str
         )
             .into_response();
     };
+    let Some(adb) = state.registry.adb_server(cfg.server.as_deref()) else {
+        return (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": "the device's cluster peer is not configured" })),
+        )
+            .into_response();
+    };
     let mut results = Vec::new();
     for target in &cfg.connect {
-        match state.registry.adb().connect(target).await {
+        match adb.connect(target).await {
             Ok(msg) => results.push(json!({ "target": target, "ok": true, "message": msg.trim() })),
             Err(err) => {
                 results.push(json!({ "target": target, "ok": false, "message": err.to_string() }))
@@ -544,7 +558,7 @@ async fn device_lock_state(State(state): State<Arc<AppState>>, Path(id): Path<St
         .devices
         .get(&id)
         .is_some_and(|d| d.rbw_pin.is_some() || d.pin_command.is_some());
-    match state.registry.adb().lock_state(&dev.serial).await {
+    match state.registry.adb_for(&dev).lock_state(&dev.serial).await {
         Ok((locked, screen_on)) => Json(json!({
             "locked": locked,
             "screen_on": screen_on,
@@ -633,7 +647,7 @@ async fn unlock_device(State(state): State<Arc<AppState>>, Path(id): Path<String
 
     if let Err(err) = state
         .registry
-        .adb()
+        .adb_for(&dev)
         .unlock_with_pin(&dev.serial, &pin)
         .await
     {
@@ -651,7 +665,7 @@ async fn unlock_device(State(state): State<Arc<AppState>>, Path(id): Path<String
         tokio::time::sleep(Duration::from_millis(400)).await;
         state_now = state
             .registry
-            .adb()
+            .adb_for(&dev)
             .lock_state(&dev.serial)
             .await
             .unwrap_or((false, true));
@@ -731,6 +745,26 @@ async fn fetch_rbw_pin(api: &RbwApiConfig, pin_ref: &RbwPinRef) -> Result<String
 #[derive(Deserialize)]
 struct TargetRequest {
     target: String,
+    /// Cluster peer whose adb server acts (default: the local one).
+    #[serde(default)]
+    server: Option<String>,
+}
+
+/// The adb server a connect/disconnect/pair request is meant for.
+fn target_server<'a>(
+    state: &'a AppState,
+    server: Option<&str>,
+) -> Result<&'a crate::adb::AdbClient, Response> {
+    let server = server
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "local");
+    state.registry.adb_server(server).ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "unknown cluster peer" })),
+        )
+            .into_response()
+    })
 }
 
 async fn adb_connect(
@@ -745,7 +779,11 @@ async fn adb_connect(
         )
             .into_response();
     }
-    match state.registry.adb().connect(target).await {
+    let adb = match target_server(&state, req.server.as_deref()) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    match adb.connect(target).await {
         Ok(msg) => {
             let _ = state.registry.refresh_once().await;
             Json(json!({ "ok": true, "message": msg.trim() })).into_response()
@@ -763,7 +801,11 @@ async fn adb_disconnect(
     Json(req): Json<TargetRequest>,
 ) -> Response {
     let target = req.target.trim();
-    match state.registry.adb().disconnect(target).await {
+    let adb = match target_server(&state, req.server.as_deref()) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    match adb.disconnect(target).await {
         Ok(msg) => {
             let _ = state.registry.refresh_once().await;
             Json(json!({ "ok": true, "message": msg.trim() })).into_response()
@@ -780,6 +822,8 @@ async fn adb_disconnect(
 struct PairRequest {
     target: String,
     code: String,
+    #[serde(default)]
+    server: Option<String>,
 }
 
 async fn adb_pair(State(state): State<Arc<AppState>>, Json(req): Json<PairRequest>) -> Response {
@@ -792,7 +836,11 @@ async fn adb_pair(State(state): State<Arc<AppState>>, Json(req): Json<PairReques
         )
             .into_response();
     }
-    match state.registry.adb().pair(target, code).await {
+    let adb = match target_server(&state, req.server.as_deref()) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    match adb.pair(target, code).await {
         Ok(msg) => {
             let _ = state.registry.refresh_once().await;
             Json(json!({ "ok": true, "message": msg.trim() })).into_response()
@@ -973,7 +1021,7 @@ async fn list_apps(
     match state
         .apps
         .list_apps(
-            state.registry.adb(),
+            state.registry.adb_for(&dev),
             &id,
             &dev.serial,
             q.refresh.unwrap_or(false),
@@ -983,11 +1031,11 @@ async fn list_apps(
         Ok(mut apps) => {
             state
                 .apps
-                .mark_private(state.registry.adb(), &id, &dev.serial, &mut apps)
+                .mark_private(state.registry.adb_for(&dev), &id, &dev.serial, &mut apps)
                 .await;
             state
                 .apps
-                .mark_system(state.registry.adb(), &dev.serial, &mut apps)
+                .mark_system(state.registry.adb_for(&dev), &dev.serial, &mut apps)
                 .await;
             Json(apps).into_response()
         }
@@ -1081,10 +1129,10 @@ async fn declaroid_apply(
     .await
 }
 
-async fn declaroid_target(
-    state: &AppState,
-    id: &str,
-) -> Result<(String, Option<std::path::PathBuf>), Response> {
+/// Serial, config path and (for a device on a cluster peer) the adb socket declaroid must use.
+type DeclaroidTarget = (String, Option<std::path::PathBuf>, Option<String>);
+
+async fn declaroid_target(state: &AppState, id: &str) -> Result<DeclaroidTarget, Response> {
     let dev = state.registry.resolve(id).await.map_err(|err| {
         (
             StatusCode::NOT_FOUND,
@@ -1098,7 +1146,11 @@ async fn declaroid_target(
         .get(id)
         .and_then(|d| d.declaroid_config.clone())
         .or_else(|| state.config.declaroid_config.clone());
-    Ok((dev.serial, cfg_path))
+    let adb_socket = dev
+        .server
+        .as_ref()
+        .map(|_| state.registry.adb_for(&dev).addr().to_owned());
+    Ok((dev.serial, cfg_path, adb_socket))
 }
 
 /// Streams a declaroid run over SSE. With `json` (and a declaroid that knows
@@ -1112,14 +1164,21 @@ async fn run_declaroid_sse(
     action: DeclaroidAction,
     want_json: bool,
 ) -> Response {
-    let (serial, cfg_path) = match declaroid_target(&state, &id).await {
+    let (serial, cfg_path, adb_socket) = match declaroid_target(&state, &id).await {
         Ok(t) => t,
         Err(resp) => return resp,
     };
     let bin = &state.config.declaroid_bin;
     let json = want_json && supports_json(bin).await;
 
-    let rx = match spawn_declaroid(bin, cfg_path.as_deref(), &serial, action, json) {
+    let rx = match spawn_declaroid(
+        bin,
+        cfg_path.as_deref(),
+        &serial,
+        adb_socket.as_deref(),
+        action,
+        json,
+    ) {
         Ok(rx) => rx,
         Err(err) => {
             return (
@@ -1145,11 +1204,12 @@ async fn collect_declaroid(
     bin: &str,
     cfg: Option<&std::path::Path>,
     serial: &str,
+    adb_socket: Option<&str>,
     action: DeclaroidAction,
     plan: &mut Plan,
 ) -> anyhow::Result<bool> {
     let modules_run = matches!(action, DeclaroidAction::Modules);
-    let mut rx = spawn_declaroid(bin, cfg, serial, action, true)?;
+    let mut rx = spawn_declaroid(bin, cfg, serial, adb_socket, action, true)?;
     let mut ok = false;
     while let Some(line) = rx.recv().await {
         if let Some(code) = line.strip_prefix("__EXIT__:") {
@@ -1173,7 +1233,7 @@ async fn declaroid_plan(
     Path(id): Path<String>,
     Query(q): Query<DeclaroidDiffQuery>,
 ) -> Response {
-    let (serial, cfg_path) = match declaroid_target(&state, &id).await {
+    let (serial, cfg_path, adb_socket) = match declaroid_target(&state, &id).await {
         Ok(t) => t,
         Err(resp) => return resp,
     };
@@ -1190,6 +1250,7 @@ async fn declaroid_plan(
             bin,
             cfg_path.as_deref(),
             &serial,
+            adb_socket.as_deref(),
             DeclaroidAction::Diff {
                 full: q.full.unwrap_or(false)
             },
@@ -1199,6 +1260,7 @@ async fn declaroid_plan(
             bin,
             cfg_path.as_deref(),
             &serial,
+            adb_socket.as_deref(),
             DeclaroidAction::Modules,
             &mut mods,
         ),
@@ -1260,10 +1322,10 @@ async fn ws_scrcpy(
 /// Toggles the physical display between portrait and landscape and keeps it
 /// there. scrcpy's own rotate hands rotation back to the sensor at once, so
 /// with auto-rotate on (a tablet lying flat) it flipped straight back.
-async fn rotate_physical(state: &AppState, serial: &str) -> anyhow::Result<()> {
+async fn rotate_physical(state: &AppState, dev: &AdbDevice) -> anyhow::Result<()> {
     const CMD: &str = "r=$(dumpsys display | grep -m1 -oE 'mCurrentOrientation=[0-9]' | cut -d= -f2); \
         cmd window user-rotation lock $(( (${r:-0} & 1) ^ 1 )) 2>&1";
-    let out = state.registry.adb().shell(serial, CMD).await?;
+    let out = state.registry.adb_for(dev).shell(&dev.serial, CMD).await?;
     let out = out.trim();
     anyhow::ensure!(out.is_empty(), "{out}");
     Ok(())
@@ -1338,7 +1400,7 @@ async fn handle_ws_scrcpy(
     };
 
     let session = match scrcpy::start_session(
-        state.registry.adb(),
+        state.registry.adb_for(&dev),
         &dev.serial,
         &jar,
         &state.config.scrcpy_server_version,
@@ -1378,15 +1440,12 @@ async fn handle_ws_scrcpy(
     let secure_scan = {
         let state = state.clone();
         let (id, serial) = (id.clone(), dev.serial.clone());
+        let adb = state.registry.adb_for(&dev).clone();
         tokio::spawn(async move {
             let mut wait = Duration::from_secs(3);
             loop {
                 tokio::time::sleep(wait).await;
-                if let Err(err) = state
-                    .apps
-                    .scan_secure(state.registry.adb(), &id, &serial)
-                    .await
-                {
+                if let Err(err) = state.apps.scan_secure(&adb, &id, &serial).await {
                     debug!(%serial, "secure window scan failed: {err:#}");
                 }
                 wait = Duration::from_secs(20);
@@ -1522,10 +1581,10 @@ async fn handle_ws_scrcpy(
                         }
                         None => {
                             let state = state.clone();
-                            let serial = dev.serial.clone();
+                            let dev = dev.clone();
                             tokio::spawn(async move {
-                                if let Err(err) = rotate_physical(&state, &serial).await {
-                                    warn!(%serial, "rotating the screen failed: {err:#}");
+                                if let Err(err) = rotate_physical(&state, &dev).await {
+                                    warn!(serial = %dev.serial, "rotating the screen failed: {err:#}");
                                 }
                             });
                             continue;
@@ -1589,7 +1648,7 @@ async fn handle_ws_shell(socket: WebSocket, state: Arc<AppState>, id: String) {
 
     let stream = match state
         .registry
-        .adb()
+        .adb_for(&dev)
         .open_device_service(&dev.serial, "shell:")
         .await
     {

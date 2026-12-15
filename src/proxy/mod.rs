@@ -15,7 +15,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, Notify, mpsc};
 use tracing::{debug, info, warn};
 
-use crate::adb::{AdbClient, AdbDevice, select_device};
+use crate::adb::{AdbClient, AdbDevice, DeviceRegistry};
 use crate::config::{Config, DeviceConfig};
 
 const A_CNXN: u32 = 0x4E58_4E43;
@@ -138,22 +138,22 @@ fn short_id(value: &str) -> String {
 struct DeviceProxyContext {
     name: String,
     device: DeviceConfig,
+    /// adb server for `connect` targets: the pinned node's, else the local one.
     adb: AdbClient,
-    own_proxy_ports: Vec<u16>,
+    registry: Arc<DeviceRegistry>,
     authorized_keys_file: Option<PathBuf>,
     last_connect: Arc<Mutex<Option<Instant>>>,
 }
 
 impl DeviceProxyContext {
+    /// The device wherever it is attached (local adb server or a cluster node).
     async fn find_device(&self) -> Result<Option<AdbDevice>> {
-        let live = self.adb.list_devices().await?;
-        Ok(select_device(
-            &live,
-            &self.device.match_str,
-            self.device.prefer_usb,
-            &self.own_proxy_ports,
-        )
-        .cloned())
+        if let Ok(dev) = self.registry.resolve(&self.name).await {
+            return Ok(Some(dev));
+        }
+        // The tracker may lag behind a fresh plug-in or connect.
+        self.registry.refresh_once().await?;
+        Ok(self.registry.resolve(&self.name).await.ok())
     }
 
     async fn connect_targets(&self) {
@@ -198,20 +198,24 @@ impl DeviceProxyContext {
 }
 
 /// Spawn all configured device ADB TCP proxies and reconnect loops.
-pub async fn spawn_proxies(cfg: &Config, adb: AdbClient) -> Result<()> {
-    let own_ports = cfg.own_proxy_ports();
+pub async fn spawn_proxies(cfg: &Config, registry: &Arc<DeviceRegistry>) -> Result<()> {
     for (name, dev) in &cfg.devices {
+        // A device bound to a cluster peer is reached through that peer's adb server.
+        let adb = registry
+            .adb_server(dev.server.as_deref())
+            .with_context(|| format!("device {name}: unknown cluster peer"))?
+            .clone();
         let ctx = DeviceProxyContext {
             name: name.clone(),
             device: dev.clone(),
             adb: adb.clone(),
-            own_proxy_ports: own_ports.clone(),
+            registry: registry.clone(),
             authorized_keys_file: cfg.authorized_keys_file.clone(),
             last_connect: Arc::new(Mutex::new(None)),
         };
 
         if dev.usb_selfheal {
-            crate::usbheal::spawn(name.clone(), dev.clone(), adb.clone(), own_ports.clone());
+            crate::usbheal::spawn(name.clone(), dev.clone(), registry.clone());
         }
 
         // Background reconnect loop if `connect` targets are configured
@@ -425,7 +429,7 @@ async fn handle_client(stream: TcpStream, peer: SocketAddr, ctx: DeviceProxyCont
     let serial = device.serial.clone();
     info!(%peer, device = %ctx.name, serial_hash = %short_id(&serial), "adb proxy connected");
 
-    let banner = build_banner(&ctx.adb, &device).await;
+    let banner = build_banner(ctx.registry.adb_for(&device), &device).await;
     let cnxn_reply = AdbPacket {
         command: A_CNXN,
         arg0: ADB_VERSION,
@@ -469,7 +473,7 @@ async fn handle_client(stream: TcpStream, peer: SocketAddr, ctx: DeviceProxyCont
                 let local_id = next_local_id;
                 next_local_id = next_local_id.wrapping_add(1).max(1);
 
-                let adb = ctx.adb.clone();
+                let adb = ctx.registry.adb_for(&device).clone();
                 let serial = serial.clone();
                 let tx = tx.clone();
                 let streams = Arc::clone(&streams);

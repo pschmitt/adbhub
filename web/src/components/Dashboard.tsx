@@ -17,6 +17,7 @@ export interface DashDevice {
   model: string | null;
   proxy_port: number | null;
   connect_targets: string[];
+  server?: string | null;
 }
 
 export type DashTab = "screen" | "shell" | "apps" | "notifications";
@@ -380,6 +381,12 @@ function DeviceCard({
                 {t}
               </span>
             ))}
+          {device.server && (
+            <span class="dash-chip" title={`Connected to the ${device.server} cluster node`}>
+              <Icon name="port" size={12} />
+              via {device.server}
+            </span>
+          )}
           {device.proxy_port && (
             <button
               class="dash-chip dash-chip-btn"

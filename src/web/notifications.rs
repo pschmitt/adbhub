@@ -21,6 +21,7 @@ use tokio::net::TcpStream;
 use tracing::{debug, info};
 
 use super::AppState;
+use crate::adb::AdbDevice;
 use crate::apps::admin::is_valid_package;
 use crate::helper;
 use crate::notifications::{
@@ -52,17 +53,20 @@ fn error(status: StatusCode, msg: impl ToString) -> Response {
     (status, Json(json!({ "error": msg.to_string() }))).into_response()
 }
 
-async fn serial_of(state: &AppState, id: &str) -> Result<String, Response> {
+async fn device_of(state: &AppState, id: &str) -> Result<AdbDevice, Response> {
     match state.registry.resolve(id).await {
-        Ok(d) => Ok(d.serial),
+        Ok(d) => Ok(d),
         Err(e) => Err(error(StatusCode::NOT_FOUND, e)),
     }
 }
 
-async fn shell(state: &AppState, serial: &str, cmd: &str) -> Result<String> {
-    let out = tokio::time::timeout(SHELL_TIMEOUT, state.registry.adb().shell(serial, cmd))
-        .await
-        .context("the device did not answer in time")??;
+async fn shell(state: &AppState, dev: &AdbDevice, cmd: &str) -> Result<String> {
+    let out = tokio::time::timeout(
+        SHELL_TIMEOUT,
+        state.registry.adb_for(dev).shell(&dev.serial, cmd),
+    )
+    .await
+    .context("the device did not answer in time")??;
     Ok(out)
 }
 
@@ -83,7 +87,7 @@ fn text(v: &Value) -> Message {
 /// Installs the helper if needed and opens its notification socket.
 async fn connect(state: &AppState, id: &str, ws: &mut WebSocket) -> Result<TcpStream> {
     let dev = state.registry.resolve(id).await?;
-    let adb = state.registry.adb();
+    let adb = state.registry.adb_for(&dev);
     {
         let _guard = INSTALL.lock().await;
         let _ = ws
@@ -181,7 +185,7 @@ async fn run_command(state: &AppState, id: &str, req: &Request) -> Result<()> {
     let dev = state.registry.resolve(id).await?;
     let stream = state
         .registry
-        .adb()
+        .adb_for(&dev)
         .open_device_service(&dev.serial, helper::NOTIFY_SOCKET)
         .await?;
     let (read, mut write) = stream.into_split();
@@ -244,7 +248,7 @@ async fn read_snapshot(state: &AppState, id: &str) -> Result<Vec<Event>> {
     let dev = state.registry.resolve(id).await?;
     let stream = state
         .registry
-        .adb()
+        .adb_for(&dev)
         .open_device_service(&dev.serial, helper::NOTIFY_SOCKET)
         .await?;
     let mut lines = BufReader::new(stream).lines();
@@ -283,8 +287,8 @@ async fn summary(State(state): State<Arc<AppState>>) -> Json<Value> {
 
 // --- Do not disturb -----------------------------------------------------------
 
-async fn read_zen(state: &AppState, serial: &str) -> Result<u8> {
-    let out = shell(state, serial, "settings get global zen_mode").await?;
+async fn read_zen(state: &AppState, dev: &AdbDevice) -> Result<u8> {
+    let out = shell(state, dev, "settings get global zen_mode").await?;
     parse_zen_mode(&out).with_context(|| format!("unexpected zen_mode: {:?}", out.trim()))
 }
 
@@ -293,11 +297,11 @@ fn dnd_json(mode: u8) -> Value {
 }
 
 async fn dnd_get(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
-    let serial = match serial_of(&state, &id).await {
+    let dev = match device_of(&state, &id).await {
         Ok(s) => s,
         Err(r) => return r,
     };
-    match read_zen(&state, &serial).await {
+    match read_zen(&state, &dev).await {
         Ok(mode) => Json(dnd_json(mode)).into_response(),
         Err(e) => error(StatusCode::BAD_GATEWAY, format!("{e:#}")),
     }
@@ -313,14 +317,14 @@ async fn dnd_set(
     Path(id): Path<String>,
     Json(req): Json<DndReq>,
 ) -> Response {
-    let serial = match serial_of(&state, &id).await {
+    let dev = match device_of(&state, &id).await {
         Ok(s) => s,
         Err(r) => return r,
     };
     let cmd = format!("cmd notification set_dnd {} 2>&1", dnd_arg(req.on));
     let result = async {
-        let out = shell(&state, &serial, &cmd).await?;
-        let mode = read_zen(&state, &serial).await?;
+        let out = shell(&state, &dev, &cmd).await?;
+        let mode = read_zen(&state, &dev).await?;
         if (mode != 0) != req.on {
             bail!("the device did not change Do not disturb: {}", out.trim());
         }
@@ -340,10 +344,10 @@ async fn dnd_set(
 /// without root.
 const MUTE_MIN_SDK: u32 = 33;
 
-async fn read_muted(state: &AppState, serial: &str, pkg: &str) -> Result<(u32, bool)> {
+async fn read_muted(state: &AppState, dev: &AdbDevice, pkg: &str) -> Result<(u32, bool)> {
     let out = shell(
         state,
-        serial,
+        dev,
         &format!("getprop ro.build.version.sdk; cmd appops get {pkg} POST_NOTIFICATION 2>&1"),
     )
     .await?;
@@ -361,11 +365,11 @@ async fn mute_get(
     if !is_valid_package(&pkg) {
         return error(StatusCode::BAD_REQUEST, "invalid package name");
     }
-    let serial = match serial_of(&state, &id).await {
+    let dev = match device_of(&state, &id).await {
         Ok(s) => s,
         Err(r) => return r,
     };
-    match read_muted(&state, &serial, &pkg).await {
+    match read_muted(&state, &dev, &pkg).await {
         Ok((sdk, muted)) => {
             Json(json!({ "muted": muted, "supported": sdk >= MUTE_MIN_SDK })).into_response()
         }
@@ -392,23 +396,23 @@ async fn mute_set(
             "the helper's notifications cannot be muted",
         );
     }
-    let serial = match serial_of(&state, &id).await {
+    let dev = match device_of(&state, &id).await {
         Ok(s) => s,
         Err(r) => return r,
     };
     let result = async {
-        let (sdk, _) = read_muted(&state, &serial, &pkg).await?;
+        let (sdk, _) = read_muted(&state, &dev, &pkg).await?;
         if sdk < MUTE_MIN_SDK {
             bail!("muting an app needs Android 13 or newer");
         }
         let verb = if req.muted { "revoke" } else { "grant" };
         let out = shell(
             &state,
-            &serial,
+            &dev,
             &format!("pm {verb} {pkg} {POST_NOTIFICATIONS} 2>&1"),
         )
         .await?;
-        let (_, muted) = read_muted(&state, &serial, &pkg).await?;
+        let (_, muted) = read_muted(&state, &dev, &pkg).await?;
         if muted != req.muted {
             let out = out.trim();
             bail!(

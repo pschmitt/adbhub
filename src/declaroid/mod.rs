@@ -32,15 +32,20 @@ pub async fn supports_json(bin: &str) -> bool {
 }
 
 /// Spawn `declaroid` for `serial` and stream stdout/stderr lines over an mpsc channel.
+/// `adb_socket` (`host:port`) points declaroid's adb at a cluster peer's adb server.
 pub fn spawn_declaroid(
     bin: &str,
     config_path: Option<&Path>,
     serial: &str,
+    adb_socket: Option<&str>,
     action: DeclaroidAction,
     json: bool,
 ) -> Result<mpsc::Receiver<String>> {
     let mut cmd = Command::new(bin);
     cmd.env("CLICOLOR_FORCE", "1").env("FORCE_COLOR", "1");
+    if let Some(addr) = adb_socket {
+        cmd.env("ADB_SERVER_SOCKET", format!("tcp:{addr}"));
+    }
     match action {
         DeclaroidAction::Diff { full } => {
             cmd.arg("diff");

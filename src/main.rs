@@ -2,6 +2,7 @@ mod adb;
 mod apps;
 mod auth;
 mod cli;
+mod cluster;
 mod config;
 mod declaroid;
 mod helper;
@@ -68,6 +69,9 @@ enum Commands {
         /// Serve web assets from a local directory instead of embedded files.
         #[arg(long)]
         web_dir: Option<PathBuf>,
+        /// Node-only mode: no web UI/API, just serve this host's adb to the cluster.
+        #[arg(long)]
+        no_web: bool,
     },
     /// List devices tracked by the daemon.
     Devices {
@@ -118,6 +122,7 @@ async fn main() -> Result<()> {
             listen,
             adb_addr,
             web_dir,
+            no_web,
         } => {
             let mut cfg = match config {
                 Some(path) => Config::load(&path)?,
@@ -131,6 +136,9 @@ async fn main() -> Result<()> {
             }
             if let Some(w) = web_dir {
                 cfg.web_dir = Some(w);
+            }
+            if no_web {
+                cfg.web.enable = false;
             }
             run_server(cfg).await
         }
@@ -193,10 +201,39 @@ async fn main() -> Result<()> {
 
 async fn run_server(cfg: Config) -> Result<()> {
     let adb = AdbClient::new(cfg.adb_addr.clone());
-    let registry = DeviceRegistry::new(adb.clone(), cfg.devices.clone(), cfg.own_proxy_ports());
+
+    // Node side: dial the hub and serve this host's adb server to it.
+    let node = cluster::node::start(&cfg.cluster, &cfg.adb_addr)?;
+    if !cfg.web.enable {
+        info!(adb = %cfg.adb_addr, "adbhub running as a cluster node only (web UI disabled)");
+        anyhow::ensure!(
+            node.is_some(),
+            "web.enable is false but cluster.hub is not set: nothing to run"
+        );
+        shutdown_signal().await;
+        return Ok(());
+    }
+
+    // Hub side: the listener, with a loopback adb server per node.
+    let peers = cluster::hub::start(&cfg.cluster).await?;
+    for (name, dev) in &cfg.devices {
+        if let Some(server) = &dev.server {
+            anyhow::ensure!(
+                peers.contains_key(server),
+                "device {name} is bound to unknown cluster peer {server}"
+            );
+        }
+    }
+
+    let registry = DeviceRegistry::new(
+        adb.clone(),
+        peers,
+        cfg.devices.clone(),
+        cfg.own_proxy_ports(),
+    );
     registry.spawn_tracker();
 
-    proxy::spawn_proxies(&cfg, adb).await?;
+    proxy::spawn_proxies(&cfg, &registry).await?;
 
     let scrcpy_jar = scrcpy::find_scrcpy_server_jar(cfg.scrcpy_server_jar.as_deref()).ok();
     let apps = AppCatalog::new(cfg.cache_dir.clone(), scrcpy_jar);

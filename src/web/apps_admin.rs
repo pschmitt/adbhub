@@ -36,7 +36,7 @@ pub(super) async fn app_actions(
         Some(
             state
                 .apps
-                .system_info(state.registry.adb(), &dev.serial)
+                .system_info(state.registry.adb_for(&dev), &dev.serial)
                 .await,
         )
     } else {
@@ -48,7 +48,7 @@ pub(super) async fn app_actions(
             results.push(uninstall_blocked_result(pkg));
             continue;
         }
-        results.push(run_action(state.registry.adb(), &dev.serial, req.action, pkg).await);
+        results.push(run_action(state.registry.adb_for(&dev), &dev.serial, req.action, pkg).await);
     }
     if req.action.changes_catalog() && results.iter().any(|r| r.ok) {
         state.apps.invalidate(&id).await;

@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::AppState;
+use crate::adb::AdbDevice;
 
 const NAMESPACES: [&str; 3] = ["system", "secure", "global"];
 const MAX_VALUE_LEN: usize = 8192;
@@ -103,11 +104,11 @@ fn split_rc(out: &str) -> (Option<i32>, String) {
 }
 
 /// Runs `cmd` (stderr merged) and reports failure as the command's own output.
-async fn run_checked(state: &AppState, serial: &str, cmd: &str) -> Result<String, ApiError> {
+async fn run_checked(state: &AppState, dev: &AdbDevice, cmd: &str) -> Result<String, ApiError> {
     let out = state
         .registry
-        .adb()
-        .shell(serial, &format!("{cmd} 2>&1; echo {RC_MARKER}$?"))
+        .adb_for(dev)
+        .shell(&dev.serial, &format!("{cmd} 2>&1; echo {RC_MARKER}$?"))
         .await
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let (rc, text) = split_rc(&out);
@@ -604,12 +605,11 @@ impl IntoResponse for ApiError {
     }
 }
 
-async fn serial_of(state: &AppState, id: &str) -> Result<String, ApiError> {
+async fn device_of(state: &AppState, id: &str) -> Result<AdbDevice, ApiError> {
     state
         .registry
         .resolve(id)
         .await
-        .map(|d| d.serial)
         .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))
 }
 
@@ -643,11 +643,11 @@ fn check_value(value: &str) -> Result<(), ApiError> {
     }
 }
 
-async fn read_quick(state: &AppState, serial: &str) -> Result<String, ApiError> {
+async fn read_quick(state: &AppState, dev: &AdbDevice) -> Result<String, ApiError> {
     state
         .registry
-        .adb()
-        .shell(serial, &quick_read_script())
+        .adb_for(dev)
+        .shell(&dev.serial, &quick_read_script())
         .await
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
@@ -656,8 +656,8 @@ async fn quick_get(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let serial = serial_of(&state, &id).await?;
-    let out = read_quick(&state, &serial).await?;
+    let dev = device_of(&state, &id).await?;
+    let out = read_quick(&state, &dev).await?;
     let raw = parse_quick_output(&out);
     let items: Vec<QuickItem> = QUICK
         .iter()
@@ -691,9 +691,9 @@ async fn quick_set(
         .ok_or_else(|| ApiError::bad_request(format!("unknown setting {}", body.key)))?;
     let value = value_text(&body.value).ok_or_else(|| ApiError::bad_request("invalid value"))?;
     let cmd = build_write_cmd(q, &value).map_err(ApiError::bad_request)?;
-    let serial = serial_of(&state, &id).await?;
-    let output = run_checked(&state, &serial, &cmd).await?;
-    let out = read_quick(&state, &serial).await?;
+    let dev = device_of(&state, &id).await?;
+    let output = run_checked(&state, &dev, &cmd).await?;
+    let out = read_quick(&state, &dev).await?;
     let item = build_item(q, parse_quick_output(&out).get(q.key).copied());
     Ok(Json(json!({ "ok": true, "output": output, "item": item })).into_response())
 }
@@ -703,8 +703,8 @@ async fn raw_list(
     Path((id, ns)): Path<(String, String)>,
 ) -> Result<Response, ApiError> {
     check_ns(&ns)?;
-    let serial = serial_of(&state, &id).await?;
-    let out = run_checked(&state, &serial, &format!("settings list {ns}")).await?;
+    let dev = device_of(&state, &id).await?;
+    let out = run_checked(&state, &dev, &format!("settings list {ns}")).await?;
     Ok(Json(parse_settings_list(&out)).into_response())
 }
 
@@ -721,9 +721,9 @@ async fn raw_put(
     check_ns(&ns)?;
     check_key(&key)?;
     check_value(&body.value)?;
-    let serial = serial_of(&state, &id).await?;
+    let dev = device_of(&state, &id).await?;
     let cmd = format!("settings put {ns} {key} {}", shell_quote(&body.value));
-    let output = run_checked(&state, &serial, &cmd).await?;
+    let output = run_checked(&state, &dev, &cmd).await?;
     Ok(Json(json!({ "ok": true, "output": output })).into_response())
 }
 
@@ -733,8 +733,8 @@ async fn raw_delete(
 ) -> Result<Response, ApiError> {
     check_ns(&ns)?;
     check_key(&key)?;
-    let serial = serial_of(&state, &id).await?;
-    let output = run_checked(&state, &serial, &format!("settings delete {ns} {key}")).await?;
+    let dev = device_of(&state, &id).await?;
+    let output = run_checked(&state, &dev, &format!("settings delete {ns} {key}")).await?;
     Ok(Json(json!({ "ok": true, "output": output })).into_response())
 }
 

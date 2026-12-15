@@ -19,6 +19,7 @@ use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 
 use super::AppState;
+use crate::adb::AdbDevice;
 
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_DELETE_BATCH: usize = 500;
@@ -260,24 +261,23 @@ fn split_rc(out: &str) -> (String, i32) {
 // Device access
 // ---------------------------------------------------------------------------
 
-async fn serial_of(state: &AppState, id: &str) -> ApiResult<String> {
+async fn device_of(state: &AppState, id: &str) -> ApiResult<AdbDevice> {
     state
         .registry
         .resolve(id)
         .await
-        .map(|d| d.serial)
         .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))
 }
 
 /// Run a shell script on the device; returns its output and exit status.
-async fn run(state: &AppState, serial: &str, script: &str) -> ApiResult<(String, i32)> {
-    run_for(state, serial, script, SCRIPT_TIMEOUT).await
+async fn run(state: &AppState, dev: &AdbDevice, script: &str) -> ApiResult<(String, i32)> {
+    run_for(state, dev, script, SCRIPT_TIMEOUT).await
 }
 
 /// [`run`] with its own time limit (unpacking a large folder takes a while).
 async fn run_for(
     state: &AppState,
-    serial: &str,
+    dev: &AdbDevice,
     script: &str,
     limit: Duration,
 ) -> ApiResult<(String, i32)> {
@@ -285,8 +285,8 @@ async fn run_for(
     let fut = async {
         let mut s = state
             .registry
-            .adb()
-            .open_device_service(serial, &cmd)
+            .adb_for(dev)
+            .open_device_service(&dev.serial, &cmd)
             .await?;
         let mut out = Vec::new();
         s.read_to_end(&mut out).await?;
@@ -300,8 +300,8 @@ async fn run_for(
 }
 
 /// Run a script and turn a non-zero status into an error carrying its output.
-async fn run_ok(state: &AppState, serial: &str, script: &str) -> ApiResult<()> {
-    let (out, rc) = run(state, serial, script).await?;
+async fn run_ok(state: &AppState, dev: &AdbDevice, script: &str) -> ApiResult<()> {
+    let (out, rc) = run(state, dev, script).await?;
     if rc == 0 {
         return Ok(());
     }
@@ -331,13 +331,13 @@ fn name_arg(name: &str) -> ApiResult<&str> {
 /// Stream the raw output of a device command (`cat`, `tar`).
 async fn stream_service(
     state: &AppState,
-    serial: &str,
+    dev: &AdbDevice,
     cmd: &str,
 ) -> ApiResult<impl futures_util::Stream<Item = io::Result<Bytes>> + Unpin + use<>> {
     let s = state
         .registry
-        .adb()
-        .open_device_service(serial, cmd)
+        .adb_for(dev)
+        .open_device_service(&dev.serial, cmd)
         .await
         .map_err(ApiError::device)?;
     Ok(Box::pin(futures_util::stream::unfold(
@@ -362,14 +362,14 @@ enum Kind {
     Dir,
 }
 
-async fn stat_kind(state: &AppState, serial: &str, path: &str) -> ApiResult<Kind> {
+async fn stat_kind(state: &AppState, dev: &AdbDevice, path: &str) -> ApiResult<Kind> {
     let p = shell_quote(path);
     let script = format!(
         "if [ -d {p} ]; then echo dir; elif [ ! -e {p} ]; then echo notfound; \
          elif [ -r {p} ] && [ -f {p} ]; then echo file; stat -L -c %s {p}; \
          else echo denied; fi"
     );
-    let (out, _) = run(state, serial, &script).await?;
+    let (out, _) = run(state, dev, &script).await?;
     let mut lines = out.lines().map(str::trim);
     match lines.next() {
         Some("dir") => Ok(Kind::Dir),
@@ -384,10 +384,10 @@ async fn stat_kind(state: &AppState, serial: &str, path: &str) -> ApiResult<Kind
     }
 }
 
-async fn exists(state: &AppState, serial: &str, path: &str) -> ApiResult<bool> {
+async fn exists(state: &AppState, dev: &AdbDevice, path: &str) -> ApiResult<bool> {
     let (_, rc) = run(
         state,
-        serial,
+        dev,
         &format!("[ -e {0} ] || [ -L {0} ]", shell_quote(path)),
     )
     .await?;
@@ -398,7 +398,7 @@ async fn exists(state: &AppState, serial: &str, path: &str) -> ApiResult<bool> {
 /// into place, so a failed transfer never leaves a truncated file behind.
 async fn put_stream<S>(
     state: &AppState,
-    serial: &str,
+    dev: &AdbDevice,
     dir: &str,
     name: &str,
     overwrite: bool,
@@ -408,21 +408,26 @@ where
     S: futures_util::Stream<Item = io::Result<Bytes>> + Unpin,
 {
     let dest = join_path(dir, name);
-    if !overwrite && exists(state, serial, &dest).await? {
+    if !overwrite && exists(state, dev, &dest).await? {
         return Err(ApiError::new(StatusCode::CONFLICT, "exists"));
     }
     let tmp = join_path(dir, &format!(".{name}.adbhub-part"));
-    match state.registry.adb().push_stream(serial, &tmp, data).await {
+    match state
+        .registry
+        .adb_for(dev)
+        .push_stream(&dev.serial, &tmp, data)
+        .await
+    {
         Ok(n) => {
             let mv = format!("mv -f -- {} {}", shell_quote(&tmp), shell_quote(&dest));
-            if let Err(e) = run_ok(state, serial, &mv).await {
-                let _ = run(state, serial, &format!("rm -f -- {}", shell_quote(&tmp))).await;
+            if let Err(e) = run_ok(state, dev, &mv).await {
+                let _ = run(state, dev, &format!("rm -f -- {}", shell_quote(&tmp))).await;
                 return Err(e);
             }
             Ok(n)
         }
         Err(err) => {
-            let _ = run(state, serial, &format!("rm -f -- {}", shell_quote(&tmp))).await;
+            let _ = run(state, dev, &format!("rm -f -- {}", shell_quote(&tmp))).await;
             let msg = err.to_string();
             let denied = msg.to_lowercase().contains("denied") || msg.contains("EACCES");
             Err(ApiError::new(
@@ -463,9 +468,9 @@ pub async fn list(
     Path(id): Path<String>,
     Query(q): Query<PathQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let serial = serial_of(&state, &id).await?;
+    let dev = device_of(&state, &id).await?;
     let path = path_arg(q.path.as_deref().unwrap_or("/sdcard"))?;
-    let (out, _) = run(&state, &serial, &list_script(&path)).await?;
+    let (out, _) = run(&state, &dev, &list_script(&path)).await?;
     if let Some(err) = out.trim().strip_prefix("@@ERR ") {
         return Err(match err {
             "notfound" => ApiError::new(StatusCode::NOT_FOUND, "no such folder"),
@@ -485,8 +490,8 @@ pub async fn roots(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let serial = serial_of(&state, &id).await?;
-    let (out, _) = run(&state, &serial, "ls -1 /storage 2>/dev/null").await?;
+    let dev = device_of(&state, &id).await?;
+    let (out, _) = run(&state, &dev, "ls -1 /storage 2>/dev/null").await?;
     let mut roots = vec![json!({ "id": "internal", "label": "Internal", "path": "/sdcard" })];
     let mut n = 0;
     for v in out.lines().map(str::trim).filter(|v| valid_name(v)) {
@@ -509,10 +514,10 @@ pub async fn storage(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let serial = serial_of(&state, &id).await?;
+    let dev = device_of(&state, &id).await?;
     let (out, _) = run(
         &state,
-        &serial,
+        &dev,
         "df -k /sdcard 2>/dev/null || df -k /data 2>/dev/null",
     )
     .await?;
@@ -594,18 +599,23 @@ pub async fn thumb(
     Path(id): Path<String>,
     Query(q): Query<ThumbQuery>,
 ) -> ApiResult<Response> {
-    let serial = serial_of(&state, &id).await?;
+    let dev = device_of(&state, &id).await?;
     let path = path_arg(
         q.path
             .as_deref()
             .ok_or_else(|| ApiError::bad("missing path"))?,
     )?;
-    let key = format!("{serial}\0{path}\0{}", q.v.as_deref().unwrap_or(""));
+    let key = format!(
+        "{:?}\0{}\0{path}\0{}",
+        dev.server,
+        dev.serial,
+        q.v.as_deref().unwrap_or("")
+    );
     let cached = THUMBS.lock().ok().and_then(|c| c.get(&key));
     let jpeg = if let Some(j) = cached {
         j
     } else {
-        let Kind::File(size) = stat_kind(&state, &serial, &path).await? else {
+        let Kind::File(size) = stat_kind(&state, &dev, &path).await? else {
             return Err(ApiError::bad("not a file"));
         };
         if size > THUMB_MAX_SOURCE {
@@ -621,8 +631,8 @@ pub async fn thumb(
         let fetch = async {
             let mut s = state
                 .registry
-                .adb()
-                .open_device_service(&serial, &format!("exec:cat -- {}", shell_quote(&path)))
+                .adb_for(&dev)
+                .open_device_service(&dev.serial, &format!("exec:cat -- {}", shell_quote(&path)))
                 .await?;
             let mut data = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
             s.read_to_end(&mut data).await?;
@@ -711,7 +721,7 @@ pub async fn download(
     Query(q): Query<PathQuery>,
     headers: axum::http::HeaderMap,
 ) -> ApiResult<Response> {
-    let serial = serial_of(&state, &id).await?;
+    let dev = device_of(&state, &id).await?;
     let path = path_arg(
         q.path
             .as_deref()
@@ -722,7 +732,7 @@ pub async fn download(
     let mut resp = Response::builder()
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::CONTENT_SECURITY_POLICY, "sandbox");
-    let body = match stat_kind(&state, &serial, &path).await? {
+    let body = match stat_kind(&state, &dev, &path).await? {
         Kind::File(size) => {
             let mime = mime_guess::from_path(name).first_or_octet_stream();
             let inline = q.inline && inline_ok(mime.essence_str());
@@ -756,18 +766,14 @@ pub async fn download(
                         .status(StatusCode::PARTIAL_CONTENT)
                         .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"))
                         .header(header::CONTENT_LENGTH, end - start + 1);
-                    stream_service(&state, &serial, &range_cmd(&path, start, end)).await?
+                    stream_service(&state, &dev, &range_cmd(&path, start, end)).await?
                 }
                 None => {
                     if size > 0 {
                         resp = resp.header(header::CONTENT_LENGTH, size);
                     }
-                    stream_service(
-                        &state,
-                        &serial,
-                        &format!("exec:cat -- {}", shell_quote(&path)),
-                    )
-                    .await?
+                    stream_service(&state, &dev, &format!("exec:cat -- {}", shell_quote(&path)))
+                        .await?
                 }
             }
         }
@@ -783,7 +789,7 @@ pub async fn download(
                 shell_quote(&parent_of(&path)),
                 shell_quote(name)
             );
-            stream_service(&state, &serial, &cmd).await?
+            stream_service(&state, &dev, &cmd).await?
         }
     };
     resp.body(Body::from_stream(body))
@@ -805,11 +811,11 @@ pub async fn upload(
     Query(q): Query<UploadQuery>,
     body: Body,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let serial = serial_of(&state, &id).await?;
+    let dev = device_of(&state, &id).await?;
     let dir = path_arg(&q.path)?;
     let name = name_arg(&q.name)?;
     let data = body.into_data_stream().map(|r| r.map_err(io::Error::other));
-    let size = put_stream(&state, &serial, &dir, name, q.overwrite, data).await?;
+    let size = put_stream(&state, &dev, &dir, name, q.overwrite, data).await?;
     Ok(Json(
         json!({ "ok": true, "path": join_path(&dir, name), "size": size }),
     ))
@@ -825,10 +831,10 @@ pub async fn mkdir(
     Path(id): Path<String>,
     Json(b): Json<MkdirBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let serial = serial_of(&state, &id).await?;
+    let dev = device_of(&state, &id).await?;
     let path = path_arg(&b.path)?;
     name_arg(base_name(&path))?;
-    run_ok(&state, &serial, &format!("mkdir -- {}", shell_quote(&path))).await?;
+    run_ok(&state, &dev, &format!("mkdir -- {}", shell_quote(&path))).await?;
     Ok(Json(json!({ "ok": true, "path": path })))
 }
 
@@ -843,7 +849,7 @@ pub async fn rename(
     Path(id): Path<String>,
     Json(b): Json<RenameBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let serial = serial_of(&state, &id).await?;
+    let dev = device_of(&state, &id).await?;
     let from = path_arg(&b.from)?;
     let to = path_arg(&b.to)?;
     name_arg(base_name(&to))?;
@@ -853,7 +859,7 @@ pub async fn rename(
     if from == to {
         return Ok(Json(json!({ "ok": true, "path": to })));
     }
-    if exists(&state, &serial, &to).await? {
+    if exists(&state, &dev, &to).await? {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "a file with that name already exists",
@@ -861,7 +867,7 @@ pub async fn rename(
     }
     run_ok(
         &state,
-        &serial,
+        &dev,
         &format!("mv -- {} {}", shell_quote(&from), shell_quote(&to)),
     )
     .await?;
@@ -882,7 +888,7 @@ pub async fn delete(
     Path(id): Path<String>,
     Json(b): Json<DeleteBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let serial = serial_of(&state, &id).await?;
+    let dev = device_of(&state, &id).await?;
     if b.paths.is_empty() || b.paths.len() > MAX_DELETE_BATCH {
         return Err(ApiError::bad("between 1 and 500 paths expected"));
     }
@@ -899,7 +905,7 @@ pub async fn delete(
         } else {
             format!("if [ -d {p} ] && [ ! -L {p} ]; then rmdir -- {p}; else rm -- {p}; fi")
         };
-        let (out, rc) = run(&state, &serial, &script).await?;
+        let (out, rc) = run(&state, &dev, &script).await?;
         results.push(if rc == 0 {
             json!({ "path": path, "ok": true })
         } else {
@@ -929,8 +935,8 @@ pub async fn copy(
     State(state): State<Arc<AppState>>,
     Json(b): Json<CopyBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let from_serial = serial_of(&state, &b.from_device).await?;
-    let to_serial = serial_of(&state, &b.to_device).await?;
+    let from_dev = device_of(&state, &b.from_device).await?;
+    let to_dev = device_of(&state, &b.to_device).await?;
     let from = path_arg(&b.from_path)?;
     let dir = path_arg(&b.to_dir)?;
     let name = name_arg(base_name(&from))?;
@@ -938,12 +944,12 @@ pub async fn copy(
     if b.move_ && is_protected(&from) {
         return Err(ApiError::bad("refusing to move a storage root"));
     }
-    let same_device = from_serial == to_serial;
+    let same_device = from_dev.server == to_dev.server && from_dev.serial == to_dev.serial;
     if same_device && (dest == from || dest.starts_with(&format!("{from}/"))) {
         return Err(ApiError::bad("cannot copy a folder into itself"));
     }
-    let kind = stat_kind(&state, &from_serial, &from).await?;
-    if !b.overwrite && exists(&state, &to_serial, &dest).await? {
+    let kind = stat_kind(&state, &from_dev, &from).await?;
+    if !b.overwrite && exists(&state, &to_dev, &dest).await? {
         return Err(ApiError::new(StatusCode::CONFLICT, "exists"));
     }
     let (src_q, dest_q, dir_q) = (shell_quote(&from), shell_quote(&dest), shell_quote(&dir));
@@ -957,7 +963,7 @@ pub async fn copy(
             (Kind::Dir, false) => format!("cp -R -- {src_q} {dir_q}/"),
             (Kind::File(_), false) => format!("cp -- {src_q} {dest_q}"),
         };
-        let (out, rc) = run_for(&state, &to_serial, &script, LONG_TIMEOUT).await?;
+        let (out, rc) = run_for(&state, &to_dev, &script, LONG_TIMEOUT).await?;
         if rc != 0 {
             return Err(ApiError::bad(failure(&out, rc)));
         }
@@ -966,16 +972,15 @@ pub async fn copy(
 
     let size = match kind {
         Kind::File(_) => {
-            let data =
-                stream_service(&state, &from_serial, &format!("exec:cat -- {src_q}")).await?;
-            put_stream(&state, &to_serial, &dir, name, true, data).await?
+            let data = stream_service(&state, &from_dev, &format!("exec:cat -- {src_q}")).await?;
+            put_stream(&state, &to_dev, &dir, name, true, data).await?
         }
         Kind::Dir => {
             // Stream a tar of the folder into a hidden file next to the
             // destination, then unpack it there.
             let data = stream_service(
                 &state,
-                &from_serial,
+                &from_dev,
                 &format!(
                     "exec:tar -cf - -C {} {}",
                     shell_quote(&parent_of(&from)),
@@ -990,7 +995,7 @@ pub async fn copy(
                     .map(|d| d.as_nanos())
                     .unwrap_or_default()
             );
-            let n = put_stream(&state, &to_serial, &dir, &tar, true, data).await?;
+            let n = put_stream(&state, &to_dev, &dir, &tar, true, data).await?;
             let tar_q = shell_quote(&join_path(&dir, &tar));
             let clear = if b.overwrite {
                 format!("rm -rf -- {dest_q} && ")
@@ -999,7 +1004,7 @@ pub async fn copy(
             };
             let script =
                 format!("{clear}tar -xf {tar_q} -C {dir_q}; rc=$?; rm -f -- {tar_q}; exit $rc");
-            let (out, rc) = run_for(&state, &to_serial, &script, LONG_TIMEOUT).await?;
+            let (out, rc) = run_for(&state, &to_dev, &script, LONG_TIMEOUT).await?;
             if rc != 0 {
                 return Err(ApiError::bad(failure(&out, rc)));
             }
@@ -1009,7 +1014,7 @@ pub async fn copy(
     if b.move_ {
         let (out, rc) = run_for(
             &state,
-            &from_serial,
+            &from_dev,
             &format!("rm -rf -- {src_q}"),
             LONG_TIMEOUT,
         )

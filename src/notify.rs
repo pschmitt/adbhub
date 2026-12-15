@@ -101,7 +101,7 @@ async fn device_loop(state: Arc<AppState>, id: String) {
 async fn stream_once(state: &AppState, id: &str, ready_on: &mut Option<String>) -> Result<()> {
     let push = &state.push;
     let dev = state.registry.resolve(id).await?;
-    let adb = state.registry.adb();
+    let adb = state.registry.adb_for(&dev);
     if ready_on.as_deref() != Some(dev.serial.as_str()) {
         if let Err(e) = helper::ensure_installed(adb, &dev.serial).await {
             warn!(device = %id, "helper setup failed: {e:#}");

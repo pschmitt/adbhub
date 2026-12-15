@@ -9,6 +9,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{RwLock, broadcast};
 use tracing::{debug, warn};
 
+use crate::cluster::{PeerLink, PeerStatus};
 use crate::config::DeviceConfig;
 
 #[derive(Debug, Error)]
@@ -34,6 +35,9 @@ pub struct AdbDevice {
     pub model: Option<String>,
     pub device: Option<String>,
     pub transport_id: Option<String>,
+    /// Cluster peer whose adb server reported this device (`None`: the local server).
+    #[serde(default)]
+    pub server: Option<String>,
 }
 
 impl AdbDevice {
@@ -80,6 +84,11 @@ pub struct AdbClient {
 impl AdbClient {
     pub fn new(addr: impl Into<String>) -> Self {
         Self { addr: addr.into() }
+    }
+
+    /// `host:port` of the adb server this client talks to.
+    pub fn addr(&self) -> &str {
+        &self.addr
     }
 
     /// Send a host request to the adb server and return the open stream after `OKAY`.
@@ -365,12 +374,14 @@ pub fn parse_devices_l(raw: &str) -> Vec<AdbDevice> {
             model,
             device,
             transport_id,
+            server: None,
         });
     }
     devices
 }
 
 /// Find the best matching online device, excluding connections to our own proxy ports.
+#[cfg(test)]
 pub fn select_device<'a>(
     devices: &'a [AdbDevice],
     match_str: &str,
@@ -454,14 +465,43 @@ pub struct DeviceView {
     pub can_unlock: bool,
     /// USB cable attached but adb has no USB transport (see `usbheal`).
     pub usb_stuck: bool,
+    /// Cluster peer this device hangs off (`None`: the local adb server).
+    #[serde(default)]
+    pub server: Option<String>,
 }
 
-/// Shared live device tracker backed by `host:track-devices-l`.
+/// Name of the view ID of an unconfigured device: its serial, prefixed with the peer for remote ones.
+fn extra_id(dev: &AdbDevice) -> String {
+    match &dev.server {
+        Some(peer) => format!("{peer}-{}", dev.serial),
+        None => dev.serial.clone(),
+    }
+}
+
+fn is_own_proxy_port(serial: &str, ports: &[u16]) -> bool {
+    serial
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse::<u16>().ok())
+        .is_some_and(|p| ports.contains(&p))
+}
+
+/// One peer in the cluster status API.
+#[derive(Debug, Clone, Serialize)]
+pub struct PeerInfo {
+    pub name: String,
+    #[serde(flatten)]
+    pub status: PeerStatus,
+}
+
+/// Shared live device tracker backed by `host:track-devices-l` on the local
+/// adb server and on every cluster peer's.
 pub struct DeviceRegistry {
     adb: AdbClient,
+    peers: BTreeMap<String, PeerLink>,
     configured: BTreeMap<String, DeviceConfig>,
     own_proxy_ports: Vec<u16>,
-    live: RwLock<Vec<AdbDevice>>,
+    /// Last device list per server (`None`: local).
+    sources: RwLock<BTreeMap<Option<String>, Vec<AdbDevice>>>,
     preferred_transport: RwLock<HashMap<String, String>>,
     events: broadcast::Sender<Vec<DeviceView>>,
 }
@@ -469,30 +509,67 @@ pub struct DeviceRegistry {
 impl DeviceRegistry {
     pub fn new(
         adb: AdbClient,
+        peers: BTreeMap<String, PeerLink>,
         configured: BTreeMap<String, DeviceConfig>,
         own_proxy_ports: Vec<u16>,
     ) -> Arc<Self> {
         let (events, _) = broadcast::channel(32);
         Arc::new(Self {
             adb,
+            peers,
             configured,
             own_proxy_ports,
-            live: RwLock::new(Vec::new()),
+            sources: RwLock::new(BTreeMap::new()),
             preferred_transport: RwLock::new(HashMap::new()),
             events,
         })
     }
 
+    /// The local adb server. For anything acting on a device use [`Self::adb_for`].
     pub fn adb(&self) -> &AdbClient {
         &self.adb
+    }
+
+    /// The adb server `dev` hangs off: the local one or a cluster peer's.
+    pub fn adb_for(&self, dev: &AdbDevice) -> &AdbClient {
+        self.adb_server(dev.server.as_deref()).unwrap_or(&self.adb)
+    }
+
+    /// The adb server named `server` (`None`: local); `None` when no such peer exists.
+    pub fn adb_server(&self, server: Option<&str>) -> Option<&AdbClient> {
+        match server {
+            None => Some(&self.adb),
+            Some(name) => self.peers.get(name).map(|p| &p.client),
+        }
+    }
+
+    /// Status of every configured peer.
+    pub fn cluster(&self) -> Vec<PeerInfo> {
+        self.peers
+            .iter()
+            .map(|(name, link)| PeerInfo {
+                name: name.clone(),
+                status: link.status(),
+            })
+            .collect()
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Vec<DeviceView>> {
         self.events.subscribe()
     }
 
+    async fn live(&self) -> Vec<AdbDevice> {
+        self.sources
+            .read()
+            .await
+            .values()
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
     pub async fn snapshot(&self) -> Vec<DeviceView> {
-        let live = self.live.read().await;
+        let live = self.live().await;
         let prefs = self.preferred_transport.read().await;
         self.build_views(&live, &prefs)
     }
@@ -507,24 +584,62 @@ impl DeviceRegistry {
         views
     }
 
+    /// The devices a configured device may be: those of the server it is pinned to,
+    /// or of every server (local first) when unpinned. Local connections to our own
+    /// proxy ports are never candidates.
+    fn candidates(&self, live: &[AdbDevice], server: Option<&str>) -> Vec<AdbDevice> {
+        live.iter()
+            .filter(|d| server.is_none_or(|s| d.server.as_deref() == Some(s)))
+            .filter(|d| d.server.is_some() || !is_own_proxy_port(&d.serial, &self.own_proxy_ports))
+            .cloned()
+            .collect()
+    }
+
+    /// Candidate devices for a configured device (see [`Self::candidates`]).
+    pub async fn candidates_for(&self, cfg: &DeviceConfig) -> Vec<AdbDevice> {
+        let live = self.live().await;
+        self.candidates(&live, cfg.server.as_deref())
+    }
+
+    /// Split an unconfigured device ID into its server and the serial part.
+    fn split_id<'a>(&'a self, id: &'a str) -> (Option<&'a str>, &'a str) {
+        for name in self.peers.keys() {
+            if let Some(rest) = id
+                .strip_prefix(name.as_str())
+                .and_then(|r| r.strip_prefix('-'))
+            {
+                return (Some(name.as_str()), rest);
+            }
+        }
+        (None, id)
+    }
+
     /// Resolve a device ID (configured name or raw ADB serial/match) to an online `AdbDevice`.
     pub async fn resolve(&self, id: &str) -> Result<AdbDevice> {
-        let live = self.live.read().await;
+        let live = self.live().await;
         let prefs = self.preferred_transport.read().await;
         let pref = prefs.get(id).map(String::as_str);
         if let Some(cfg) = self.configured.get(id) {
-            if let Some(dev) = select_device_with_pref(
-                &live,
-                &cfg.match_str,
-                cfg.prefer_usb,
-                pref,
-                &self.own_proxy_ports,
-            ) {
+            let devs = self.candidates(&live, cfg.server.as_deref());
+            if let Some(dev) =
+                select_device_with_pref(&devs, &cfg.match_str, cfg.prefer_usb, pref, &[])
+            {
                 return Ok(dev.clone());
             }
             return Err(AdbError::DeviceNotFound(id.to_owned()));
         }
-        if let Some(dev) = select_device_with_pref(&live, id, true, pref, &self.own_proxy_ports) {
+        let (server, needle) = self.split_id(id);
+        let devs: Vec<AdbDevice> = live
+            .iter()
+            .filter(|d| d.server.as_deref() == server)
+            .cloned()
+            .collect();
+        let own: &[u16] = if server.is_none() {
+            &self.own_proxy_ports
+        } else {
+            &[]
+        };
+        if let Some(dev) = select_device_with_pref(&devs, needle, true, pref, own) {
             return Ok(dev.clone());
         }
         Err(AdbError::DeviceNotFound(id.to_owned()))
@@ -533,22 +648,18 @@ impl DeviceRegistry {
     /// Every online adb serial belonging to a device ID, with its transport kind
     /// (USB, Wi-Fi, tunnel). Unconfigured devices have just the resolved one.
     pub async fn transports_for(&self, id: &str) -> Vec<(String, &'static str)> {
-        let live = self.live.read().await;
+        let live = self.live().await;
         let Some(cfg) = self.configured.get(id) else {
+            let (server, needle) = self.split_id(id);
             return live
                 .iter()
-                .filter(|d| d.is_online() && d.serial == id)
+                .filter(|d| d.is_online() && d.server.as_deref() == server && d.serial == needle)
                 .map(|d| (d.serial.clone(), d.transport_kind()))
                 .collect();
         };
-        live.iter()
+        self.candidates(&live, cfg.server.as_deref())
+            .iter()
             .filter(|dev| {
-                if let Some((_, port_str)) = dev.serial.rsplit_once(':')
-                    && let Ok(port) = port_str.parse::<u16>()
-                    && self.own_proxy_ports.contains(&port)
-                {
-                    return false;
-                }
                 dev.is_online()
                     && (dev.matches(&cfg.match_str) || cfg.connect.iter().any(|t| t == &dev.serial))
             })
@@ -556,58 +667,142 @@ impl DeviceRegistry {
             .collect()
     }
 
+    /// Replace the device list of one server and broadcast the new views.
+    async fn store(&self, server: Option<&str>, mut devices: Vec<AdbDevice>) -> Vec<DeviceView> {
+        for dev in &mut devices {
+            dev.server = server.map(str::to_owned);
+        }
+        self.sources
+            .write()
+            .await
+            .insert(server.map(str::to_owned), devices);
+        let views = self.snapshot().await;
+        let _ = self.events.send(views.clone());
+        views
+    }
+
+    /// A peer went away: keep its last devices, but offline.
+    async fn mark_offline(&self, server: &str) {
+        let mut devices = self
+            .sources
+            .read()
+            .await
+            .get(&Some(server.to_owned()))
+            .cloned()
+            .unwrap_or_default();
+        if devices.iter().all(|d| d.state == "offline") {
+            return;
+        }
+        for dev in &mut devices {
+            dev.state = "offline".to_owned();
+        }
+        self.store(Some(server), devices).await;
+    }
+
+    /// Re-list the local server now and every peer that is up (peers best effort).
     pub async fn refresh_once(&self) -> Result<Vec<DeviceView>> {
         let devices = self.adb.list_devices().await?;
-        *self.live.write().await = devices.clone();
-        let prefs = self.preferred_transport.read().await;
-        let views = self.build_views(&devices, &prefs);
-        let _ = self.events.send(views.clone());
+        let mut views = self.store(None, devices).await;
+        for (name, link) in &self.peers {
+            if !link.status().up {
+                continue;
+            }
+            if let Ok(devices) = link.client.list_devices().await {
+                views = self.store(Some(name), devices).await;
+            }
+        }
         Ok(views)
     }
 
-    /// Spawn the `host:track-devices-l` background loop.
+    /// Spawn the `host:track-devices-l` background loops (local and per peer).
     pub fn spawn_tracker(self: &Arc<Self>) {
+        self.spawn_source(None, self.adb.clone(), None);
+        for (name, link) in &self.peers {
+            self.spawn_source(
+                Some(name.clone()),
+                link.client.clone(),
+                Some(link.subscribe()),
+            );
+        }
+    }
+
+    fn spawn_source(
+        self: &Arc<Self>,
+        server: Option<String>,
+        client: AdbClient,
+        mut status: Option<tokio::sync::watch::Receiver<PeerStatus>>,
+    ) {
         let reg = Arc::clone(self);
         tokio::spawn(async move {
+            let mut backoff = Duration::from_secs(2);
             loop {
-                match reg.track_loop().await {
-                    Ok(()) => debug!("adb track-devices stream ended; reconnecting"),
-                    Err(err) => warn!("adb track-devices error: {err}; retrying in 2s"),
+                // A node that is not connected has nothing to track yet.
+                if let Some(rx) = status.as_mut() {
+                    let _ = rx.wait_for(|s| s.up).await;
+                    backoff = Duration::from_secs(2);
                 }
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                let started = std::time::Instant::now();
+                let track = reg.track_loop(server.as_deref(), &client);
+                let down = async {
+                    match status.as_mut() {
+                        Some(rx) => loop {
+                            if rx.changed().await.is_err() {
+                                std::future::pending::<()>().await;
+                            }
+                            if !rx.borrow().up {
+                                break;
+                            }
+                        },
+                        None => std::future::pending::<()>().await,
+                    }
+                };
+                let outcome = tokio::select! {
+                    res = track => Some(res),
+                    () = down => None,
+                };
+                if let Some(peer) = &server {
+                    reg.mark_offline(peer).await;
+                }
+                if started.elapsed() > Duration::from_secs(60) {
+                    backoff = Duration::from_secs(2);
+                }
+                let who = server.as_deref().unwrap_or("local");
+                match outcome {
+                    Some(Ok(())) => debug!(%who, "adb track-devices stream ended; reconnecting"),
+                    Some(Err(err)) if server.is_none() => {
+                        warn!("adb track-devices error: {err}; retrying in {backoff:?}");
+                    }
+                    Some(Err(err)) => {
+                        debug!(%who, "adb track-devices error: {err}; retrying in {backoff:?}");
+                    }
+                    None => debug!(%who, "peer went down; tracking paused"),
+                }
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(30));
             }
         });
     }
 
-    async fn track_loop(&self) -> Result<()> {
-        let mut stream = self.adb.server_request("host:track-devices-l").await?;
+    async fn track_loop(&self, server: Option<&str>, client: &AdbClient) -> Result<()> {
+        let mut stream = client.server_request("host:track-devices-l").await?;
         loop {
             let payload = read_length_prefixed(&mut stream).await?;
-            let devices = parse_devices_l(&payload);
-            *self.live.write().await = devices.clone();
-            let prefs = self.preferred_transport.read().await;
-            let views = self.build_views(&devices, &prefs);
-            let _ = self.events.send(views);
+            self.store(server, parse_devices_l(&payload)).await;
         }
     }
 
     fn build_views(&self, live: &[AdbDevice], prefs: &HashMap<String, String>) -> Vec<DeviceView> {
         let mut views = Vec::new();
-        let mut claimed_serials = Vec::new();
+        let mut claimed_serials: Vec<(Option<String>, String)> = Vec::new();
 
         for (name, cfg) in &self.configured {
+            let devs = self.candidates(live, cfg.server.as_deref());
             // Claim every live transport belonging to this configured device (USB, Wi-Fi, tunnel)
             let mut transports = Vec::new();
-            for dev in live {
-                if let Some((_, port_str)) = dev.serial.rsplit_once(':')
-                    && let Ok(port) = port_str.parse::<u16>()
-                    && self.own_proxy_ports.contains(&port)
-                {
-                    continue;
-                }
+            for dev in &devs {
                 let matches_target = cfg.connect.iter().any(|t| t == &dev.serial);
                 if dev.matches(&cfg.match_str) || matches_target {
-                    claimed_serials.push(dev.serial.clone());
+                    claimed_serials.push((dev.server.clone(), dev.serial.clone()));
                     if dev.is_online() {
                         let kind = dev.transport_kind().to_owned();
                         if !transports.contains(&kind) {
@@ -632,13 +827,7 @@ impl DeviceRegistry {
                 .collect();
 
             let pref = prefs.get(name).map(String::as_str);
-            let matched = select_device_with_pref(
-                live,
-                &cfg.match_str,
-                cfg.prefer_usb,
-                pref,
-                &self.own_proxy_ports,
-            );
+            let matched = select_device_with_pref(&devs, &cfg.match_str, cfg.prefer_usb, pref, &[]);
             if let Some(dev) = matched {
                 let form_factor = detect_form_factor(
                     name,
@@ -669,6 +858,7 @@ impl DeviceRegistry {
                     commands,
                     can_unlock: cfg.rbw_pin.is_some() || cfg.pin_command.is_some(),
                     usb_stuck: crate::usbheal::is_usb_stuck(name),
+                    server: dev.server.clone(),
                 });
             } else {
                 let form_factor = detect_form_factor(name, Some(&cfg.match_str), None, None);
@@ -691,25 +881,20 @@ impl DeviceRegistry {
                     commands,
                     can_unlock: cfg.rbw_pin.is_some() || cfg.pin_command.is_some(),
                     usb_stuck: crate::usbheal::is_usb_stuck(name),
+                    server: cfg.server.clone(),
                 });
             }
         }
 
         // Deduplicate extra unconfigured ADB devices (USB preferred over TCP for the same model/device)
-        let mut seen_extra_models: Vec<(String, String)> = Vec::new();
+        let mut seen_extra_models: Vec<(Option<String>, String, String)> = Vec::new();
         let mut extras: Vec<&AdbDevice> = live
             .iter()
             .filter(|dev| {
-                if claimed_serials.contains(&dev.serial) {
+                if claimed_serials.contains(&(dev.server.clone(), dev.serial.clone())) {
                     return false;
                 }
-                if let Some((_, port_str)) = dev.serial.rsplit_once(':')
-                    && let Ok(port) = port_str.parse::<u16>()
-                    && self.own_proxy_ports.contains(&port)
-                {
-                    return false;
-                }
-                true
+                dev.server.is_some() || !is_own_proxy_port(&dev.serial, &self.own_proxy_ports)
             })
             .collect();
         // Sort USB transports first so USB wins deduplication
@@ -717,7 +902,7 @@ impl DeviceRegistry {
 
         for dev in extras {
             if let (Some(m), Some(d)) = (&dev.model, &dev.device) {
-                let key = (m.clone(), d.clone());
+                let key = (dev.server.clone(), m.clone(), d.clone());
                 if seen_extra_models.contains(&key) {
                     continue;
                 }
@@ -731,7 +916,7 @@ impl DeviceRegistry {
                 dev.device.as_deref(),
             );
             views.push(DeviceView {
-                id: dev.serial.clone(),
+                id: extra_id(dev),
                 label: dev.model.clone().unwrap_or_else(|| dev.serial.clone()),
                 configured: false,
                 online: dev.is_online(),
@@ -753,6 +938,7 @@ impl DeviceRegistry {
                 commands: Vec::new(),
                 can_unlock: false,
                 usb_stuck: false,
+                server: dev.server.clone(),
             });
         }
 
@@ -797,5 +983,159 @@ ABC12345               device usb:1-2 product:clover model:MI_PAD_4 device:clove
         let picked = select_device(&devs, "clover", true, &[15556]).unwrap();
         assert_eq!(picked.serial, "ABC12345");
         assert_eq!(picked.transport_kind(), "usb");
+    }
+
+    fn dev(serial: &str, model: &str, usb: bool) -> AdbDevice {
+        AdbDevice {
+            serial: serial.to_owned(),
+            state: "device".to_owned(),
+            usb: usb.then(|| "1-2".to_owned()),
+            product: None,
+            model: Some(model.to_owned()),
+            device: Some(model.to_lowercase()),
+            transport_id: None,
+            server: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn registry_aggregates_local_and_remote_devices() {
+        let mut configured = BTreeMap::new();
+        configured.insert(
+            "laptop-phone".to_owned(),
+            DeviceConfig {
+                match_str: "PIXEL".to_owned(),
+                server: Some("gk4".to_owned()),
+                ..DeviceConfig::default()
+            },
+        );
+        let reg = DeviceRegistry::new(
+            AdbClient::new("127.0.0.1:1"),
+            BTreeMap::new(),
+            configured,
+            Vec::new(),
+        );
+        reg.store(None, vec![dev("LOCAL1", "MI_PAD", true)]).await;
+        // Peers are only known when configured: store directly into the source map.
+        reg.sources.write().await.insert(
+            Some("gk4".to_owned()),
+            vec![
+                AdbDevice {
+                    server: Some("gk4".to_owned()),
+                    ..dev("R1", "PIXEL", true)
+                },
+                AdbDevice {
+                    server: Some("gk4".to_owned()),
+                    ..dev("R2", "OTHER", true)
+                },
+            ],
+        );
+        let views = reg.snapshot().await;
+        let by_id = |id: &str| views.iter().find(|v| v.id == id).unwrap();
+        assert_eq!(by_id("LOCAL1").server, None);
+        let bound = by_id("laptop-phone");
+        assert!(bound.online && bound.configured);
+        assert_eq!(bound.server.as_deref(), Some("gk4"));
+        assert_eq!(bound.serial.as_deref(), Some("R1"));
+        // The unconfigured remote device is prefixed; the claimed one is not listed twice.
+        assert!(views.iter().all(|v| v.id != "gk4-R1" && v.id != "R1"));
+        assert_eq!(by_id("gk4-R2").server.as_deref(), Some("gk4"));
+        assert_eq!(views.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_local_device_is_not_claimed_by_a_peer_bound_config() {
+        let mut configured = BTreeMap::new();
+        configured.insert(
+            "p".to_owned(),
+            DeviceConfig {
+                match_str: "PIXEL".to_owned(),
+                server: Some("gk4".to_owned()),
+                ..DeviceConfig::default()
+            },
+        );
+        let reg = DeviceRegistry::new(
+            AdbClient::new("127.0.0.1:1"),
+            BTreeMap::new(),
+            configured,
+            Vec::new(),
+        );
+        reg.store(None, vec![dev("L", "PIXEL", true)]).await;
+        let views = reg.snapshot().await;
+        let p = views.iter().find(|v| v.id == "p").unwrap();
+        assert!(!p.online);
+        assert!(views.iter().any(|v| v.id == "L" && v.online));
+        assert!(reg.resolve("p").await.is_err());
+        assert_eq!(reg.resolve("L").await.unwrap().serial, "L");
+    }
+
+    #[tokio::test]
+    async fn offline_peer_devices_show_offline() {
+        let reg = DeviceRegistry::new(
+            AdbClient::new("127.0.0.1:1"),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Vec::new(),
+        );
+        reg.sources.write().await.insert(
+            Some("gk4".to_owned()),
+            vec![AdbDevice {
+                server: Some("gk4".to_owned()),
+                ..dev("R1", "PIXEL", true)
+            }],
+        );
+        reg.mark_offline("gk4").await;
+        let views = reg.snapshot().await;
+        assert_eq!(views.len(), 1);
+        assert!(!views[0].online);
+        assert_eq!(views[0].state, "offline");
+    }
+
+    #[tokio::test]
+    async fn unpinned_config_matches_devices_of_any_server() {
+        let mut configured = BTreeMap::new();
+        configured.insert(
+            "zf10".to_owned(),
+            DeviceConfig {
+                match_str: "ASUS".to_owned(),
+                ..DeviceConfig::default()
+            },
+        );
+        let reg = DeviceRegistry::new(
+            AdbClient::new("127.0.0.1:1"),
+            BTreeMap::new(),
+            configured,
+            Vec::new(),
+        );
+        // Not attached anywhere: offline.
+        assert!(!reg.snapshot().await[0].online);
+        // USB on a node: the configured device shows up there.
+        reg.sources.write().await.insert(
+            Some("gk4".to_owned()),
+            vec![AdbDevice {
+                server: Some("gk4".to_owned()),
+                ..dev("Z1", "ASUS_AI2302", true)
+            }],
+        );
+        let views = reg.snapshot().await;
+        assert_eq!(views.len(), 1);
+        assert!(views[0].online);
+        assert_eq!(views[0].id, "zf10");
+        assert_eq!(views[0].server.as_deref(), Some("gk4"));
+        assert_eq!(
+            reg.resolve("zf10").await.unwrap().server.as_deref(),
+            Some("gk4")
+        );
+        // The same model on USB locally wins over the node (local first).
+        reg.store(None, vec![dev("Z1", "ASUS_AI2302", true)]).await;
+        let views = reg.snapshot().await;
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].server, None);
+        // A node USB device beats a local Wi-Fi one (usb before tcp).
+        reg.store(None, vec![dev("10.0.0.5:5555", "ASUS_AI2302", false)])
+            .await;
+        let views = reg.snapshot().await;
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].server.as_deref(), Some("gk4"));
     }
 }
