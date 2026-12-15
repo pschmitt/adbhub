@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -273,8 +273,19 @@ pub fn select_device<'a>(
     prefer_usb: bool,
     own_proxy_ports: &[u16],
 ) -> Option<&'a AdbDevice> {
+    select_device_with_pref(devices, match_str, prefer_usb, None, own_proxy_ports)
+}
+
+pub fn select_device_with_pref<'a>(
+    devices: &'a [AdbDevice],
+    match_str: &str,
+    prefer_usb: bool,
+    preferred_transport: Option<&str>,
+    own_proxy_ports: &[u16],
+) -> Option<&'a AdbDevice> {
     let mut first: Option<&AdbDevice> = None;
     let mut usb: Option<&AdbDevice> = None;
+    let mut pref: Option<&AdbDevice> = None;
     for dev in devices {
         if !dev.is_online() {
             continue;
@@ -294,8 +305,16 @@ pub fn select_device<'a>(
         if dev.is_usb() && usb.is_none() {
             usb = Some(dev);
         }
+        if let Some(want) = preferred_transport
+            && dev.transport_kind() == want
+            && pref.is_none()
+        {
+            pref = Some(dev);
+        }
     }
-    if prefer_usb && usb.is_some() {
+    if pref.is_some() {
+        pref
+    } else if prefer_usb && usb.is_some() {
         usb
     } else {
         first
@@ -328,6 +347,7 @@ pub struct DeviceRegistry {
     configured: BTreeMap<String, DeviceConfig>,
     own_proxy_ports: Vec<u16>,
     live: RwLock<Vec<AdbDevice>>,
+    preferred_transport: RwLock<HashMap<String, String>>,
     events: broadcast::Sender<Vec<DeviceView>>,
 }
 
@@ -343,6 +363,7 @@ impl DeviceRegistry {
             configured,
             own_proxy_ports,
             live: RwLock::new(Vec::new()),
+            preferred_transport: RwLock::new(HashMap::new()),
             events,
         })
     }
@@ -357,21 +378,38 @@ impl DeviceRegistry {
 
     pub async fn snapshot(&self) -> Vec<DeviceView> {
         let live = self.live.read().await;
-        self.build_views(&live)
+        let prefs = self.preferred_transport.read().await;
+        self.build_views(&live, &prefs)
+    }
+
+    pub async fn set_preferred_transport(&self, id: &str, transport: String) -> Vec<DeviceView> {
+        self.preferred_transport
+            .write()
+            .await
+            .insert(id.to_owned(), transport);
+        let views = self.snapshot().await;
+        let _ = self.events.send(views.clone());
+        views
     }
 
     /// Resolve a device ID (configured name or raw ADB serial/match) to an online `AdbDevice`.
     pub async fn resolve(&self, id: &str) -> Result<AdbDevice> {
         let live = self.live.read().await;
+        let prefs = self.preferred_transport.read().await;
+        let pref = prefs.get(id).map(String::as_str);
         if let Some(cfg) = self.configured.get(id) {
-            if let Some(dev) =
-                select_device(&live, &cfg.match_str, cfg.prefer_usb, &self.own_proxy_ports)
-            {
+            if let Some(dev) = select_device_with_pref(
+                &live,
+                &cfg.match_str,
+                cfg.prefer_usb,
+                pref,
+                &self.own_proxy_ports,
+            ) {
                 return Ok(dev.clone());
             }
             return Err(AdbError::DeviceNotFound(id.to_owned()));
         }
-        if let Some(dev) = select_device(&live, id, true, &self.own_proxy_ports) {
+        if let Some(dev) = select_device_with_pref(&live, id, true, pref, &self.own_proxy_ports) {
             return Ok(dev.clone());
         }
         Err(AdbError::DeviceNotFound(id.to_owned()))
@@ -380,7 +418,8 @@ impl DeviceRegistry {
     pub async fn refresh_once(&self) -> Result<Vec<DeviceView>> {
         let devices = self.adb.list_devices().await?;
         *self.live.write().await = devices.clone();
-        let views = self.build_views(&devices);
+        let prefs = self.preferred_transport.read().await;
+        let views = self.build_views(&devices, &prefs);
         let _ = self.events.send(views.clone());
         Ok(views)
     }
@@ -405,12 +444,17 @@ impl DeviceRegistry {
             let payload = read_length_prefixed(&mut stream).await?;
             let devices = parse_devices_l(&payload);
             *self.live.write().await = devices.clone();
-            let views = self.build_views(&devices);
+            let prefs = self.preferred_transport.read().await;
+            let views = self.build_views(&devices, &prefs);
             let _ = self.events.send(views);
         }
     }
 
-    fn build_views(&self, live: &[AdbDevice]) -> Vec<DeviceView> {
+    fn build_views(
+        &self,
+        live: &[AdbDevice],
+        prefs: &HashMap<String, String>,
+    ) -> Vec<DeviceView> {
         let mut views = Vec::new();
         let mut claimed_serials = Vec::new();
 
@@ -436,8 +480,14 @@ impl DeviceRegistry {
                 }
             }
 
-            let matched =
-                select_device(live, &cfg.match_str, cfg.prefer_usb, &self.own_proxy_ports);
+            let pref = prefs.get(name).map(String::as_str);
+            let matched = select_device_with_pref(
+                live,
+                &cfg.match_str,
+                cfg.prefer_usb,
+                pref,
+                &self.own_proxy_ports,
+            );
             if let Some(dev) = matched {
                 let form_factor = detect_form_factor(
                     name,

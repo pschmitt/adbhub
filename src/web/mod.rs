@@ -57,6 +57,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/health", get(health))
         .route("/api/devices", get(list_devices))
         .route("/api/devices/{id}/reconnect", post(reconnect_device))
+        .route("/api/devices/{id}/transport", post(select_device_transport))
         .route("/api/devices/{id}/apps", get(list_apps))
         .route("/api/devices/{id}/apps/{pkg}/icon.png", get(app_icon))
         // Ad-hoc ADB connect / disconnect / pairing (code & QR)
@@ -122,6 +123,28 @@ async fn reconnect_device(State(state): State<Arc<AppState>>, Path(id): Path<Str
     }
     let _ = state.registry.refresh_once().await;
     Json(json!({ "device": id, "results": results })).into_response()
+}
+
+#[derive(Deserialize)]
+struct TransportRequest {
+    transport: String,
+}
+
+async fn select_device_transport(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<TransportRequest>,
+) -> Response {
+    let t = req.transport.trim().to_lowercase();
+    if !matches!(t.as_str(), "usb" | "tcp" | "tunnel") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "transport must be usb, tcp, or tunnel" })),
+        )
+            .into_response();
+    }
+    let devices = state.registry.set_preferred_transport(&id, t).await;
+    Json(json!({ "ok": true, "devices": devices })).into_response()
 }
 
 #[derive(Deserialize)]

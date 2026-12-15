@@ -275,18 +275,44 @@ export function App() {
                   </button>
                 </div>
               </div>
-              {selected.connect_targets.length > 0 && (
-                <button
-                  class="btn"
-                  onClick={() =>
-                    fetch(`/api/devices/${encodeURIComponent(selected.id)}/reconnect`, {
-                      method: "POST",
-                    })
-                  }
-                >
-                  Reconnect
-                </button>
-              )}
+              <div class="topbar-right">
+                {selected.online &&
+                  selected.transports &&
+                  selected.transports.length > 1 && (
+                    <div class="segmented" title="Switch active ADB transport">
+                      {selected.transports.map((t) => (
+                        <button
+                          key={t}
+                          class={selected.transport === t ? "seg-btn active" : "seg-btn"}
+                          onClick={() =>
+                            fetch(
+                              `/api/devices/${encodeURIComponent(selected.id)}/transport`,
+                              {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ transport: t }),
+                              },
+                            )
+                          }
+                        >
+                          {t}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                {selected.connect_targets.length > 0 && (
+                  <button
+                    class="btn"
+                    onClick={() =>
+                      fetch(`/api/devices/${encodeURIComponent(selected.id)}/reconnect`, {
+                        method: "POST",
+                      })
+                    }
+                  >
+                    Reconnect
+                  </button>
+                )}
+              </div>
             </header>
 
             <section class="stage">
@@ -297,12 +323,16 @@ export function App() {
                 </div>
               ) : activeRemoteApp ? (
                 <ScrcpyViewer
+                  key={`${selected.id}:${selected.transport}:${activeRemoteApp}`}
                   deviceId={selected.id}
                   startApp={activeRemoteApp}
                   onExitRemoteApp={() => setActiveRemoteApp(null)}
                 />
               ) : tab === "screen" ? (
-                <ScrcpyViewer deviceId={selected.id} />
+                <ScrcpyViewer
+                  key={`${selected.id}:${selected.transport}`}
+                  deviceId={selected.id}
+                />
               ) : tab === "apps" ? (
                 <div class="stage-scroll">
                   <div class="apps-toolbar">

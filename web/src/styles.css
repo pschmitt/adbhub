@@ -382,10 +382,11 @@ input:focus-visible {
   flex-shrink: 0;
 }
 
-.topbar-left {
+.topbar-left,
+.topbar-right {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
 }
 
