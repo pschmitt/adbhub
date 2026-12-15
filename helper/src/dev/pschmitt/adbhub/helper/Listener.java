@@ -34,6 +34,11 @@ public final class Listener extends NotificationListenerService {
   private static final int ICON_SIZE = 192;
   private static final int MAX_TEXT = 2000;
 
+  /** Number of adbhub connections on the notification socket, for the status screen. */
+  static volatile int clientCount;
+  /** Whether the notification socket is listening. */
+  static volatile boolean serving;
+
   private final List<OutputStream> clients = new CopyOnWriteArrayList<>();
   /** Serializes all socket writes off the main thread. */
   private final ExecutorService writer = Executors.newSingleThreadExecutor();
@@ -90,6 +95,7 @@ public final class Listener extends NotificationListenerService {
     acceptor = new Thread(() -> acceptLoop(s), "adbhub-notify-accept");
     acceptor.setDaemon(true);
     acceptor.start();
+    serving = true;
     startAppsServer();
   }
 
@@ -147,6 +153,7 @@ public final class Listener extends NotificationListenerService {
 
   private synchronized void stopServer() {
     if (server == null) return;
+    serving = false;
     try {
       server.close();
     } catch (IOException ignored) {
@@ -161,6 +168,7 @@ public final class Listener extends NotificationListenerService {
     }
     for (OutputStream out : clients) closeQuietly(out);
     clients.clear();
+    clientCount = 0;
   }
 
   private void acceptLoop(LocalServerSocket s) {
@@ -179,14 +187,14 @@ public final class Listener extends NotificationListenerService {
           continue;
         }
         final OutputStream out = sock.getOutputStream();
-        writer.execute(() -> sendSnapshot(out));
+        writer.execute(() -> sendSnapshot(sock, out));
       } catch (IOException e) {
         Log.w(TAG, "accept", e);
       }
     }
   }
 
-  private void sendSnapshot(OutputStream out) {
+  private void sendSnapshot(LocalSocket sock, OutputStream out) {
     try {
       StatusBarNotification[] active = getActiveNotifications();
       if (active != null) {
@@ -194,6 +202,8 @@ public final class Listener extends NotificationListenerService {
       }
       writeLine(out, "{\"event\":\"ready\"}");
       clients.add(out);
+      clientCount = clients.size();
+      watchDisconnect(sock, out);
     } catch (Exception e) {
       closeQuietly(out);
     }
@@ -207,10 +217,29 @@ public final class Listener extends NotificationListenerService {
           writeLine(out, line);
         } catch (IOException e) {
           clients.remove(out);
+          clientCount = clients.size();
           closeQuietly(out);
         }
       }
     });
+  }
+
+  /** Drops the client as soon as adbhub closes the socket, not only on the next failed write. */
+  private void watchDisconnect(LocalSocket sock, OutputStream out) {
+    Thread t = new Thread(() -> {
+      try {
+        java.io.InputStream in = sock.getInputStream();
+        while (in.read() >= 0) {
+          // adbhub sends nothing; discard
+        }
+      } catch (IOException ignored) {
+      }
+      clients.remove(out);
+      clientCount = clients.size();
+      closeQuietly(out);
+    }, "adbhub-notify-watch");
+    t.setDaemon(true);
+    t.start();
   }
 
   private static void writeLine(OutputStream out, String line) throws IOException {
