@@ -107,6 +107,42 @@ input:focus-visible {
   border-radius: 7px;
 }
 
+.brand-logo {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.backend-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  border: 2px solid var(--surface);
+  background: var(--muted);
+}
+
+.backend-dot.online {
+  background: var(--live);
+}
+
+.backend-dot.offline {
+  background: var(--danger);
+  animation: backend-pulse 1.4s ease-in-out infinite;
+}
+
+.backend-dot.connecting {
+  background: #fbbf24;
+}
+
+@keyframes backend-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
 .brand-name {
   font-size: 1rem;
   font-weight: 700;
@@ -819,6 +855,8 @@ input:focus-visible {
 .declaroid-wrap {
   display: flex;
   flex-direction: column;
+  flex: 1;
+  min-height: 0;
   height: 100%;
   padding: 16px 20px;
   gap: 12px;
@@ -843,7 +881,40 @@ input:focus-visible {
   font-size: 0.82rem;
   line-height: 1.5;
   overflow: auto;
+  overscroll-behavior: contain;
   white-space: pre-wrap;
+  /* Always-visible scrollbar (mobile browsers hide overlay ones). */
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.term-box::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.term-box::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+  border: 2px solid #0a0c10;
+}
+
+.term-box::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.term-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.term-jump {
+  position: absolute;
+  right: 18px;
+  bottom: 14px;
 }
 
 .term-interactive {
@@ -903,11 +974,10 @@ input:focus-visible {
     display: none;
   }
 
-  .mobile-brand {
+  .mobile-brand img {
     width: 26px;
     height: 26px;
     border-radius: 6px;
-    flex-shrink: 0;
   }
 
   .device-chip {

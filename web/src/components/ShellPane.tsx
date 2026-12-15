@@ -66,13 +66,21 @@ export function ShellPane({ deviceId }: Props) {
     };
   }, [deviceId]);
 
+  // Follow new output only while scrolled to the bottom, so scrolling up to
+  // read earlier output is not undone by the next line.
+  const [follow, setFollow] = useState(true);
   useEffect(() => {
-    if (termRef.current) {
+    if (follow && termRef.current) {
       termRef.current.scrollTop = termRef.current.scrollHeight;
     }
-  }, [output]);
+  }, [output, follow]);
+  const onScroll = () => {
+    const el = termRef.current;
+    if (el) setFollow(el.scrollHeight - el.scrollTop - el.clientHeight < 24);
+  };
 
   const sendRaw = (data: string) => {
+    setFollow(true);
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(data);
     }
@@ -154,17 +162,25 @@ export function ShellPane({ deviceId }: Props) {
           Clear
         </button>
       </div>
-      <pre
-        ref={termRef}
-        class="term-box term-interactive"
-        tabIndex={0}
-        onClick={() => termRef.current?.focus()}
-        onKeyDown={onKeyDown}
-        onPaste={onPaste}
-      >
-        {output}
-        <span class="term-cursor" />
-      </pre>
+      <div class="term-wrap">
+        <pre
+          ref={termRef}
+          class="term-box term-interactive"
+          tabIndex={0}
+          onClick={() => termRef.current?.focus()}
+          onKeyDown={onKeyDown}
+          onPaste={onPaste}
+          onScroll={onScroll}
+        >
+          {output}
+          <span class="term-cursor" />
+        </pre>
+        {!follow && (
+          <button class="btn term-jump" title="Jump to the latest output" onClick={() => setFollow(true)}>
+            ↓ Latest
+          </button>
+        )}
+      </div>
     </div>
   );
 }

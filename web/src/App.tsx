@@ -146,6 +146,24 @@ interface RemoteApp {
   has_icon: boolean;
 }
 
+type BackendState = "connecting" | "online" | "offline";
+
+const BACKEND_LABEL: Record<BackendState, string> = {
+  connecting: "Connecting to adbhub…",
+  online: "adbhub is online",
+  offline: "adbhub is offline, reconnecting…",
+};
+
+/** The logo with a small dot for the backend connection. */
+function BrandLogo({ state, class: cls }: { state: BackendState; class?: string }) {
+  return (
+    <span class={cls ? `brand-logo ${cls}` : "brand-logo"} title={BACKEND_LABEL[state]}>
+      <img src="/icon.svg" alt="adbhub" />
+      <span class={`backend-dot ${state}`} role="status" aria-label={BACKEND_LABEL[state]} />
+    </span>
+  );
+}
+
 type Tab = "screen" | "apps" | "shell" | "declaroid" | "settings";
 
 function parseRemoteAppRoute(): { device: string; pkg: string } | null {
@@ -275,18 +293,54 @@ export function App() {
     });
   };
 
+  // The events socket doubles as the backend liveness signal: it reconnects
+  // with backoff, and the logo dot shows whether it is up.
+  const [backend, setBackend] = useState<BackendState>("connecting");
   useEffect(() => {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(`${proto}//${window.location.host}/api/ws/events`);
-    ws.onmessage = (ev) => {
-      const msg = JSON.parse(ev.data);
-      if (msg.type === "devices") {
-        const list = msg.devices as DeviceView[];
-        setDevices(list);
-        setSelectedId((prev) => prev ?? list.find((d) => d.online)?.id ?? list[0]?.id ?? null);
+    let ws: WebSocket | null = null;
+    let retry: number | undefined;
+    let delay = 1000;
+    let stopped = false;
+    const connect = () => {
+      ws = new WebSocket(`${proto}//${window.location.host}/api/ws/events`);
+      ws.onopen = () => {
+        delay = 1000;
+        setBackend("online");
+      };
+      ws.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "devices") {
+          const list = msg.devices as DeviceView[];
+          setDevices(list);
+          setSelectedId((prev) => prev ?? list.find((d) => d.online)?.id ?? list[0]?.id ?? null);
+        }
+      };
+      ws.onclose = () => {
+        if (stopped) return;
+        setBackend("offline");
+        retry = window.setTimeout(connect, delay);
+        delay = Math.min(delay * 2, 15000);
+      };
+    };
+    // Reconnect at once when the tab or network comes back.
+    const kick = () => {
+      if (ws && ws.readyState === WebSocket.CLOSED) {
+        window.clearTimeout(retry);
+        delay = 1000;
+        connect();
       }
     };
-    return () => ws.close();
+    connect();
+    window.addEventListener("online", kick);
+    document.addEventListener("visibilitychange", kick);
+    return () => {
+      stopped = true;
+      window.clearTimeout(retry);
+      window.removeEventListener("online", kick);
+      document.removeEventListener("visibilitychange", kick);
+      ws?.close();
+    };
   }, []);
 
   const selected = devices.find((d) => d.id === selectedId) ?? null;
@@ -438,7 +492,7 @@ export function App() {
     <div class={sidebarOpen ? "shell" : "shell sidebar-collapsed"}>
       <aside class="sidebar">
         <div class="brand">
-          <img src="/icon.svg" alt="adbhub" />
+          <BrandLogo state={backend} />
           <span class="brand-name">adbhub</span>
           <button
             class="btn icon-only brand-add"
@@ -484,7 +538,7 @@ export function App() {
       </aside>
 
       <div class="mobile-devices">
-        <img class="mobile-brand" src="/icon.svg" alt="adbhub" />
+        <BrandLogo state={backend} class="mobile-brand" />
         <button
           class="device-chip"
           title="Connect or pair device"
