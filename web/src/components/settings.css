@@ -315,3 +315,29 @@
     justify-content: flex-end;
   }
 }
+
+/* Inline confirmation before a risky switch-off (ADB over Wi-Fi) */
+.setting-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, #facc15 10%, transparent);
+  font-size: 0.82rem;
+  color: var(--text);
+  animation: fade-in 0.15s ease-out;
+}
+
+.setting-confirm.danger {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
+.setting-confirm-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}

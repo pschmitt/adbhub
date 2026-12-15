@@ -325,6 +325,7 @@ span.fx-crumb {
 }
 
 .fx-preview {
+  position: relative;
   display: flex;
   justify-content: center;
   max-height: 65vh;
@@ -647,4 +648,81 @@ span.fx-crumb {
 .fx-col-handle:hover::after,
 .fx-col-handle.active::after {
   background: var(--accent);
+}
+
+/* Zoomable picture in the preview */
+.fx-zoom {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 65vh;
+  overflow: hidden;
+  touch-action: none;
+  cursor: zoom-in;
+  user-select: none;
+}
+
+.fx-zoom.zoomed {
+  cursor: grab;
+}
+
+.fx-zoom.zoomed:active {
+  cursor: grabbing;
+}
+
+.fx-zoom img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  transform-origin: center center;
+  will-change: transform;
+}
+
+.fx-zoom-reset {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 0.78rem;
+  padding: 5px 12px;
+  background: color-mix(in srgb, var(--surface) 85%, transparent);
+  backdrop-filter: blur(6px);
+}
+
+/* Previous / next arrows on the preview's sides */
+.fx-nav {
+  position: absolute;
+  top: 50%;
+  z-index: 2;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
+  backdrop-filter: blur(6px);
+  color: var(--text);
+  cursor: pointer;
+  transform: translateY(-50%);
+  opacity: 0.75;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+
+.fx-nav:hover {
+  opacity: 1;
+}
+
+.fx-nav:active {
+  transform: translateY(-50%) scale(0.92);
+}
+
+.fx-nav.prev {
+  left: 10px;
+}
+
+.fx-nav.next {
+  right: 10px;
 }

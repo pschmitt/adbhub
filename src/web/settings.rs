@@ -127,8 +127,13 @@ async fn run_checked(state: &AppState, serial: &str, cmd: &str) -> Result<String
 #[derive(Clone, Copy)]
 enum Kind {
     Toggle,
-    Range { min: i64, max: i64 },
+    Range {
+        min: i64,
+        max: i64,
+    },
     Select(&'static [(&'static str, &'static str)]),
+    /// Shown but not changeable (none at the moment).
+    #[allow(dead_code)]
     ReadOnly,
 }
 
@@ -137,12 +142,11 @@ enum Write {
     /// `settings put <ns> <key> <value>`
     Put(&'static str, &'static str),
     /// A fixed command per toggle state.
-    Toggle {
-        on: &'static str,
-        off: &'static str,
-    },
+    Toggle { on: &'static str, off: &'static str },
     /// A fixed command prefix; the validated value is appended.
     Arg(&'static str),
+    /// For read-only items (none at the moment).
+    #[allow(dead_code)]
     None,
 }
 
@@ -368,11 +372,11 @@ const QUICK: &[Quick] = &[
         key: "adb_wifi",
         label: "ADB over Wi-Fi",
         group: "Connectivity",
-        hint: "Read-only",
-        kind: Kind::ReadOnly,
+        hint: "Wireless debugging (Android 11+)",
+        kind: Kind::Toggle,
         read: "settings get global adb_wifi_enabled",
         norm: Norm::NonZero,
-        write: Write::None,
+        write: Write::Put("global", "adb_wifi_enabled"),
     },
     // Developer
     Quick {
@@ -874,7 +878,10 @@ mod tests {
         );
         assert!(build_write_cmd(dark, "maybe").is_err());
 
-        assert!(build_write_cmd(find_quick("adb_wifi").unwrap(), "1").is_err());
+        assert_eq!(
+            build_write_cmd(find_quick("adb_wifi").unwrap(), "1").unwrap(),
+            "settings put global adb_wifi_enabled '1'"
+        );
         assert!(find_quick("rm -rf /").is_none());
     }
 

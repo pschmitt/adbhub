@@ -448,10 +448,13 @@ const postJson = (url: string, body: unknown): Promise<unknown> =>
 function Modal({
   title,
   onClose,
+  closeX = false,
   children,
 }: {
   title: string;
   onClose: () => void;
+  /** An "x" in the header instead of a Close button in the footer. */
+  closeX?: boolean;
   children: ComponentChildren;
 }) {
   useEffect(() => {
@@ -466,6 +469,11 @@ function Modal({
       <div class="modal-card fx-modal" role="dialog" aria-label={title}>
         <div class="modal-header">
           <h2>{title}</h2>
+          {closeX && (
+            <button class="btn icon-only" title="Close (Esc)" aria-label="Close" onClick={onClose}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
+            </button>
+          )}
         </div>
         {children}
       </div>
@@ -535,31 +543,199 @@ function AskDialog({ ask, onDone }: { ask: Ask; onDone: () => void }) {
   );
 }
 
+/**
+ * A picture that zooms and pans: wheel or pinch to zoom (around the
+ * pointer), drag to pan once zoomed, double-click / double-tap to toggle
+ * 2.5x. Swipes at 1x step to the previous / next file.
+ */
+function ZoomImage({ src, alt, onSwipe }: { src: string; alt: string; onSwipe?: (dir: -1 | 1) => void }) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState({ s: 1, x: 0, y: 0 });
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const gesture = useRef<{ dist: number; s: number; cx: number; cy: number; x: number; y: number; startX: number; startY: number; moved: boolean } | null>(null);
+  const lastTap = useRef(0);
+
+  useEffect(() => setView({ s: 1, x: 0, y: 0 }), [src]);
+
+  /** Zoom to scale `s` keeping the point (px, py) (relative to the box centre) still. */
+  const zoomAt = (s: number, px: number, py: number) => {
+    const v = viewRef.current;
+    const ns = Math.min(8, Math.max(1, s));
+    if (ns === 1) return setView({ s: 1, x: 0, y: 0 });
+    const k = ns / v.s;
+    setView({ s: ns, x: px - (px - v.x) * k, y: py - (py - v.y) * k });
+  };
+  const rel = (cx: number, cy: number) => {
+    const r = boxRef.current!.getBoundingClientRect();
+    return { px: cx - r.left - r.width / 2, py: cy - r.top - r.height / 2 };
+  };
+
+  return (
+    <div
+      ref={boxRef}
+      class={view.s > 1 ? "fx-zoom zoomed" : "fx-zoom"}
+      onWheel={(e) => {
+        e.preventDefault();
+        const { px, py } = rel(e.clientX, e.clientY);
+        zoomAt(viewRef.current.s * Math.exp(-e.deltaY * 0.0022), px, py);
+      }}
+      onDblClick={(e) => {
+        const { px, py } = rel(e.clientX, e.clientY);
+        zoomAt(viewRef.current.s > 1 ? 1 : 2.5, px, py);
+      }}
+      onPointerDown={(e) => {
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        const pts = [...pointers.current.values()];
+        const v = viewRef.current;
+        if (pts.length === 2) {
+          const cx = (pts[0].x + pts[1].x) / 2;
+          const cy = (pts[0].y + pts[1].y) / 2;
+          gesture.current = {
+            dist: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y),
+            s: v.s, cx, cy, x: v.x, y: v.y, startX: cx, startY: cy, moved: true,
+          };
+        } else if (pts.length === 1) {
+          gesture.current = { dist: 0, s: v.s, cx: e.clientX, cy: e.clientY, x: v.x, y: v.y, startX: e.clientX, startY: e.clientY, moved: false };
+        }
+      }}
+      onPointerMove={(e) => {
+        if (!pointers.current.has(e.pointerId)) return;
+        pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        const g = gesture.current;
+        if (!g) return;
+        const pts = [...pointers.current.values()];
+        if (pts.length >= 2 && g.dist > 0) {
+          const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+          const cx = (pts[0].x + pts[1].x) / 2;
+          const cy = (pts[0].y + pts[1].y) / 2;
+          const ns = Math.min(8, Math.max(1, (g.s * dist) / g.dist));
+          const { px, py } = rel(g.cx, g.cy);
+          const k = ns / g.s;
+          setView(
+            ns === 1
+              ? { s: 1, x: 0, y: 0 }
+              : { s: ns, x: px - (px - g.x) * k + (cx - g.cx), y: py - (py - g.y) * k + (cy - g.cy) },
+          );
+        } else if (pts.length === 1) {
+          const dx = e.clientX - g.startX;
+          const dy = e.clientY - g.startY;
+          if (Math.abs(dx) + Math.abs(dy) > 6) g.moved = true;
+          if (viewRef.current.s > 1) setView({ s: viewRef.current.s, x: g.x + dx, y: g.y + dy });
+        }
+      }}
+      onPointerUp={(e) => {
+        const g = gesture.current;
+        const wasSingle = pointers.current.size === 1;
+        pointers.current.delete(e.pointerId);
+        if (pointers.current.size > 0) {
+          // Pinch ended with one finger left: continue as a pan from here.
+          const [p] = [...pointers.current.values()];
+          const v = viewRef.current;
+          gesture.current = { dist: 0, s: v.s, cx: p.x, cy: p.y, x: v.x, y: v.y, startX: p.x, startY: p.y, moved: true };
+          return;
+        }
+        gesture.current = null;
+        if (!g || !wasSingle) return;
+        const dx = e.clientX - g.startX;
+        const dy = e.clientY - g.startY;
+        if (viewRef.current.s === 1 && onSwipe && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+          onSwipe(dx < 0 ? 1 : -1);
+          return;
+        }
+        // Double tap (touch): dblclick does not always fire there.
+        if (!g.moved && e.pointerType === "touch") {
+          const now = Date.now();
+          if (now - lastTap.current < 300) {
+            const { px, py } = rel(e.clientX, e.clientY);
+            zoomAt(viewRef.current.s > 1 ? 1 : 2.5, px, py);
+            lastTap.current = 0;
+          } else lastTap.current = now;
+        }
+      }}
+      onPointerCancel={(e) => {
+        pointers.current.delete(e.pointerId);
+        gesture.current = null;
+      }}
+    >
+      <img
+        src={src}
+        alt={alt}
+        draggable={false}
+        style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.s})` }}
+      />
+      {view.s > 1 && (
+        <button class="btn fx-zoom-reset" onClick={() => setView({ s: 1, x: 0, y: 0 })} onPointerDown={(e) => e.stopPropagation()}>
+          {Math.round(view.s * 100)}% · Reset
+        </button>
+      )}
+    </div>
+  );
+}
+
 function Preview({
   device,
   path,
   kind,
+  position,
+  onStep,
   onClose,
 }: {
   device: string;
   path: string;
   kind: PreviewKind;
+  /** Place among the previewable files of the folder, for prev / next. */
+  position?: { index: number; count: number };
+  onStep?: (dir: -1 | 1) => void;
   onClose: () => void;
 }) {
   const src = downloadUrl(device, path, true);
   const name = path.split("/").pop() ?? path;
+  const canPrev = !!onStep && !!position && position.index > 0;
+  const canNext = !!onStep && !!position && position.index < position.count - 1;
+
+  useEffect(() => {
+    if (!onStep) return;
+    const on = (e: KeyboardEvent) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      // Arrow keys seek in a focused video / audio element.
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "VIDEO" || t.tagName === "AUDIO" || t.tagName === "INPUT")) return;
+      e.preventDefault();
+      if (e.key === "ArrowLeft" && canPrev) onStep(-1);
+      if (e.key === "ArrowRight" && canNext) onStep(1);
+    };
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
+  }, [onStep, canPrev, canNext]);
+
+  const title = position && position.count > 1 ? `${name}  ·  ${position.index + 1} / ${position.count}` : name;
   return (
-    <Modal title={name} onClose={onClose}>
+    <Modal title={title} onClose={onClose} closeX>
       <div class="fx-preview">
-        {kind === "image" && <img src={src} alt={name} />}
-        {kind === "video" && <video src={src} controls autoplay />}
-        {kind === "audio" && <audio src={src} controls autoplay />}
-        {kind === "pdf" && <iframe class="fx-pdf" src={src} title={name} />}
-        {kind === "text" && <TextView src={downloadUrl(device, path)} />}
+        {kind === "image" && (
+          <ZoomImage key={src} src={src} alt={name} onSwipe={(d) => (d < 0 ? canPrev : canNext) && onStep?.(d)} />
+        )}
+        {kind === "video" && <video key={src} src={src} controls autoplay />}
+        {kind === "audio" && <audio key={src} src={src} controls autoplay />}
+        {kind === "pdf" && <iframe key={src} class="fx-pdf" src={src} title={name} />}
+        {kind === "text" && <TextView key={src} src={downloadUrl(device, path)} />}
         {kind === "file" && (
           <div class="fx-text-msg">
             No preview for this kind of file. Download it, or open it in a new tab.
           </div>
+        )}
+        {canPrev && (
+          <button class="fx-nav prev" title="Previous (←)" aria-label="Previous file" onClick={() => onStep?.(-1)}>
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6" /></svg>
+          </button>
+        )}
+        {canNext && (
+          <button class="fx-nav next" title="Next (→)" aria-label="Next file" onClick={() => onStep?.(1)}>
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6" /></svg>
+          </button>
         )}
       </div>
       <div class="modal-actions">
@@ -573,9 +749,6 @@ function Preview({
           <FxIcon name="download" />
           Download
         </a>
-        <button class="btn primary" onClick={onClose}>
-          Close
-        </button>
       </div>
     </Modal>
   );
@@ -959,6 +1132,17 @@ function DeviceFiles({ devices, deviceId, path, global, onNavigate }: Props & { 
     // Every file opens: a viewer where the browser can show it, else a
     // sheet with Download / Open in new tab.
     setPreview({ path: joinPath(path, e.name), kind: previewKind(e) });
+  };
+
+  // Prev / next in the preview: the folder's previewable files, in list order.
+  const previewable = entries.filter((x) => x.type !== "dir" && previewKind(x) !== "file");
+  const previewIdx = preview ? previewable.findIndex((x) => joinPath(path, x.name) === preview.path) : -1;
+  const previewPos = previewIdx >= 0 ? { index: previewIdx, count: previewable.length } : null;
+  const stepPreview = (dir: -1 | 1) => {
+    const next = previewable[previewIdx + dir];
+    if (!next) return;
+    setPreview({ path: joinPath(path, next.name), kind: previewKind(next) });
+    setSelected(new Set([next.name]));
   };
 
   const download = (list: Entry[]) => {
@@ -1639,7 +1823,16 @@ function DeviceFiles({ devices, deviceId, path, global, onNavigate }: Props & { 
         )}
 
       {ask && <AskDialog ask={ask} onDone={() => setAsk(null)} />}
-      {preview && <Preview device={deviceId} path={preview.path} kind={preview.kind} onClose={() => setPreview(null)} />}
+      {preview && (
+        <Preview
+          device={deviceId}
+          path={preview.path}
+          kind={preview.kind}
+          position={previewPos ?? undefined}
+          onStep={stepPreview}
+          onClose={() => setPreview(null)}
+        />
+      )}
       {copying && (
         <CopyDialog
           from={deviceId}

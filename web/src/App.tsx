@@ -1538,7 +1538,7 @@ export function App() {
                   onNavigate={(_device, path) => setDevPath(path)}
                 />
               ) : tab === "settings" ? (
-                <SettingsPanel key={selected.id} deviceId={selected.id} />
+                <SettingsPanel key={selected.id} deviceId={selected.id} transports={selected.transports ?? (selected.transport ? [selected.transport] : [])} />
               ) : tab === "apps" ? (
                 <div class="stage-scroll">
                   <div class="apps-toolbar">

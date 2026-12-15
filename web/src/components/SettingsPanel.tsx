@@ -5,10 +5,12 @@ import "./settings.css";
 
 interface Props {
   deviceId: string;
+  /** The device's ADB transports (usb, tcp), for warnings. */
+  transports?: string[];
 }
 
 /** The Settings tab: curated quick settings and a raw `settings` editor. */
-export function SettingsPanel({ deviceId }: Props) {
+export function SettingsPanel({ deviceId, transports }: Props) {
   const [view, setView] = useState<"quick" | "raw">("quick");
   return (
     <div class="stage-scroll">
@@ -21,7 +23,7 @@ export function SettingsPanel({ deviceId }: Props) {
             <span>All settings</span>
           </button>
         </div>
-        {view === "quick" ? <QuickSettings deviceId={deviceId} /> : <RawSettings deviceId={deviceId} />}
+        {view === "quick" ? <QuickSettings deviceId={deviceId} transports={transports} /> : <RawSettings deviceId={deviceId} />}
       </div>
     </div>
   );

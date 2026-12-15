@@ -21,11 +21,22 @@ interface Item {
 
 interface Props {
   deviceId: string;
+  transports?: string[];
 }
+
+/** Turning these off can cut adbhub's own connection: confirm first. */
+const CONFIRM_OFF: Record<string, (tcpOnly: boolean) => string> = {
+  adb_wifi: (tcpOnly) =>
+    tcpOnly
+      ? "This device is only reachable over the network. Turning off ADB over Wi-Fi will most likely disconnect it from adbhub, and you will need USB or the device itself to turn it back on."
+      : "Wireless ADB stops; adbhub keeps the device over USB. Network connections to this device will drop.",
+};
 
 const sameNumber = (a: string, b: string) => a === b || (a !== "" && b !== "" && Number(a) === Number(b));
 
-export function QuickSettings({ deviceId }: Props) {
+export function QuickSettings({ deviceId, transports = [] }: Props) {
+  const tcpOnly = transports.length > 0 && !transports.includes("usb");
+  const [confirmOff, setConfirmOff] = useState<string | null>(null);
   const [items, setItems] = useState<Item[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -94,7 +105,15 @@ export function QuickSettings({ deviceId }: Props) {
               type="checkbox"
               checked={item.value === "1"}
               disabled={working || !!item.error}
-              onChange={(e) => void apply(item, e.currentTarget.checked ? "1" : "0")}
+              onChange={(e) => {
+                const on = e.currentTarget.checked;
+                if (!on && CONFIRM_OFF[item.key]) {
+                  e.currentTarget.checked = true;
+                  setConfirmOff(item.key);
+                  return;
+                }
+                void apply(item, on ? "1" : "0");
+              }}
             />
             <span class="switch-track" />
           </label>
@@ -168,6 +187,25 @@ export function QuickSettings({ deviceId }: Props) {
                     </div>
                     <div class="setting-ctl">{control(item)}</div>
                   </div>
+                  {confirmOff === item.key && (
+                    <div class={tcpOnly ? "setting-confirm danger" : "setting-confirm"} role="alert">
+                      <span>{CONFIRM_OFF[item.key](tcpOnly)}</span>
+                      <div class="setting-confirm-actions">
+                        <button class="btn" onClick={() => setConfirmOff(null)}>
+                          Keep on
+                        </button>
+                        <button
+                          class="btn danger"
+                          onClick={() => {
+                            setConfirmOff(null);
+                            void apply(item, "0");
+                          }}
+                        >
+                          Turn off anyway
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   {item.error && <div class="setting-err">Cannot read: {item.error}</div>}
                   {errors[item.key] && <div class="setting-err">{errors[item.key]}</div>}
                 </div>
