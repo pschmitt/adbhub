@@ -196,7 +196,9 @@ impl AppCatalog {
         apps.into_iter().find(|a| a.package == package)
     }
 
-    /// Return a 192x192 PNG icon for `(device_id, package)`, optionally badged for the device.
+    /// Return a 192x192 PNG icon for `(device_id, package)`, optionally with
+    /// the adbhub badge (installed remote apps, so they are told apart from
+    /// the phone's own apps).
     /// Caches the final rendered PNG on disk so repeat requests avoid re-encoding.
     pub async fn get_icon_png(
         &self,
@@ -206,7 +208,7 @@ impl AppCatalog {
     ) -> Result<(Vec<u8>, bool)> {
         let icons_dir = self.device_dir(device_id).join("icons");
         let rendered_path = icons_dir.join(if badge {
-            format!("{package}.badged.png")
+            format!("{package}.hub.png")
         } else {
             format!("{package}.raw.png")
         });
@@ -232,7 +234,7 @@ impl AppCatalog {
         };
 
         if badge {
-            apply_device_badge(&mut img, device_id);
+            apply_hub_badge(&mut img);
         }
 
         let mut out = Vec::new();
@@ -376,29 +378,16 @@ fn render_fallback_icon(seed: &str) -> RgbaImage {
     img
 }
 
-/// Draw a small colored circular badge in the bottom-right corner to mark the remote device.
-fn apply_device_badge(img: &mut RgbaImage, device_id: &str) {
-    let hash = Sha256::digest(device_id.as_bytes());
-    let badge_color = Rgba([
-        60u8.saturating_add(hash[0] % 175),
-        120u8.saturating_add(hash[1] % 120),
-        160u8.saturating_add(hash[2] % 95),
-        255,
-    ]);
-    let cx = 152i32;
-    let cy = 152i32;
-    for y in 116..188i32 {
-        for x in 116..188i32 {
-            let dx = x - cx;
-            let dy = y - cy;
-            let d2 = dx * dx + dy * dy;
-            if d2 <= 22 * 22 {
-                img.put_pixel(x as u32, y as u32, badge_color);
-            } else if d2 <= 27 * 27 {
-                img.put_pixel(x as u32, y as u32, Rgba([15, 23, 42, 255]));
-            }
-        }
-    }
+/// The adbhub logo, drawn small in the bottom-right corner.
+fn apply_hub_badge(img: &mut RgbaImage) {
+    static BADGE: &[u8] = include_bytes!("../../assets/badge.png");
+    let Ok(badge) = image::load_from_memory(BADGE) else {
+        return;
+    };
+    let badge = badge
+        .resize_exact(64, 64, image::imageops::FilterType::Lanczos3)
+        .to_rgba8();
+    image::imageops::overlay(img, &badge, 124, 124);
 }
 
 #[cfg(test)]
@@ -439,7 +428,7 @@ junk
     #[test]
     fn renders_badged_fallback_png() {
         let mut img = render_fallback_icon("org.example.app");
-        apply_device_badge(&mut img, "zf10");
+        apply_hub_badge(&mut img);
         assert_eq!(img.dimensions(), (192, 192));
     }
 }

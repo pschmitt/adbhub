@@ -67,27 +67,36 @@ interface MenuProps {
 export function AppTileMenu({ app, onAction, onOpen, pwaHref }: MenuProps) {
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const scrollerRef = useRef<Element | null>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
 
+  // Close on a tap elsewhere or when the app list scrolls. Not on window
+  // scroll or resize: mobile browsers fire those when their address bar
+  // moves after the tap, which closed the menu as soon as it opened.
   useEffect(() => {
     if (!pos) return;
-    const close = (e: Event) => {
-      if (e.type === "pointerdown" && menuRef.current?.contains(e.target as Node)) return;
+    const onDown = (e: Event) => {
+      // The menu itself, and its own button (which toggles on click).
+      if (menuRef.current?.contains(e.target as Node)) return;
+      if (buttonRef.current?.contains(e.target as Node)) return;
       setPos(null);
     };
-    document.addEventListener("pointerdown", close);
-    window.addEventListener("scroll", close, true);
-    window.addEventListener("resize", close);
+    const onScroll = () => setPos(null);
+    const scroller = scrollerRef.current;
+    document.addEventListener("pointerdown", onDown);
+    scroller?.addEventListener("scroll", onScroll, { passive: true });
     return () => {
-      document.removeEventListener("pointerdown", close);
-      window.removeEventListener("scroll", close, true);
-      window.removeEventListener("resize", close);
+      document.removeEventListener("pointerdown", onDown);
+      scroller?.removeEventListener("scroll", onScroll);
     };
   }, [pos]);
 
   const toggle = (e: MouseEvent) => {
     e.stopPropagation();
     if (pos) return setPos(null);
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const button = e.currentTarget as HTMLElement;
+    scrollerRef.current = button.closest(".stage-scroll");
+    const r = button.getBoundingClientRect();
     const width = 200;
     const left = Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8));
     const top = Math.min(r.bottom + 4, Math.max(8, window.innerHeight - 340));
@@ -102,6 +111,7 @@ export function AppTileMenu({ app, onAction, onOpen, pwaHref }: MenuProps) {
   return (
     <>
       <button
+        ref={buttonRef}
         class="app-kebab"
         title={`Actions for ${app.label}`}
         aria-label={`Actions for ${app.label}`}

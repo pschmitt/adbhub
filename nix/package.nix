@@ -50,6 +50,7 @@ let
       ../Cargo.lock
       ../src
       ../assets/logo.svg
+      ../assets/badge.png
       ../helper/adbhub-helper.apk
     ];
   };

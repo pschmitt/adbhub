@@ -839,7 +839,7 @@ async fn app_icon(
     Path((id, pkg)): Path<(String, String)>,
     Query(q): Query<IconQuery>,
 ) -> Response {
-    let badge = q.badge.unwrap_or(true);
+    let badge = q.badge.unwrap_or(false);
     match state.apps.get_icon_png(&id, &pkg, badge).await {
         Ok((png, real)) => (
             [
@@ -1349,7 +1349,7 @@ async fn remote_app_manifest(
             "short_name": app_label,
             "start_url": scope,
             "scope": scope,
-            "display": "fullscreen",
+            "display": "standalone",
             "orientation": "portrait",
             "background_color": "#0f172a",
             "theme_color": "#0f172a",

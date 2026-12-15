@@ -1085,7 +1085,7 @@ export function App() {
                         >
                           <img
                             class="app-icon"
-                            src={`/api/devices/${encodeURIComponent(selected.id)}/apps/${encodeURIComponent(app.package)}/icon.png`}
+                            src={`/api/devices/${encodeURIComponent(selected.id)}/apps/${encodeURIComponent(app.package)}/icon.png?v=2`}
                             alt={app.label}
                             loading="lazy"
                           />
