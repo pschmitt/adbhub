@@ -261,7 +261,18 @@ export class MseDecoder {
     video.muted = true;
     video.playsInline = true;
     video.autoplay = true;
-    video.style.display = "none";
+    // Not display:none: Firefox stops decoding videos it considers
+    // invisible, and the canvas then stays blank. A near-transparent pixel
+    // in the corner still counts as visible.
+    Object.assign(video.style, {
+      position: "fixed",
+      right: "0",
+      bottom: "0",
+      width: "2px",
+      height: "2px",
+      opacity: "0.01",
+      pointerEvents: "none",
+    });
     document.body.appendChild(video);
     this.video = video;
     this.draw = this.draw.bind(this);

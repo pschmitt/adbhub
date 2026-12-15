@@ -36,6 +36,6 @@ Home screen**):
 ## App listing and icons
 
 `adbhub` discovers launchable apps via `cmd package` / `scrcpy-server` and
-caches icons on disk. When a helper APK (compatible with `scrapps/helper`) is
-configured via `helper_apk`, `adbhub` runs it over `app_process` to fetch full
-app labels and adaptive PNG icons directly from the device's `PackageManager`.
+caches icons on disk. It runs the `Apps` class of its helper APK (`helper/`,
+see [Notifications](notifications.md)) over `app_process` to fetch full app
+labels and adaptive PNG icons directly from the device's `PackageManager`.

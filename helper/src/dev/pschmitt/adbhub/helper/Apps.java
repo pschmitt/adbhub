@@ -1,4 +1,4 @@
-package dev.pschmitt.scrapps.helper;
+package dev.pschmitt.adbhub.helper;
 
 import android.content.Context;
 import android.content.Intent;

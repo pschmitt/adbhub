@@ -221,9 +221,6 @@ let
     // lib.optionalAttrs (cfg.authorizedKeysFile != null) {
       authorized_keys_file = cfg.authorizedKeysFile;
     }
-    // lib.optionalAttrs (cfg.helperApk != null) {
-      helper_apk = cfg.helperApk;
-    }
     // lib.optionalAttrs (cfg.declaroidConfig != null) {
       declaroid_config = cfg.declaroidConfig;
     }
@@ -300,12 +297,6 @@ in
       type = types.ints.positive;
       default = 30;
       description = "Seconds between background reconnect checks for devices with connect targets.";
-    };
-
-    helperApk = mkOption {
-      type = types.nullOr types.str;
-      default = null;
-      description = "Optional path to scrapps-helper.apk for rich app labels and adaptive icons.";
     };
 
     declaroidBin = mkOption {

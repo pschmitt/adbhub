@@ -597,7 +597,7 @@ fn random_bytes<const N: usize>() -> [u8; N] {
 }
 
 /// Writes `contents` to `path` with mode 0600, replacing it atomically.
-fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
+pub(crate) fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
     use std::io::Write;
     #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;

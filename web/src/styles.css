@@ -883,6 +883,30 @@ input:focus-visible {
 
   .topbar {
     padding: 8px 12px;
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  /* The view tabs get their own row and scroll sideways if they must; the
+     transport switch and the rest wrap below them instead of overlapping. */
+  .topbar-left {
+    flex: 1 1 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .topbar-left::-webkit-scrollbar {
+    display: none;
+  }
+
+  .topbar-left .segmented {
+    flex-shrink: 0;
+  }
+
+  .topbar-right {
+    flex: 1 1 auto;
+    justify-content: flex-end;
+    flex-wrap: wrap;
   }
 
   .stage-scroll {
@@ -912,4 +936,82 @@ input:focus-visible {
   to {
     transform: rotate(360deg);
   }
+}
+
+.btn.icon-only.active {
+  color: var(--accent);
+}
+
+/* Phones: only the active view tab keeps its label. */
+@media (max-width: 520px) {
+  .topbar-left .seg-btn:not(.active) span {
+    display: none;
+  }
+}
+
+/* Notification settings */
+.notify-card {
+  max-width: 460px;
+  max-height: calc(100dvh - 32px);
+}
+
+.notify-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.notify-apps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  min-height: 120px;
+  max-height: 46dvh;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 4px;
+}
+
+.notify-app {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 0.86rem;
+}
+
+.notify-app:hover {
+  background: var(--surface-hover);
+}
+
+.notify-app img,
+.notify-app-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  flex-shrink: 0;
+  background: var(--surface-2);
+}
+
+.notify-app-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notify-hint {
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin: 0;
+}
+
+.notify-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }

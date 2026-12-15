@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { createDecoder, VideoMeta } from "../scrcpy";
+import { NotifyToggle } from "./NotifyToggle";
 
 export type DisplayPreset = "window" | "phone" | "tablet" | "device";
 
@@ -399,6 +400,7 @@ export function ScrcpyViewer({
             </button>
           </>
         )}
+        {standalone && startApp && <NotifyToggle deviceId={deviceId} pkg={startApp} />}
         {meta && (
           <span class="dock-meta">
             {meta.width}x{meta.height}

@@ -4,7 +4,10 @@ mod auth;
 mod cli;
 mod config;
 mod declaroid;
+mod helper;
+mod notify;
 mod proxy;
+mod push;
 mod scrcpy;
 mod tui;
 mod web;
@@ -194,14 +197,16 @@ async fn run_server(cfg: Config) -> Result<()> {
     proxy::spawn_proxies(&cfg, adb).await?;
 
     let scrcpy_jar = scrcpy::find_scrcpy_server_jar(cfg.scrcpy_server_jar.as_deref()).ok();
-    let apps = AppCatalog::new(cfg.cache_dir.clone(), scrcpy_jar, cfg.helper_apk.clone());
+    let apps = AppCatalog::new(cfg.cache_dir.clone(), scrcpy_jar);
 
     let state = Arc::new(AppState {
         config: cfg.clone(),
         registry,
         apps,
         qr_sessions: Default::default(),
+        push: push::Push::load(&cfg.cache_dir)?,
     });
+    notify::spawn(state.clone());
 
     let auth = auth::Auth::from_config(&cfg.auth, &cfg.cache_dir)?;
     let app = web::router(state);

@@ -1,0 +1,274 @@
+//! Web Push of device notifications to browsers. A subscription belongs to
+//! one device and is either
+//! - a remote app's PWA (`app`): only that app's notifications, shown as
+//!   that app, or
+//! - the hub itself: every app's notifications (`all`) or those of the
+//!   chosen `packages`, set in the web UI.
+//!
+//! The VAPID key is created on first start and kept in the cache dir, like
+//! the subscriptions; nothing needs provisioning.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde::{Deserialize, Serialize};
+use tokio::sync::RwLock;
+use tracing::{debug, info, warn};
+use web_push_native::jwt_simple::algorithms::ES256KeyPair;
+use web_push_native::p256::PublicKey;
+use web_push_native::p256::elliptic_curve::sec1::ToEncodedPoint;
+use web_push_native::{Auth, WebPushBuilder};
+
+/// Identifies this server to push services (VAPID `sub`).
+const VAPID_SUBJECT: &str = "https://github.com/pschmitt/adbhub";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Subscription {
+    pub device: String,
+    pub endpoint: String,
+    /// Browser's P-256 public key, base64url.
+    pub p256dh: String,
+    /// Browser's auth secret, base64url.
+    pub auth: String,
+    /// Set for a remote app's PWA: the one package it forwards.
+    #[serde(default)]
+    pub app: Option<String>,
+    /// Hub subscription: forward every app's notifications.
+    #[serde(default)]
+    pub all: bool,
+    /// Hub subscription: the packages to forward unless `all`.
+    #[serde(default)]
+    pub packages: Vec<String>,
+}
+
+impl Subscription {
+    pub fn matches(&self, package: &str) -> bool {
+        match &self.app {
+            Some(app) => app == package,
+            None => self.all || self.packages.iter().any(|p| p == package),
+        }
+    }
+
+    fn same(&self, endpoint: &str, device: &str) -> bool {
+        self.endpoint == endpoint && self.device == device
+    }
+}
+
+/// One notification, rendered per kind of subscription.
+pub struct Message {
+    pub device: String,
+    pub package: String,
+    /// For the app's own PWA.
+    pub app_payload: serde_json::Value,
+    /// For hub subscriptions (names the app).
+    pub hub_payload: serde_json::Value,
+}
+
+pub struct Push {
+    vapid: ES256KeyPair,
+    public_key: String,
+    store: PathBuf,
+    subs: RwLock<Vec<Subscription>>,
+    http: reqwest::Client,
+}
+
+impl Push {
+    pub fn load(cache_dir: &Path) -> Result<Arc<Self>> {
+        let key_path = cache_dir.join("vapid.key");
+        let vapid = match std::fs::read_to_string(&key_path)
+            .ok()
+            .and_then(|s| URL_SAFE_NO_PAD.decode(s.trim()).ok())
+            .and_then(|raw| ES256KeyPair::from_bytes(&raw).ok())
+        {
+            Some(k) => k,
+            None => {
+                let k = ES256KeyPair::generate();
+                crate::auth::write_private(
+                    &key_path,
+                    URL_SAFE_NO_PAD.encode(k.to_bytes()).as_bytes(),
+                )?;
+                info!(path = %key_path.display(), "created a new VAPID key");
+                k
+            }
+        };
+        let public_key = URL_SAFE_NO_PAD.encode(
+            PublicKey::from_sec1_bytes(&vapid.public_key().to_bytes())
+                .context("VAPID public key")?
+                .to_encoded_point(false)
+                .as_bytes(),
+        );
+        let store = cache_dir.join("push-subscriptions.json");
+        let subs = std::fs::read_to_string(&store)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .context("building the push HTTP client")?;
+        Ok(Arc::new(Self {
+            vapid,
+            public_key,
+            store,
+            subs: RwLock::new(subs),
+            http,
+        }))
+    }
+
+    /// The VAPID public key (uncompressed point, base64url) for `applicationServerKey`.
+    pub fn public_key(&self) -> &str {
+        &self.public_key
+    }
+
+    pub async fn subscribe(&self, sub: Subscription) -> Result<()> {
+        // Validate the keys now rather than at the first notification.
+        decode_keys(&sub)?;
+        let mut subs = self.subs.write().await;
+        subs.retain(|s| !s.same(&sub.endpoint, &sub.device));
+        info!(device = %sub.device, app = ?sub.app, all = sub.all, packages = sub.packages.len(), "push subscription saved");
+        subs.push(sub);
+        self.save(&subs).await
+    }
+
+    pub async fn unsubscribe(&self, endpoint: &str, device: &str) -> Result<()> {
+        let mut subs = self.subs.write().await;
+        subs.retain(|s| !s.same(endpoint, device));
+        self.save(&subs).await
+    }
+
+    /// The subscription of this browser (`endpoint`) for `device`, if any.
+    pub async fn get(&self, endpoint: &str, device: &str) -> Option<Subscription> {
+        self.subs
+            .read()
+            .await
+            .iter()
+            .find(|s| s.same(endpoint, device))
+            .cloned()
+    }
+
+    /// Whether any browser wants notifications from `device` at all.
+    pub async fn wants_device(&self, device: &str) -> bool {
+        self.subs.read().await.iter().any(|s| s.device == device)
+    }
+
+    /// Whether any browser wants `package`'s notifications from `device`.
+    pub async fn wants(&self, device: &str, package: &str) -> bool {
+        self.subs
+            .read()
+            .await
+            .iter()
+            .any(|s| s.device == device && s.matches(package))
+    }
+
+    /// Sends `msg` to every matching subscription, dropping those the push
+    /// service says are gone.
+    pub async fn notify(&self, msg: &Message) {
+        let (device, package) = (&msg.device, &msg.package);
+        let targets: Vec<Subscription> = self
+            .subs
+            .read()
+            .await
+            .iter()
+            .filter(|s| &s.device == device && s.matches(package))
+            .cloned()
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let mut gone = Vec::new();
+        for sub in targets {
+            let payload = if sub.app.is_some() {
+                &msg.app_payload
+            } else {
+                &msg.hub_payload
+            };
+            match self.send(&sub, payload.to_string().into_bytes()).await {
+                Ok(status) if status == 404 || status == 410 => gone.push(sub.endpoint),
+                Ok(status) if !(200..300).contains(&status) => {
+                    warn!(%device, %package, status, "push service refused the notification");
+                }
+                Ok(_) => debug!(%device, %package, "notification pushed"),
+                Err(e) => warn!(%device, %package, "push failed: {e:#}"),
+            }
+        }
+        if !gone.is_empty() {
+            let mut subs = self.subs.write().await;
+            subs.retain(|s| !(gone.contains(&s.endpoint) && &s.device == device));
+            info!(count = gone.len(), "dropped expired push subscriptions");
+            let _ = self.save(&subs).await;
+        }
+    }
+
+    /// Sends one payload to one subscription; returns the push service's status.
+    pub async fn send_one(&self, sub: &Subscription, payload: &serde_json::Value) -> Result<u16> {
+        self.send(sub, payload.to_string().into_bytes()).await
+    }
+
+    async fn send(&self, sub: &Subscription, body: Vec<u8>) -> Result<u16> {
+        let (key, auth) = decode_keys(sub)?;
+        let request = WebPushBuilder::new(sub.endpoint.parse()?, key, auth)
+            .with_vapid(&self.vapid, VAPID_SUBJECT)
+            .build(body)?;
+        let (parts, body) = request.into_parts();
+        let mut req = self
+            .http
+            .post(parts.uri.to_string())
+            .header("TTL", "3600")
+            .header("Urgency", "high")
+            .body(body);
+        for (name, value) in &parts.headers {
+            req = req.header(name.as_str(), value.as_bytes());
+        }
+        Ok(req.send().await?.status().as_u16())
+    }
+
+    async fn save(&self, subs: &[Subscription]) -> Result<()> {
+        let json = serde_json::to_vec_pretty(subs)?;
+        crate::auth::write_private(&self.store, &json)
+    }
+}
+
+fn decode_keys(sub: &Subscription) -> Result<(PublicKey, Auth)> {
+    let key = URL_SAFE_NO_PAD
+        .decode(sub.p256dh.trim_end_matches('='))
+        .context("p256dh is not base64url")?;
+    let key = PublicKey::from_sec1_bytes(&key).context("p256dh is not a P-256 point")?;
+    let auth = URL_SAFE_NO_PAD
+        .decode(sub.auth.trim_end_matches('='))
+        .context("auth is not base64url")?;
+    anyhow::ensure!(auth.len() == 16, "auth must be 16 bytes");
+    Ok((key, Auth::clone_from_slice(&auth)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Subscription;
+
+    fn sub(app: Option<&str>, all: bool, packages: &[&str]) -> Subscription {
+        Subscription {
+            device: "d".into(),
+            endpoint: "https://push.example/x".into(),
+            p256dh: String::new(),
+            auth: String::new(),
+            app: app.map(str::to_owned),
+            all,
+            packages: packages.iter().map(|p| (*p).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn filters() {
+        // A remote app's PWA gets only its own app, whatever else is set.
+        assert!(sub(Some("a"), true, &[]).matches("a"));
+        assert!(!sub(Some("a"), true, &[]).matches("b"));
+        // The hub: everything, or the chosen apps.
+        assert!(sub(None, true, &[]).matches("b"));
+        assert!(sub(None, false, &["b"]).matches("b"));
+        assert!(!sub(None, false, &["b"]).matches("c"));
+        assert!(!sub(None, false, &[]).matches("c"));
+    }
+}

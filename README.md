@@ -38,6 +38,11 @@ Android), and `declaroid` plans and applies run from the same UI or CLI.
   `manifest.webmanifest` and badged icons so Android Chrome installs each
   remote app as a standalone WebAPK in the launcher. See
   [Remote apps](docs/remote-apps.md).
+- **Notification forwarding**: a helper app on each device (installed and
+  granted over adb, no root) streams its notifications to adbhub, which sends
+  them to browsers by Web Push: an installed remote app gets its own app's
+  notifications, the hub all apps' or a chosen few. See
+  [Notifications](docs/notifications.md).
 - **Declaroid integration**: runs `declaroid devices`, `diff`, and `apply`
   against managed devices and streams plan and apply output to the Web UI and
   CLI. See [Declaroid](docs/declaroid.md).
@@ -93,6 +98,7 @@ apps as PWAs.
 | [Architecture](docs/architecture.md) | Daemon layout, ADB server protocol, WebCodecs scrcpy streaming |
 | [Proxy](docs/proxy.md) | Direct ADB TCP proxy, key auth, reconnect targets, reverse SSH tunnels |
 | [Remote apps](docs/remote-apps.md) | Virtual displays, per-app PWA manifests, Android WebAPK installation |
+| [Notifications](docs/notifications.md) | Helper app, Web Push, per-app and per-device forwarding |
 | [Declaroid](docs/declaroid.md) | Declarative app provisioning integration and streaming logs |
 | [CLI and TUI](docs/cli.md) | Subcommands, environment variables, terminal dashboard keybindings |
 | [NixOS](docs/nix.md) | Flake outputs, `services.adbhub` module options, nginx reverse proxy |

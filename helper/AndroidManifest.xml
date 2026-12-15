@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  adbhub helper. adbhub installs it over adb and grants the listener access
+  with `cmd notification allow_listener`; no root needed. The Apps class is
+  also run directly with app_process (CLASSPATH=<apk>) to list launchable
+  apps with labels and icons.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.pschmitt.adbhub.helper"
+    android:versionCode="1"
+    android:versionName="1">
+
+  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+
+  <application
+      android:allowBackup="false"
+      android:label="adbhub helper">
+    <service
+        android:name=".Listener"
+        android:exported="true"
+        android:label="adbhub"
+        android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+      <intent-filter>
+        <action android:name="android.service.notification.NotificationListenerService" />
+      </intent-filter>
+    </service>
+  </application>
+</manifest>

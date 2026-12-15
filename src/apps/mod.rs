@@ -10,10 +10,8 @@ use sha2::{Digest, Sha256};
 use tracing::{debug, warn};
 
 use crate::adb::AdbClient;
+use crate::helper;
 use crate::scrcpy::REMOTE_SCRCPY_JAR;
-
-const REMOTE_HELPER_APK: &str = "/data/local/tmp/adbhub-helper.apk";
-const EMBEDDED_HELPER_APK: &[u8] = include_bytes!("../../helper/scrapps-helper.apk");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteApp {
@@ -34,19 +32,13 @@ struct HelperAppLine {
 pub struct AppCatalog {
     cache_dir: PathBuf,
     scrcpy_jar: Option<PathBuf>,
-    helper_apk: Option<PathBuf>,
 }
 
 impl AppCatalog {
-    pub fn new(
-        cache_dir: PathBuf,
-        scrcpy_jar: Option<PathBuf>,
-        helper_apk: Option<PathBuf>,
-    ) -> Self {
+    pub fn new(cache_dir: PathBuf, scrcpy_jar: Option<PathBuf>) -> Self {
         Self {
             cache_dir,
             scrcpy_jar,
-            helper_apk,
         }
     }
 
@@ -90,15 +82,7 @@ impl AppCatalog {
         let apps = if let Some(scrcpy) = &self.scrcpy_jar
             && scrcpy.exists()
         {
-            let helper_bytes = match &self.helper_apk {
-                Some(p) if p.exists() => tokio::fs::read(p).await.ok(),
-                _ => None,
-            };
-            let helper_slice = helper_bytes.as_deref().unwrap_or(EMBEDDED_HELPER_APK);
-            match self
-                .fetch_via_helper(adb, serial, scrcpy, helper_slice, &dir)
-                .await
-            {
+            match self.fetch_via_helper(adb, serial, scrcpy, &dir).await {
                 Ok(list) if !list.is_empty() => list,
                 Ok(_) => self.fetch_via_pm(adb, serial).await?,
                 Err(err) => {
@@ -120,17 +104,18 @@ impl AppCatalog {
         adb: &AdbClient,
         serial: &str,
         scrcpy_jar: &Path,
-        helper_bytes: &[u8],
         dir: &Path,
     ) -> Result<Vec<RemoteApp>> {
         let scrcpy_bytes = tokio::fs::read(scrcpy_jar).await?;
         adb.push_bytes(serial, REMOTE_SCRCPY_JAR, &scrcpy_bytes)
             .await?;
-        adb.push_bytes(serial, REMOTE_HELPER_APK, helper_bytes)
+        adb.push_bytes(serial, helper::REMOTE_APK, helper::HELPER_APK)
             .await?;
 
         let cmd = format!(
-            "CLASSPATH={REMOTE_SCRCPY_JAR}:{REMOTE_HELPER_APK} app_process / dev.pschmitt.scrapps.helper.Apps 192"
+            "CLASSPATH={REMOTE_SCRCPY_JAR}:{} app_process / {} 192",
+            helper::REMOTE_APK,
+            helper::APPS_CLASS
         );
         let out = adb.shell(serial, &cmd).await?;
         let icons_dir = dir.join("icons");

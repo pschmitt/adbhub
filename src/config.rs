@@ -19,8 +19,6 @@ pub struct Config {
     pub scrcpy_server_jar: Option<PathBuf>,
     /// Version string passed to `com.genymobile.scrcpy.Server` (e.g. `"3.1"`).
     pub scrcpy_server_version: String,
-    /// Optional path to a `scrapps-helper.apk` for rich app labels and adaptive icons.
-    pub helper_apk: Option<PathBuf>,
     /// Path to the `declaroid` executable.
     pub declaroid_bin: String,
     /// Default declaroid config path (can be overridden per device).
@@ -103,7 +101,6 @@ impl Default for Config {
             connect_interval: 30,
             scrcpy_server_jar: None,
             scrcpy_server_version: "3.1".to_owned(),
-            helper_apk: None,
             declaroid_bin: "declaroid".to_owned(),
             declaroid_config: None,
             cache_dir: PathBuf::from("/var/cache/adbhub"),

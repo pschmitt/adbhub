@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AnsiText } from "./ansi";
 import { ConnectModal } from "./components/ConnectModal";
+import { BellIcon } from "./components/NotifyToggle";
+import { NotifySettings } from "./components/NotifySettings";
 import { DisplayPreset, ScrcpyViewer, ViewerActions } from "./components/ScrcpyViewer";
 import { ShellPane } from "./components/ShellPane";
 
@@ -194,6 +196,7 @@ export function App() {
   const [declaroidLogsByDevice, setDeclaroidLogsByDevice] = useState<Record<string, string>>({});
   const [declaroidRunning, setDeclaroidRunning] = useState(false);
   const [showConnect, setShowConnect] = useState(false);
+  const [showNotify, setShowNotify] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [cmdStatus, setCmdStatus] = useState<{ running: boolean; text: string } | null>(null);
   const [stayAwake, setStayAwake] = useState(
@@ -569,6 +572,15 @@ export function App() {
                       ))}
                     </div>
                   )}
+                {selected.configured && (
+                  <button
+                    class="btn icon-only"
+                    title="Notification forwarding"
+                    onClick={() => setShowNotify(true)}
+                  >
+                    <BellIcon on />
+                  </button>
+                )}
                 <div class="menu-wrap" ref={menuRef}>
                   <button
                     class="btn icon-only"
@@ -898,6 +910,13 @@ export function App() {
         )}
       </main>
       {showConnect && <ConnectModal onClose={() => setShowConnect(false)} />}
+      {showNotify && selected && (
+        <NotifySettings
+          deviceId={selected.id}
+          deviceLabel={selected.label}
+          onClose={() => setShowNotify(false)}
+        />
+      )}
     </div>
   );
 }

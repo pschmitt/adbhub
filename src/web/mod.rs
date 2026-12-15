@@ -25,6 +25,7 @@ use crate::adb::DeviceRegistry;
 use crate::apps::AppCatalog;
 use crate::config::{Config, RbwApiConfig, RbwPinRef};
 use crate::declaroid::{DeclaroidAction, spawn_declaroid};
+use crate::push::{Push, Subscription};
 use crate::scrcpy::{self, ControlEvent, ScrcpyOptions};
 
 #[derive(Embed)]
@@ -32,6 +33,37 @@ use crate::scrcpy::{self, ControlEvent, ScrcpyOptions};
 struct WebAssets;
 
 const LOGO_SVG: &str = include_str!("../../assets/logo.svg");
+
+/// Service worker of the hub and of every remote app PWA: shows forwarded
+/// notifications and opens (or focuses) the right page when one is tapped.
+const SERVICE_WORKER_JS: &str = r#"self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', () => {});
+self.addEventListener('push', (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch (_) { d = { body: e.data ? e.data.text() : '' }; }
+  e.waitUntil(self.registration.showNotification(d.title || 'adbhub', {
+    body: d.body || '',
+    tag: d.tag,
+    icon: d.icon,
+    data: { url: d.url || self.registration.scope },
+  }));
+});
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const url = new URL(e.notification.data && e.notification.data.url || self.registration.scope, self.location.origin).href;
+  e.waitUntil((async () => {
+    const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const c of wins) {
+      if (!c.url.startsWith(self.registration.scope)) continue;
+      const focused = await c.focus();
+      if (c.url !== url && 'navigate' in focused) await focused.navigate(url);
+      return;
+    }
+    await self.clients.openWindow(url);
+  })());
+});
+"#;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct QrPairSession {
@@ -49,12 +81,19 @@ pub struct AppState {
     pub registry: Arc<DeviceRegistry>,
     pub apps: AppCatalog,
     pub qr_sessions: RwLock<HashMap<String, QrPairSession>>,
+    pub push: Arc<Push>,
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         // Health & device API
         .route("/api/health", get(health))
+        // Notification forwarding (Web Push)
+        .route("/api/push/vapid", get(push_vapid))
+        .route("/api/push/subscribe", post(push_subscribe))
+        .route("/api/push/unsubscribe", post(push_unsubscribe))
+        .route("/api/push/status", post(push_status))
+        .route("/api/push/test", post(push_test))
         .route("/api/devices", get(list_devices))
         .route("/api/devices/{id}/reconnect", post(reconnect_device))
         .route("/api/devices/{id}/transport", post(select_device_transport))
@@ -101,6 +140,109 @@ pub fn router(state: Arc<AppState>) -> Router {
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+#[derive(Deserialize)]
+struct BrowserSubscription {
+    endpoint: String,
+    keys: BrowserKeys,
+}
+
+#[derive(Deserialize)]
+struct BrowserKeys {
+    p256dh: String,
+    auth: String,
+}
+
+#[derive(Deserialize)]
+struct PushSubscribeReq {
+    device: String,
+    subscription: BrowserSubscription,
+    /// A remote app's PWA: forward only this package.
+    app: Option<String>,
+    #[serde(default)]
+    all: bool,
+    #[serde(default)]
+    packages: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct PushTarget {
+    device: String,
+    endpoint: String,
+}
+
+async fn push_vapid(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(json!({ "public_key": state.push.public_key() }))
+}
+
+async fn push_subscribe(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<PushSubscribeReq>,
+) -> Response {
+    if !state.config.devices.contains_key(&req.device) {
+        return (StatusCode::NOT_FOUND, "unknown device").into_response();
+    }
+    let sub = Subscription {
+        device: req.device,
+        endpoint: req.subscription.endpoint,
+        p256dh: req.subscription.keys.p256dh,
+        auth: req.subscription.keys.auth,
+        app: req.app,
+        all: req.all,
+        packages: req.packages,
+    };
+    match state.push.subscribe(sub).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    }
+}
+
+async fn push_unsubscribe(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<PushTarget>,
+) -> Response {
+    match state.push.unsubscribe(&req.endpoint, &req.device).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
+    }
+}
+
+async fn push_status(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<PushTarget>,
+) -> impl IntoResponse {
+    match state.push.get(&req.endpoint, &req.device).await {
+        Some(sub) => Json(json!({
+            "subscribed": true,
+            "app": sub.app,
+            "all": sub.all,
+            "packages": sub.packages,
+        })),
+        None => Json(json!({ "subscribed": false })),
+    }
+}
+
+/// Sends a test notification to this browser's subscription for a device.
+async fn push_test(State(state): State<Arc<AppState>>, Json(req): Json<PushTarget>) -> Response {
+    let Some(sub) = state.push.get(&req.endpoint, &req.device).await else {
+        return (StatusCode::NOT_FOUND, "not subscribed").into_response();
+    };
+    let payload = json!({
+        "title": format!("adbhub ({})", req.device),
+        "body": "Notifications from this device will show up like this.",
+        "tag": format!("{}/test", req.device),
+        "icon": "/icon.svg",
+    });
+    match state.push.send_one(&sub, &payload).await {
+        Ok(status) if (200..300).contains(&status) => StatusCode::NO_CONTENT.into_response(),
+        Ok(status) => (
+            StatusCode::BAD_GATEWAY,
+            format!("the push service answered {status}"),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, format!("{e:#}")).into_response(),
+    }
 }
 
 async fn health() -> impl IntoResponse {
@@ -1029,7 +1171,7 @@ async fn root_manifest() -> impl IntoResponse {
 async fn root_sw() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "application/javascript")],
-        "self.addEventListener('install', () => self.skipWaiting());\nself.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));\nself.addEventListener('fetch', () => {});\n",
+        SERVICE_WORKER_JS,
     )
 }
 
@@ -1103,7 +1245,7 @@ async fn remote_app_icon(
 async fn remote_app_sw() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "application/javascript")],
-        "self.addEventListener('install', () => self.skipWaiting());\nself.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));\nself.addEventListener('fetch', () => {});\n",
+        SERVICE_WORKER_JS,
     )
 }
 

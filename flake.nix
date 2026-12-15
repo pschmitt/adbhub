@@ -19,6 +19,18 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
+          inherit (pkgs) lib;
+          isX86 = system == "x86_64-linux";
+          # Only for the helper APK: the Android SDK is unfree and needs its
+          # license accepted.
+          pkgsAndroid = import nixpkgs {
+            inherit system;
+            config = {
+              android_sdk.accept_license = true;
+              allowUnfree = true;
+            };
+          };
+          adbhub-helper = pkgsAndroid.callPackage ./nix/helper.nix { };
           adbhub-web = pkgs.callPackage ./nix/web.nix { };
           adbhub = pkgs.callPackage ./nix/package.nix {
             craneLib = crane.mkLib pkgs;
@@ -29,11 +41,27 @@
           packages = {
             default = adbhub;
             inherit adbhub adbhub-web;
-          };
+          }
+          // lib.optionalAttrs isX86 { inherit adbhub-helper; };
 
-          apps.default = {
-            type = "app";
-            program = "${adbhub}/bin/adbhub";
+          apps = {
+            default = {
+              type = "app";
+              program = "${adbhub}/bin/adbhub";
+            };
+          }
+          // lib.optionalAttrs isX86 {
+            # Rebuild helper/adbhub-helper.apk from helper/ (run in the checkout).
+            update-helper = {
+              type = "app";
+              program = toString (
+                pkgs.writeShellScript "adbhub-update-helper" ''
+                  set -euo pipefail
+                  install -m644 ${adbhub-helper}/adbhub-helper.apk helper/adbhub-helper.apk
+                  echo "updated helper/adbhub-helper.apk"
+                ''
+              );
+            };
           };
 
           checks = {
@@ -46,6 +74,25 @@
                 ''
                   cd ${self}
                   nixfmt --check flake.nix nix/*.nix
+                  touch $out
+                '';
+          }
+          // lib.optionalAttrs isX86 {
+            # The committed helper APK must carry the code and manifest built
+            # from helper/ (signatures differ per build and are ignored).
+            helper-up-to-date =
+              pkgs.runCommand "adbhub-helper-up-to-date"
+                {
+                  nativeBuildInputs = [ pkgs.unzip ];
+                }
+                ''
+                  for f in classes.dex AndroidManifest.xml; do
+                    if ! cmp -s <(unzip -p ${./helper/adbhub-helper.apk} $f) \
+                                <(unzip -p ${adbhub-helper}/adbhub-helper.apk $f); then
+                      echo "helper/adbhub-helper.apk is stale ($f): run nix run .#update-helper" >&2
+                      exit 1
+                    fi
+                  done
                   touch $out
                 '';
           };
