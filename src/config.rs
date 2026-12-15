@@ -35,6 +35,8 @@ pub struct Config {
     pub cluster: ClusterConfig,
     /// Web UI/API switches.
     pub web: WebConfig,
+    /// Network scan for ADB devices (`adbhub scan`).
+    pub scan: ScanConfig,
     /// Default bind address of the per-device ADB TCP proxies (a device's own
     /// `proxy.listen` wins). Unset: `0.0.0.0`. `127.0.0.1` is recommended when
     /// cluster nodes reach devices through the cluster channel.
@@ -53,6 +55,29 @@ pub struct WebConfig {
 impl Default for WebConfig {
     fn default() -> Self {
         Self { enable: true }
+    }
+}
+
+/// The network scan (see `docs/scan.md`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScanConfig {
+    /// Allow scanning from this host.
+    pub enable: bool,
+    /// Subnets (`192.168.7.0/24`, at most a /22 each) scanned in addition to the ones
+    /// of this host's network interfaces.
+    pub subnets: Vec<String>,
+    /// TCP ports probed for the ADB handshake.
+    pub ports: Vec<u16>,
+}
+
+impl Default for ScanConfig {
+    fn default() -> Self {
+        Self {
+            enable: true,
+            subnets: Vec::new(),
+            ports: vec![5555],
+        }
     }
 }
 
@@ -219,6 +244,7 @@ impl Default for Config {
             auth: AuthConfig::default(),
             cluster: ClusterConfig::default(),
             web: WebConfig::default(),
+            scan: ScanConfig::default(),
             proxy_listen: None,
             devices: BTreeMap::new(),
         }

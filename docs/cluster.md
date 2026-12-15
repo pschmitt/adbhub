@@ -98,6 +98,10 @@ does not know, so a hub or node without them keeps working):
 | `DEVICES <id> <json>` | hub | answer: the `/api/devices` entries this node may see (configured devices it may reach, plus the devices on its own adb server) |
 | `LOCALPROXY <port>` | node | a loopback port the node relays hub devices on; the hub ignores tcp devices `127.0.0.1:<port>` of that node's adb server, so a relayed connection never shows up as a device (re-sent after every reconnect) |
 
+| `SCAN <id> <json opts>` | hub | run a network scan on the node (see [Network scan](scan.md)); `opts` is `{"subnets": [...], "ports": [...]}` |
+| `SCAN <id> <json reply>` | node | answer: `{"found": [...], "problems": [...], "error": null}`. A node from before scans never answers, so the hub's request times out after 60 s |
+| `SCANREPORT <json reply>` | node | the result of a scheduled scan the node ran by itself (only with `scan.interval` set on the node) |
+
 A new connection can also start with `PROXY <node> <device>` (after the PSK
 handshake). The hub hands the stream to the same adb transport code the proxy
 ports use, in the same process and independent of whether the device's proxy port

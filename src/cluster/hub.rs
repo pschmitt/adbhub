@@ -16,8 +16,13 @@
 //!
 //! Besides, a node may send these lines on its control connection:
 //! `DEVICES <id>` (answered with `DEVICES <id> <json>`, the device list it may see)
-//! and `LOCALPROXY <port>` (a loopback port it relays hub devices on). Hubs and
-//! nodes ignore lines they do not know, so either side may be older.
+//! and `LOCALPROXY <port>` (a loopback port it relays hub devices on).
+//!
+//! Network scans (see `docs/scan.md`): the hub sends `SCAN <id> <json opts>` and the
+//! node answers `SCAN <id> <json reply>` once its scan is done; a node that scans on
+//! a schedule sends `SCANREPORT <json reply>` by itself. Hubs and nodes ignore lines
+//! they do not know, so either side may be older: an old node never answers a `SCAN`
+//! and the request times out.
 //!
 //! The nodes are named up front (`cluster.nodes`), so each has a stable
 //! loopback port whether or not it is connected.
@@ -121,6 +126,8 @@ pub struct NodeSlot {
     next_generation: Mutex<u64>,
     pending: Mutex<HashMap<String, oneshot::Sender<TcpStream>>>,
     proxy_ports: Arc<Mutex<HashSet<u16>>>,
+    /// Open `SCAN` requests by id.
+    scans: Mutex<HashMap<String, oneshot::Sender<String>>>,
 }
 
 impl NodeSlot {
@@ -161,6 +168,7 @@ impl NodeSlot {
             *control = None;
             drop(control);
             self.lock_pending().clear();
+            self.scans.lock().unwrap_or_else(|e| e.into_inner()).clear();
             self.proxy_ports
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -202,12 +210,65 @@ pub struct HubCtx {
     pending_handshakes: Semaphore,
     nodes: BTreeMap<String, Arc<NodeSlot>>,
     services: OnceLock<Arc<dyn HubServices>>,
+    /// Where `SCANREPORT` lines go: `(node, json)`.
+    scan_reports: OnceLock<mpsc::UnboundedSender<(String, String)>>,
 }
+
+/// Longest wait for a node's answer to a `SCAN` (a scan of a /22 takes seconds).
+#[allow(dead_code)] // used by the hub's scan service
+const SCAN_TIMEOUT: Duration = Duration::from_secs(60);
 
 impl HubCtx {
     /// Enable `DEVICES` and `PROXY` requests (once; later calls are ignored).
     pub fn set_services(&self, services: Arc<dyn HubServices>) {
         let _ = self.services.set(services);
+    }
+
+    #[allow(dead_code)] // used by the hub's scan service
+    /// Receive the scan results nodes report on their own (once).
+    pub fn set_scan_reports(&self, tx: mpsc::UnboundedSender<(String, String)>) {
+        let _ = self.scan_reports.set(tx);
+    }
+
+    #[allow(dead_code)] // used by the hub's scan service
+    /// Ask `node` to scan its networks: `opts` goes out as JSON, the node's JSON
+    /// reply comes back. Fails when the node is not connected or does not answer
+    /// (a node from before scans ignores the request).
+    pub async fn scan_node(&self, node: &str, opts: &str) -> Result<String> {
+        let slot = self
+            .nodes
+            .get(node)
+            .with_context(|| format!("unknown cluster node {node:?}"))?;
+        let tx = slot
+            .lock_control()
+            .as_ref()
+            .map(|c| c.tx.clone())
+            .with_context(|| format!("node {node} is not connected"))?;
+        let mut raw = [0u8; 8];
+        rand::rng().fill_bytes(&mut raw);
+        let id: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+        let (answer, wait) = oneshot::channel();
+        slot.scans
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.clone(), answer);
+        let forget = || {
+            slot.scans
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+        };
+        if tx.send(format!("SCAN {id} {opts}\n")).await.is_err() {
+            forget();
+            anyhow::bail!("node {node} is not connected");
+        }
+        match tokio::time::timeout(SCAN_TIMEOUT, wait).await {
+            Ok(Ok(json)) => Ok(json),
+            _ => {
+                forget();
+                anyhow::bail!("node {node} did not answer the scan request (is it too old?)")
+            }
+        }
     }
 }
 
@@ -248,6 +309,7 @@ pub async fn build(
             next_generation: Mutex::new(0),
             pending: Mutex::new(HashMap::new()),
             proxy_ports: proxy_ports.clone(),
+            scans: Mutex::new(HashMap::new()),
         });
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -271,6 +333,7 @@ pub async fn build(
         pending_handshakes: Semaphore::new(MAX_UNAUTHENTICATED),
         nodes,
         services: OnceLock::new(),
+        scan_reports: OnceLock::new(),
     });
     Ok((ctx, links))
 }
@@ -459,6 +522,20 @@ fn control_line(ctx: &HubCtx, slot: &NodeSlot, tx: &mpsc::WeakSender<String>, li
                 let _ = tx.send(format!("DEVICES {id} {json}\n")).await;
             }
         });
+    } else if let Some(rest) = line.strip_prefix("SCAN ") {
+        if let Some((id, json)) = rest.split_once(' ')
+            && let Some(waiter) = slot
+                .scans
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(id)
+        {
+            let _ = waiter.send(json.to_owned());
+        }
+    } else if let Some(json) = line.strip_prefix("SCANREPORT ") {
+        if let Some(tx) = ctx.scan_reports.get() {
+            let _ = tx.send((slot.name.clone(), json.to_owned()));
+        }
     } else if let Some(port) = line.strip_prefix("LOCALPROXY ")
         && let Ok(port) = port.trim().parse::<u16>()
     {

@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -25,6 +25,8 @@ use super::handshake::{self, Psk};
 use super::{IDLE_TIMEOUT, PING_INTERVAL, PeerStatus, unix_now};
 use crate::adb::DeviceView;
 use crate::config::{ClusterConfig, DEFAULT_CLUSTER_PORT, DEFAULT_RELAY_PORT_BASE};
+use crate::scan::scanner::{ScanOpts, ScanReply};
+use crate::scan::service::ScanService;
 
 /// Connect timeout per route.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -54,6 +56,8 @@ pub struct Shared {
     proxies: tokio::sync::Mutex<HashMap<String, u16>>,
     /// See `HubConfig::relay_port_base`.
     relay_port_base: AtomicU16,
+    /// Answers the hub's `SCAN` requests (unset: scanning is off on this node).
+    scan: OnceLock<Arc<ScanService>>,
 }
 
 /// The loopback port to relay `id` on: the hub's pinned `relay_port` for it, else
@@ -176,6 +180,12 @@ impl Shared {
                         {
                             let _ = waiter.send(json.to_owned());
                         }
+                    } else if let Some(rest) = line.strip_prefix("SCAN ") {
+                        if let Some((id, json)) = rest.split_once(' ') {
+                            let shared = self.clone();
+                            let (id, json) = (id.to_owned(), json.to_owned());
+                            tokio::spawn(async move { shared.answer_scan(&id, &json).await });
+                        }
                     } else if let Some(id) = line.strip_prefix("OPEN ") {
                         let shared = self.clone();
                         let id = id.trim().to_owned();
@@ -242,6 +252,34 @@ impl Shared {
                 self.take_request(&id);
                 anyhow::bail!("the hub did not answer the device list request (is it too old?)")
             }
+        }
+    }
+
+    /// Let this node answer `SCAN` requests with `service`.
+    pub fn set_scan(&self, service: Arc<ScanService>) {
+        let _ = self.scan.set(service);
+    }
+
+    /// Run the scan the hub asked for and send the reply.
+    async fn answer_scan(&self, id: &str, opts: &str) {
+        let reply = match (self.scan.get(), serde_json::from_str::<ScanOpts>(opts)) {
+            (None, _) => ScanReply::failed("scanning is disabled on this node (scan.enable)"),
+            (_, Err(err)) => ScanReply::failed(format!("bad scan request: {err}")),
+            (Some(svc), Ok(opts)) => match svc.run_local(&opts, true, &|_| {}).await {
+                Ok(reply) => reply,
+                Err(err) => ScanReply::failed(format!("{err:#}")),
+            },
+        };
+        if let Ok(json) = serde_json::to_string(&reply) {
+            let _ = self.outbox.send(format!("SCAN {id} {json}\n")).await;
+        }
+    }
+
+    #[allow(dead_code)] // used by the periodic scan
+    /// Tell the hub the result of a scan this node ran on its own.
+    pub async fn report_scan(&self, reply: &ScanReply) {
+        if let Ok(json) = serde_json::to_string(reply) {
+            let _ = self.outbox.send(format!("SCANREPORT {json}\n")).await;
         }
     }
 
@@ -443,6 +481,7 @@ pub fn spawn_shared(
         requests: Mutex::new(HashMap::new()),
         proxies: tokio::sync::Mutex::new(HashMap::new()),
         relay_port_base: AtomicU16::new(DEFAULT_RELAY_PORT_BASE),
+        scan: OnceLock::new(),
     });
     let tasks = vec![
         tokio::spawn(shared.clone().run()),
@@ -551,6 +590,93 @@ mod tests {
                 "beef"
             );
         }
+    }
+
+    fn scan_service() -> (Arc<ScanService>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "adbhub-node-scan-{}-{}",
+            std::process::id(),
+            random_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = crate::config::Config {
+            cache_dir: dir.clone(),
+            ..Default::default()
+        };
+        (ScanService::new(&cfg).unwrap(), dir)
+    }
+
+    #[tokio::test]
+    async fn hub_asks_a_node_to_scan_and_gets_its_results() {
+        let adb = fake_adb().await;
+        let hub = hub_with("127.0.0.0/8", &["n1"]).await;
+        let (_handle, shared) = spawn_shared(
+            "n1",
+            std::slice::from_ref(&hub.addr),
+            psk(),
+            &adb,
+            PROBE_INTERVAL,
+        );
+        let (svc, dir) = scan_service();
+        shared.set_scan(svc.clone());
+        let mut rx = hub.link.subscribe();
+        wait_for(&mut rx, "node up", |s| s.up).await;
+        // Port 1 on a loopback /30: nothing answers, the scan still completes.
+        let json = hub
+            .ctx
+            .scan_node("n1", r#"{"subnets":["127.0.0.0/30"],"ports":[1]}"#)
+            .await
+            .unwrap();
+        let reply: ScanReply = serde_json::from_str(&json).unwrap();
+        assert!(reply.error.is_none(), "{reply:?}");
+        assert!(reply.found.is_empty());
+        // The node kept its own results too.
+        assert!(svc.snapshot().hosts.contains_key(svc.host()));
+        assert!(hub.ctx.scan_node("nope", "{}").await.is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_node_without_a_scan_service_says_so() {
+        let adb = fake_adb().await;
+        let hub = hub_with("127.0.0.0/8", &["n1"]).await;
+        let (_handle, _shared) = spawn_shared(
+            "n1",
+            std::slice::from_ref(&hub.addr),
+            psk(),
+            &adb,
+            PROBE_INTERVAL,
+        );
+        let mut rx = hub.link.subscribe();
+        wait_for(&mut rx, "node up", |s| s.up).await;
+        let json = hub.ctx.scan_node("n1", "{}").await.unwrap();
+        let reply: ScanReply = serde_json::from_str(&json).unwrap();
+        assert!(reply.error.unwrap().contains("disabled"));
+    }
+
+    #[tokio::test]
+    async fn a_node_reports_a_scan_on_its_own() {
+        let adb = fake_adb().await;
+        let hub = hub_with("127.0.0.0/8", &["n1"]).await;
+        let (tx, mut reports) = mpsc::unbounded_channel();
+        hub.ctx.set_scan_reports(tx);
+        let (_handle, shared) = spawn_shared(
+            "n1",
+            std::slice::from_ref(&hub.addr),
+            psk(),
+            &adb,
+            PROBE_INTERVAL,
+        );
+        let mut rx = hub.link.subscribe();
+        wait_for(&mut rx, "node up", |s| s.up).await;
+        shared.report_scan(&ScanReply::failed("boom")).await;
+        let (node, json) = tokio::time::timeout(Duration::from_secs(5), reports.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(node, "n1");
+        let reply: ScanReply = serde_json::from_str(&json).unwrap();
+        assert_eq!(reply.error.as_deref(), Some("boom"));
     }
 
     #[tokio::test]

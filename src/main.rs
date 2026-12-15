@@ -9,6 +9,7 @@ mod connect;
 mod declaroid;
 mod helper;
 mod matching;
+mod mdns;
 mod notifications;
 mod notify;
 mod proxy;
@@ -424,8 +425,12 @@ async fn run_server(cfg: Config) -> Result<()> {
 
     // Node side: dial the hub and serve this host's adb server to it.
     let node = cluster::node::start(&cfg.cluster, &cfg.adb_addr)?;
+    let scan = scan::service::ScanService::new(&cfg);
     if let (Some((_, client)), Some(hub)) = (&node, &cfg.cluster.hub) {
         client.set_relay_port_base(hub.relay_port_base);
+        if let Some(scan) = &scan {
+            client.set_scan(scan.clone());
+        }
         if let Some(socket) = hub.socket.clone() {
             let (client, group) = (client.clone(), hub.socket_group.clone());
             tokio::spawn(async move {

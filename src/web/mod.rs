@@ -909,7 +909,7 @@ async fn run_qr_pair_watcher(state: Arc<AppState>, id: String, name: String, pas
     // Poll avahi-browse for up to 120 seconds for `_adb-tls-pairing._tcp` matching `name`.
     for _ in 0..60 {
         if let Some((ip, port)) =
-            find_avahi_service("_adb-tls-pairing._tcp", Some(&name), None).await
+            crate::mdns::find(crate::mdns::ADB_PAIRING, Some(&name), None).await
         {
             let target = format!("{ip}:{port}");
             info!(%id, %target, "discovered QR pairing target via mDNS");
@@ -922,7 +922,7 @@ async fn run_qr_pair_watcher(state: Arc<AppState>, id: String, name: String, pas
                     let mut final_target = target;
 
                     if let Some((cip, cport)) =
-                        find_avahi_service("_adb-tls-connect._tcp", None, Some(&ip)).await
+                        crate::mdns::find(crate::mdns::ADB_CONNECT, None, Some(&ip)).await
                     {
                         let conn_target = format!("{cip}:{cport}");
                         if let Ok(cmsg) = state.registry.adb().connect(&conn_target).await {
@@ -959,49 +959,6 @@ async fn run_qr_pair_watcher(state: Arc<AppState>, id: String, name: String, pas
         s.status = "expired".to_owned();
         s.message = "QR pairing timed out. Generate a new QR code to try again.".to_owned();
     }
-}
-
-async fn find_avahi_service(
-    service_type: &str,
-    match_name: Option<&str>,
-    match_ip: Option<&str>,
-) -> Option<(String, u16)> {
-    let out = Command::new("avahi-browse")
-        .args(["-r", "-p", "-t", service_type])
-        .output()
-        .await
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    for line in text.lines() {
-        // Resolved parsable line: =;iface;IPv4;name;type;domain;host;address;port;txt
-        if !line.starts_with("=;") {
-            continue;
-        }
-        let cols: Vec<&str> = line.split(';').collect();
-        if cols.len() < 9 {
-            continue;
-        }
-        let svc_name = cols[3];
-        let ip = cols[7];
-        let Ok(port) = cols[8].parse::<u16>() else {
-            continue;
-        };
-        if let Some(want_name) = match_name
-            && !svc_name.contains(want_name)
-        {
-            continue;
-        }
-        if let Some(want_ip) = match_ip
-            && ip != want_ip
-        {
-            continue;
-        }
-        return Some((ip.to_owned(), port));
-    }
-    None
 }
 
 #[derive(Deserialize)]
