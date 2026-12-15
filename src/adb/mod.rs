@@ -167,7 +167,10 @@ impl AdbClient {
     pub async fn unlock_with_pin(&self, serial: &str, pin: &str) -> Result<()> {
         // Wake up screen and swipe up to reveal PIN pad
         let _ = self
-            .shell(serial, "input keyevent 224; sleep 0.3; input swipe 500 1600 500 400 200; sleep 0.4")
+            .shell(
+                serial,
+                "input keyevent 224; sleep 0.3; input swipe 500 1600 500 400 200; sleep 0.4",
+            )
             .await?;
         if pin.chars().all(|c| c.is_ascii_digit()) {
             let keycodes: Vec<String> = pin
@@ -497,11 +500,7 @@ impl DeviceRegistry {
         }
     }
 
-    fn build_views(
-        &self,
-        live: &[AdbDevice],
-        prefs: &HashMap<String, String>,
-    ) -> Vec<DeviceView> {
+    fn build_views(&self, live: &[AdbDevice], prefs: &HashMap<String, String>) -> Vec<DeviceView> {
         let mut views = Vec::new();
         let mut claimed_serials = Vec::new();
 
@@ -646,7 +645,11 @@ impl DeviceRegistry {
                 serial: Some(dev.serial.clone()),
                 state: dev.state.clone(),
                 transport: Some(kind.clone()),
-                transports: if dev.is_online() { vec![kind] } else { Vec::new() },
+                transports: if dev.is_online() {
+                    vec![kind]
+                } else {
+                    Vec::new()
+                },
                 form_factor,
                 image_url: None,
                 model: dev.model.clone(),

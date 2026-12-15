@@ -227,6 +227,21 @@ let
     // lib.optionalAttrs (cfg.declaroidConfig != null) {
       declaroid_config = cfg.declaroidConfig;
     }
+    // {
+      auth = {
+        api_token_file = "/run/adbhub/api-token";
+      }
+      // lib.optionalAttrs cfg.oidc.enable {
+        oidc = {
+          issuer_url = cfg.oidc.issuerUrl;
+          client_id = cfg.oidc.clientId;
+          client_secret_file = cfg.oidc.clientSecretFile;
+          allowed_groups = cfg.oidc.allowedGroups;
+          allowed_hosts = cfg.oidc.allowedHosts;
+          session_ttl_hours = cfg.oidc.sessionTtlHours;
+        };
+      };
+    }
     // lib.optionalAttrs (cfg.rbwApi != null) {
       rbw_api = {
         inherit (cfg.rbwApi) url;
@@ -350,6 +365,49 @@ in
       description = "Optional mTLS rbw Remote Field API client configuration.";
     };
 
+    oidc = {
+      enable = mkEnableOption ''
+        native OpenID Connect sign-in for the web UI and API. Every route then
+        needs a session (or the API token the daemon writes to
+        /run/adbhub/api-token for the local CLI)'';
+
+      issuerUrl = mkOption {
+        type = types.str;
+        example = "https://id.example.com/oauth2/openid/adbhub";
+        description = "OIDC issuer URL (discovery at <issuer>/.well-known/openid-configuration).";
+      };
+
+      clientId = mkOption {
+        type = types.str;
+        default = "adbhub";
+        description = "OAuth2 client id.";
+      };
+
+      clientSecretFile = mkOption {
+        type = types.str;
+        description = "File holding the OAuth2 client secret (readable by services.adbhub.user).";
+      };
+
+      allowedGroups = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        description = "Groups (short name or SPN) of which a user must be in one; empty allows anyone the provider lets through.";
+      };
+
+      allowedHosts = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [ "adb.example.com" ];
+        description = "Hostnames the UI is served on; the redirect URI (https://<host>/auth/oidc/callback) is only built for these.";
+      };
+
+      sessionTtlHours = mkOption {
+        type = types.ints.positive;
+        default = 24 * 30;
+        description = "Lifetime of a sign-in session.";
+      };
+    };
+
     devices = mkOption {
       type = types.attrsOf (types.submodule deviceModule);
       default = { };
@@ -390,6 +448,8 @@ in
             serviceConfig = {
               User = cfg.user;
               CacheDirectory = "adbhub";
+              # Holds the API token for the local CLI/TUI.
+              RuntimeDirectory = "adbhub";
               ExecStart = "${lib.getExe cfg.package} serve --config ${configFile}";
               Restart = "always";
               RestartSec = 3;

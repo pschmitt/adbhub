@@ -15,9 +15,11 @@ bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
 crossterm = "0.29"
 futures-util = "0.3"
+hmac = "0.12"
 image = { version = "0.25", default-features = false, features = ["png"] }
 mime_guess = "2"
 num-bigint = "0.4"
+openidconnect = { version = "4", default-features = false, features = ["reqwest", "rustls-tls"] }
 rand = "0.9"
 ratatui = "0.29"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }

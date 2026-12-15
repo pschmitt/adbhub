@@ -9,4 +9,15 @@ if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register(swUrl).catch(() => {});
 }
 
+// When the session has expired the API answers 401 with `x-adbhub-auth: login`:
+// reload, so the page navigation goes through the OIDC sign-in again.
+const nativeFetch = window.fetch.bind(window);
+window.fetch = async (...args: Parameters<typeof fetch>) => {
+  const res = await nativeFetch(...args);
+  if (res.status === 401 && res.headers.get("x-adbhub-auth") === "login") {
+    window.location.reload();
+  }
+  return res;
+};
+
 render(<App />, document.getElementById("app")!);

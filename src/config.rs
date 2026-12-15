@@ -31,8 +31,46 @@ pub struct Config {
     pub web_dir: Option<PathBuf>,
     /// Optional mTLS rbw Remote Field API configuration for least-privilege PIN reads.
     pub rbw_api: Option<RbwApiConfig>,
+    /// Web UI/API authentication (open when `auth.oidc` is unset).
+    pub auth: AuthConfig,
     /// Named devices managed by this hub.
     pub devices: BTreeMap<String, DeviceConfig>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AuthConfig {
+    /// OIDC sign-in; when set, the web UI and API need a session or the API token.
+    pub oidc: Option<OidcConfig>,
+    /// File the daemon writes a fresh API token to at start (mode 0600), for
+    /// the local CLI/TUI (`Authorization: Bearer`).
+    pub api_token_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OidcConfig {
+    /// Issuer URL (discovery at `<issuer>/.well-known/openid-configuration`).
+    pub issuer_url: String,
+    pub client_id: String,
+    /// File holding the client secret.
+    pub client_secret_file: PathBuf,
+    /// Groups (short name or SPN) of which one is required; empty: any user the IdP lets through.
+    #[serde(default)]
+    pub allowed_groups: Vec<String>,
+    /// Hostnames the UI is served on; the redirect URI is only built for these.
+    /// Empty: any `Host` (development only).
+    #[serde(default)]
+    pub allowed_hosts: Vec<String>,
+    /// Session signing key file (created if missing). Default: `<cache_dir>/session.key`.
+    #[serde(default)]
+    pub session_key_file: Option<PathBuf>,
+    /// Session lifetime in hours.
+    #[serde(default = "default_session_ttl_hours")]
+    pub session_ttl_hours: u64,
+}
+
+fn default_session_ttl_hours() -> u64 {
+    24 * 30
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,6 +109,7 @@ impl Default for Config {
             cache_dir: PathBuf::from("/var/cache/adbhub"),
             web_dir: None,
             rbw_api: None,
+            auth: AuthConfig::default(),
             devices: BTreeMap::new(),
         }
     }
@@ -101,7 +140,7 @@ pub struct DeviceConfig {
     pub commands: BTreeMap<String, CommandConfig>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CommandConfig {
     /// Display label on the UI button.
@@ -110,16 +149,6 @@ pub struct CommandConfig {
     pub exec: String,
     /// Automatically execute when the user selects this device while it is offline.
     pub auto_on_offline_select: bool,
-}
-
-impl Default for CommandConfig {
-    fn default() -> Self {
-        Self {
-            label: String::new(),
-            exec: String::new(),
-            auto_on_offline_select: false,
-        }
-    }
 }
 
 impl Default for DeviceConfig {

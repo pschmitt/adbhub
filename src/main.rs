@@ -1,5 +1,6 @@
 mod adb;
 mod apps;
+mod auth;
 mod cli;
 mod config;
 mod declaroid;
@@ -33,6 +34,14 @@ struct Cli {
     /// Base URL of a running adbhub daemon (for client subcommands).
     #[arg(long, env = "ADBHUB_URL", default_value = "http://127.0.0.1:8080")]
     url: String,
+
+    /// File holding the daemon's API token (sent as a bearer token when readable).
+    #[arg(
+        long,
+        env = "ADBHUB_TOKEN_FILE",
+        default_value = "/run/adbhub/api-token"
+    )]
+    token_file: PathBuf,
 
     #[command(subcommand)]
     command: Commands,
@@ -121,7 +130,7 @@ async fn main() -> Result<()> {
             run_server(cfg).await
         }
         Commands::Devices { json } => {
-            let client = HubClient::new(&cli.url);
+            let client = HubClient::new(&cli.url, &cli.token_file);
             let devices = client.devices().await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&devices)?);
@@ -151,7 +160,7 @@ async fn main() -> Result<()> {
             refresh,
             json,
         } => {
-            let client = HubClient::new(&cli.url);
+            let client = HubClient::new(&cli.url, &cli.token_file);
             let apps = client.apps(&device, refresh).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&apps)?);
@@ -163,7 +172,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Commands::Declaroid { action } => {
-            let client = HubClient::new(&cli.url);
+            let client = HubClient::new(&cli.url, &cli.token_file);
             match action {
                 DeclaroidSubcommand::Diff { device } => {
                     client.declaroid_stream(&device, false, false).await
@@ -173,7 +182,7 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Commands::Tui => tui::run_tui(&cli.url).await,
+        Commands::Tui => tui::run_tui(&cli.url, &cli.token_file).await,
     }
 }
 
@@ -194,7 +203,12 @@ async fn run_server(cfg: Config) -> Result<()> {
         qr_sessions: Default::default(),
     });
 
+    let auth = auth::Auth::from_config(&cfg.auth, &cfg.cache_dir)?;
     let app = web::router(state);
+    let app = match &auth {
+        Some(auth) => auth.protect(app),
+        None => app,
+    };
     let listener = TcpListener::bind(&cfg.listen).await?;
     info!(listen = %cfg.listen, adb = %cfg.adb_addr, "adbhub serving");
 

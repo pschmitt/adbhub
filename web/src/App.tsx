@@ -28,6 +28,55 @@ interface DeviceView {
   can_unlock?: boolean;
 }
 
+/** Icons for the remote-app display size presets. */
+function PresetIcon({ preset }: { preset: DisplayPreset }) {
+  const common = {
+    width: 14,
+    height: 14,
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    "stroke-width": 2,
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+  } as const;
+  switch (preset) {
+    case "phone":
+      return (
+        <svg {...common}>
+          <rect x="6" y="2" width="12" height="20" rx="2" />
+          <line x1="11" y1="18" x2="13" y2="18" />
+        </svg>
+      );
+    case "tablet":
+      return (
+        <svg {...common}>
+          <rect x="4" y="2" width="16" height="20" rx="2" />
+          <line x1="11" y1="18" x2="13" y2="18" />
+        </svg>
+      );
+    case "window":
+      return (
+        <svg {...common}>
+          <rect x="2" y="4" width="20" height="16" rx="2" />
+          <line x1="2" y1="9" x2="22" y2="9" />
+          <line x1="5.5" y1="6.5" x2="5.51" y2="6.5" />
+          <line x1="8.5" y1="6.5" x2="8.51" y2="6.5" />
+        </svg>
+      );
+    default:
+      // Device screen: the physical display, full size.
+      return (
+        <svg {...common}>
+          <polyline points="15 3 21 3 21 9" />
+          <polyline points="9 21 3 21 3 15" />
+          <line x1="21" y1="3" x2="14" y2="10" />
+          <line x1="3" y1="21" x2="10" y2="14" />
+        </svg>
+      );
+  }
+}
+
 function TransportIcon({ kind }: { kind: string }) {
   if (kind === "usb") {
     return (
@@ -96,11 +145,20 @@ function parseRemoteAppRoute(): { device: string; pkg: string } | null {
   return { device: decodeURIComponent(m[1]), pkg: decodeURIComponent(m[2]) };
 }
 
-function parseDeviceRoute(): { device: string; tab: Tab } | null {
-  const m = window.location.pathname.match(/^\/device\/([^/]+)(?:\/(screen|apps|shell|declaroid))?\/?$/);
+/** `/device/<id>[/<tab>]`, or `/device/<id>/apps/<pkg>` for an opened remote app. */
+function parseDeviceRoute(): { device: string; tab: Tab; app: string | null } | null {
+  const m = window.location.pathname.match(
+    /^\/device\/([^/]+)(?:\/(screen|apps|shell|declaroid)(?:\/([^/]+))?)?\/?$/,
+  );
   if (!m) return null;
   const tab = (m[2] as Tab | undefined) ?? "screen";
-  return { device: decodeURIComponent(m[1]), tab };
+  const app = tab === "apps" && m[3] ? decodeURIComponent(m[3]) : null;
+  return { device: decodeURIComponent(m[1]), tab, app };
+}
+
+function routePath(device: string, tab: Tab, app: string | null): string {
+  const base = `/device/${encodeURIComponent(device)}/${tab}`;
+  return app ? `${base}/${encodeURIComponent(app)}` : base;
 }
 
 export function App() {
@@ -119,10 +177,16 @@ export function App() {
   const [devices, setDevices] = useState<DeviceView[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(initialRoute?.device ?? null);
   const [tab, setTab] = useState<Tab>(initialRoute?.tab ?? "screen");
-  const [apps, setApps] = useState<RemoteApp[]>([]);
+  // App list and the device it belongs to: never show one device's apps
+  // (and request their icons) while another device is selected.
+  const [appsState, setAppsState] = useState<{ device: string; apps: RemoteApp[] } | null>(
+    null,
+  );
   const [appsLoading, setAppsLoading] = useState(false);
   const [appFilter, setAppFilter] = useState("");
-  const [activeRemoteApp, setActiveRemoteApp] = useState<string | null>(null);
+  const [activeRemoteApp, setActiveRemoteApp] = useState<string | null>(
+    initialRoute?.app ?? null,
+  );
   const [displayPreset, setDisplayPreset] = useState<DisplayPreset>(
     () => (localStorage.getItem("adbhub.displayPreset") as DisplayPreset) || "phone",
   );
@@ -205,6 +269,9 @@ export function App() {
   }, []);
 
   const selected = devices.find((d) => d.id === selectedId) ?? null;
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
+  const apps = appsState && appsState.device === selectedId ? appsState.apps : [];
 
   const loadApps = async (deviceId: string, refresh = false) => {
     setAppsLoading(true);
@@ -212,22 +279,41 @@ export function App() {
       const res = await fetch(
         `/api/devices/${encodeURIComponent(deviceId)}/apps?refresh=${refresh}`,
       );
-      if (res.ok) {
-        setApps(await res.json());
+      // A slower answer for a device that is no longer selected is dropped.
+      if (res.ok && selectedIdRef.current === deviceId) {
+        setAppsState({ device: deviceId, apps: await res.json() });
       }
     } finally {
       setAppsLoading(false);
     }
   };
 
+  // Keep the URL in step with device, tab and opened app, so a reload lands
+  // on the same view. Opening an app pushes a history entry (Back closes it).
   useEffect(() => {
     if (selectedId) {
-      const targetPath = `/device/${encodeURIComponent(selectedId)}/${tab}`;
+      const targetPath = activeRemoteApp
+        ? routePath(selectedId, "apps", activeRemoteApp)
+        : routePath(selectedId, tab, null);
       if (window.location.pathname !== targetPath) {
-        window.history.replaceState(null, "", targetPath);
+        const opening = activeRemoteApp && !parseDeviceRoute()?.app;
+        if (opening) window.history.pushState(null, "", targetPath);
+        else window.history.replaceState(null, "", targetPath);
       }
     }
-  }, [selectedId, tab]);
+  }, [selectedId, tab, activeRemoteApp]);
+
+  useEffect(() => {
+    const onPop = () => {
+      const route = parseDeviceRoute();
+      if (!route) return;
+      setSelectedId(route.device);
+      setTab(route.tab);
+      setActiveRemoteApp(route.app);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
 
   useEffect(() => {
     if (tab === "apps" && selected?.online) {
@@ -701,7 +787,8 @@ export function App() {
                             localStorage.setItem("adbhub.displayPreset", val);
                           }}
                         >
-                          {label}
+                          <PresetIcon preset={val} />
+                          <span>{label}</span>
                         </button>
                       ))}
                     </div>
@@ -710,7 +797,8 @@ export function App() {
                       disabled={appsLoading}
                       onClick={() => loadApps(selected.id, true)}
                     >
-                      {appsLoading ? "Refreshing..." : "Refresh"}
+                      <svg class={appsLoading ? "spin" : undefined} width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+                      <span>{appsLoading ? "Refreshing..." : "Refresh"}</span>
                     </button>
                     <span class="apps-count">{filteredApps.length} apps</span>
                   </div>

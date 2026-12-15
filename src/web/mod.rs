@@ -58,7 +58,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/devices", get(list_devices))
         .route("/api/devices/{id}/reconnect", post(reconnect_device))
         .route("/api/devices/{id}/transport", post(select_device_transport))
-        .route("/api/devices/{id}/commands/{cmd_id}", post(run_device_command))
+        .route(
+            "/api/devices/{id}/commands/{cmd_id}",
+            post(run_device_command),
+        )
         .route("/api/devices/{id}/lock-state", get(device_lock_state))
         .route("/api/devices/{id}/unlock", post(unlock_device))
         .route("/api/devices/{id}/apps", get(list_apps))
@@ -71,7 +74,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/adb/pair/qr/{id}", get(adb_pair_qr_status))
         // Declaroid SSE endpoints
         .route("/api/devices/{id}/declaroid/diff", get(declaroid_diff))
-        .route("/api/devices/{id}/declaroid/modules", get(declaroid_modules))
+        .route(
+            "/api/devices/{id}/declaroid/modules",
+            get(declaroid_modules),
+        )
         .route("/api/devices/{id}/declaroid/apply", post(declaroid_apply))
         // WebSockets
         .route("/api/ws/events", get(ws_events))
@@ -172,7 +178,11 @@ async fn run_device_command(
     };
 
     info!(device = %id, command = %cmd_id, "executing custom device command");
-    match Command::new("/bin/sh").args(["-lc", &cmd.exec]).output().await {
+    match Command::new("/bin/sh")
+        .args(["-lc", &cmd.exec])
+        .output()
+        .await
+    {
         Ok(out) => {
             let _ = state.registry.refresh_once().await;
             let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
@@ -193,10 +203,7 @@ async fn run_device_command(
     }
 }
 
-async fn device_lock_state(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-) -> Response {
+async fn device_lock_state(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
     let dev = match state.registry.resolve(&id).await {
         Ok(d) => d,
         Err(err) => {
@@ -258,7 +265,11 @@ async fn unlock_device(State(state): State<Arc<AppState>>, Path(id): Path<String
             }
         }
     } else if let Some(pin_cmd) = dev_cfg.pin_command.as_deref() {
-        let out = match Command::new("/bin/sh").args(["-lc", pin_cmd]).output().await {
+        let out = match Command::new("/bin/sh")
+            .args(["-lc", pin_cmd])
+            .output()
+            .await
+        {
             Ok(o) if o.status.success() => o,
             Ok(o) => {
                 let stderr = String::from_utf8_lossy(&o.stderr).trim().to_owned();
@@ -295,7 +306,12 @@ async fn unlock_device(State(state): State<Arc<AppState>>, Path(id): Path<String
             .into_response();
     }
 
-    if let Err(err) = state.registry.adb().unlock_with_pin(&dev.serial, &pin).await {
+    if let Err(err) = state
+        .registry
+        .adb()
+        .unlock_with_pin(&dev.serial, &pin)
+        .await
+    {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "ok": false, "error": err.to_string() })),
@@ -330,8 +346,8 @@ async fn fetch_rbw_pin(api: &RbwApiConfig, pin_ref: &RbwPinRef) -> Result<String
     }
     combined.extend_from_slice(&key_pem);
 
-    let ca = reqwest::Certificate::from_pem(&ca_pem)
-        .map_err(|e| format!("parsing rbw CA cert: {e}"))?;
+    let ca =
+        reqwest::Certificate::from_pem(&ca_pem).map_err(|e| format!("parsing rbw CA cert: {e}"))?;
     let identity = reqwest::Identity::from_pem(&combined)
         .map_err(|e| format!("parsing rbw client identity: {e}"))?;
 
@@ -343,7 +359,10 @@ async fn fetch_rbw_pin(api: &RbwApiConfig, pin_ref: &RbwPinRef) -> Result<String
         .map_err(|e| format!("building rbw mTLS client: {e}"))?;
 
     let base = api.url.trim_end_matches('/');
-    let url = format!("{base}/v1/items/{}/fields/{}", pin_ref.item_id, pin_ref.field);
+    let url = format!(
+        "{base}/v1/items/{}/fields/{}",
+        pin_ref.item_id, pin_ref.field
+    );
     let mut req = client.get(&url);
     if let Some(acct) = pin_ref.account.as_deref().or(api.account.as_deref()) {
         req = req.header("X-Rbw-Account", acct);
@@ -501,7 +520,8 @@ async fn adb_pair_qr_status(
 async fn run_qr_pair_watcher(state: Arc<AppState>, id: String, name: String, password: String) {
     // Poll avahi-browse for up to 120 seconds for `_adb-tls-pairing._tcp` matching `name`.
     for _ in 0..60 {
-        if let Some((ip, port)) = find_avahi_service("_adb-tls-pairing._tcp", Some(&name), None).await
+        if let Some((ip, port)) =
+            find_avahi_service("_adb-tls-pairing._tcp", Some(&name), None).await
         {
             let target = format!("{ip}:{port}");
             info!(%id, %target, "discovered QR pairing target via mDNS");
@@ -545,11 +565,11 @@ async fn run_qr_pair_watcher(state: Arc<AppState>, id: String, name: String, pas
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
 
-    if let Some(s) = state.qr_sessions.write().await.get_mut(&id) {
-        if s.status == "waiting" {
-            s.status = "expired".to_owned();
-            s.message = "QR pairing timed out. Generate a new QR code to try again.".to_owned();
-        }
+    if let Some(s) = state.qr_sessions.write().await.get_mut(&id)
+        && s.status == "waiting"
+    {
+        s.status = "expired".to_owned();
+        s.message = "QR pairing timed out. Generate a new QR code to try again.".to_owned();
     }
 }
 
@@ -647,10 +667,10 @@ async fn app_icon(
 ) -> Response {
     let badge = q.badge.unwrap_or(true);
     match state.apps.get_icon_png(&id, &pkg, badge).await {
-        Ok(png) => (
+        Ok((png, real)) => (
             [
                 (header::CONTENT_TYPE, "image/png"),
-                (header::CACHE_CONTROL, "public, max-age=86400"),
+                (header::CACHE_CONTROL, icon_cache_control(real)),
             ],
             png,
         )
@@ -679,10 +699,7 @@ async fn declaroid_diff(
     .await
 }
 
-async fn declaroid_modules(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-) -> Response {
+async fn declaroid_modules(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
     run_declaroid_sse(state, id, DeclaroidAction::Modules).await
 }
 
@@ -935,7 +952,9 @@ async fn handle_ws_shell(socket: WebSocket, state: Arc<AppState>, id: String) {
         Ok(s) => s,
         Err(err) => {
             let _ = ws_tx
-                .send(Message::Text(format!("Error opening shell: {err}\r\n").into()))
+                .send(Message::Text(
+                    format!("Error opening shell: {err}\r\n").into(),
+                ))
                 .await;
             return;
         }
@@ -1054,15 +1073,25 @@ async fn remote_app_manifest(
     )
 }
 
+/// Real icons are cached a day (private: they sit behind sign-in); a
+/// generated fallback not at all, so the real icon shows once it is fetched.
+fn icon_cache_control(real: bool) -> &'static str {
+    if real {
+        "private, max-age=86400"
+    } else {
+        "no-store"
+    }
+}
+
 async fn remote_app_icon(
     State(state): State<Arc<AppState>>,
     Path((device, pkg)): Path<(String, String)>,
 ) -> Response {
     match state.apps.get_icon_png(&device, &pkg, true).await {
-        Ok(png) => (
+        Ok((png, real)) => (
             [
                 (header::CONTENT_TYPE, "image/png"),
-                (header::CACHE_CONTROL, "public, max-age=86400"),
+                (header::CACHE_CONTROL, icon_cache_control(real)),
             ],
             png,
         )
@@ -1092,8 +1121,9 @@ async fn remote_app_index(
         .map(|a| a.label)
         .unwrap_or_else(|| crate::apps::friendly_label_from_package(&pkg));
 
-    let manifest_tag =
-        format!(r#"<link rel="manifest" href="/app/{device}/{pkg}/manifest.webmanifest" />"#);
+    let manifest_tag = format!(
+        r#"<link rel="manifest" href="/app/{device}/{pkg}/manifest.webmanifest" crossorigin="use-credentials" />"#
+    );
     let icon_tag = format!(r#"<link rel="icon" href="/app/{device}/{pkg}/icon.png" />"#);
     let sw_meta = format!(r#"<meta name="adbhub-sw" content="/app/{device}/{pkg}/sw.js" />"#);
 

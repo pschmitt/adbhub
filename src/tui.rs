@@ -16,8 +16,8 @@ use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState};
 use crate::adb::DeviceView;
 use crate::cli::HubClient;
 
-pub async fn run_tui(base_url: &str) -> Result<()> {
-    let client = HubClient::new(base_url);
+pub async fn run_tui(base_url: &str, token_file: &std::path::Path) -> Result<()> {
+    let client = HubClient::new(base_url, token_file);
     let mut devices = client.devices().await.unwrap_or_default();
     let mut state = TableState::default();
     if !devices.is_empty() {

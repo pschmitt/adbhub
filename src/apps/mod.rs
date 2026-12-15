@@ -189,7 +189,7 @@ impl AppCatalog {
         device_id: &str,
         package: &str,
         badge: bool,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<(Vec<u8>, bool)> {
         let icons_dir = self.device_dir(device_id).join("icons");
         let rendered_path = icons_dir.join(if badge {
             format!("{package}.badged.png")
@@ -199,12 +199,15 @@ impl AppCatalog {
         if rendered_path.exists()
             && let Ok(bytes) = tokio::fs::read(&rendered_path).await
         {
-            return Ok(bytes);
+            return Ok((bytes, true));
         }
 
         let icon_path = icons_dir.join(format!("{package}.png"));
 
-        let mut img = if icon_path.exists() {
+        // A generated fallback is never stored: the real icon may arrive with
+        // the next listing, and a stored fallback would hide it for good.
+        let real = icon_path.exists();
+        let mut img = if real {
             let bytes = tokio::fs::read(&icon_path).await?;
             image::load_from_memory(&bytes)
                 .context("decoding cached app icon")?
@@ -221,9 +224,11 @@ impl AppCatalog {
         let mut out = Vec::new();
         image::DynamicImage::ImageRgba8(img)
             .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)?;
-        let _ = tokio::fs::create_dir_all(&icons_dir).await;
-        let _ = tokio::fs::write(&rendered_path, &out).await;
-        Ok(out)
+        if real {
+            let _ = tokio::fs::create_dir_all(&icons_dir).await;
+            let _ = tokio::fs::write(&rendered_path, &out).await;
+        }
+        Ok((out, real))
     }
 }
 

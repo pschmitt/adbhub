@@ -10,10 +10,28 @@ pub struct HubClient {
 }
 
 impl HubClient {
-    pub fn new(base: &str) -> Self {
+    /// A client for the daemon at `base`; sends the API token from
+    /// `token_file` (or `ADBHUB_TOKEN`) as a bearer token when there is one.
+    pub fn new(base: &str, token_file: &std::path::Path) -> Self {
+        let token = std::env::var("ADBHUB_TOKEN")
+            .ok()
+            .or_else(|| std::fs::read_to_string(token_file).ok())
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty());
+        let mut headers = reqwest::header::HeaderMap::new();
+        if let Some(token) = token
+            && let Ok(mut value) =
+                reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+        {
+            value.set_sensitive(true);
+            headers.insert(reqwest::header::AUTHORIZATION, value);
+        }
         Self {
             base: base.trim_end_matches('/').to_owned(),
-            http: reqwest::Client::new(),
+            http: reqwest::Client::builder()
+                .default_headers(headers)
+                .build()
+                .unwrap_or_default(),
         }
     }
 
