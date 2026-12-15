@@ -979,6 +979,18 @@ async fn ws_scrcpy(
     ws.on_upgrade(move |socket| handle_ws_scrcpy(socket, state, id, opts))
 }
 
+/// Toggles the physical display between portrait and landscape and keeps it
+/// there. scrcpy's own rotate hands rotation back to the sensor at once, so
+/// with auto-rotate on (a tablet lying flat) it flipped straight back.
+async fn rotate_physical(state: &AppState, serial: &str) -> anyhow::Result<()> {
+    const CMD: &str = "r=$(dumpsys display | grep -m1 -oE 'mCurrentOrientation=[0-9]' | cut -d= -f2); \
+        cmd window user-rotation lock $(( (${r:-0} & 1) ^ 1 )) 2>&1";
+    let out = state.registry.adb().shell(serial, CMD).await?;
+    let out = out.trim();
+    anyhow::ensure!(out.is_empty(), "{out}");
+    Ok(())
+}
+
 async fn handle_ws_scrcpy(
     socket: WebSocket,
     state: Arc<AppState>,
@@ -1123,6 +1135,12 @@ async fn handle_ws_scrcpy(
         }
     });
 
+    // A virtual display rotates by swapping its size; the physical one
+    // through the window manager (see `rotate_physical`).
+    let mut virtual_size = match (opts.width, opts.height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
+        _ => None,
+    };
     let taken_over = loop {
         let msg = tokio::select! {
             msg = ws_rx.next() => msg,
@@ -1136,9 +1154,37 @@ async fn handle_ws_scrcpy(
         let Some(Ok(msg)) = msg else { break false };
         match msg {
             Message::Text(text) => {
-                if let Ok(event) = serde_json::from_str::<ControlEvent>(&text)
-                    && let Err(err) = scrcpy::send_control(&mut session.control, &event).await
+                let Ok(mut event) = serde_json::from_str::<ControlEvent>(&text) else {
+                    continue;
+                };
+                // A manual resize changes what "rotated" means.
+                if let (ControlEvent::ResizeDisplay { width, height }, Some(size)) =
+                    (&event, virtual_size.as_mut())
                 {
+                    *size = (u32::from(*width), u32::from(*height));
+                }
+                if matches!(event, ControlEvent::Rotate) {
+                    match virtual_size.as_mut() {
+                        Some(size) => {
+                            *size = (size.1, size.0);
+                            event = ControlEvent::ResizeDisplay {
+                                width: size.0.min(u32::from(u16::MAX)) as u16,
+                                height: size.1.min(u32::from(u16::MAX)) as u16,
+                            };
+                        }
+                        None => {
+                            let state = state.clone();
+                            let serial = dev.serial.clone();
+                            tokio::spawn(async move {
+                                if let Err(err) = rotate_physical(&state, &serial).await {
+                                    warn!(%serial, "rotating the screen failed: {err:#}");
+                                }
+                            });
+                            continue;
+                        }
+                    }
+                }
+                if let Err(err) = scrcpy::send_control(&mut session.control, &event).await {
                     debug!("scrcpy control write failed: {err}");
                     break false;
                 }

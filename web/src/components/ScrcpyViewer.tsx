@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { createDecoder, VideoMeta } from "../scrcpy";
+import { BarIcon, FloatIcon, FloatingNav, NavStyle, loadNavStyle, saveNavStyle } from "./FloatingNav";
 import { NotifyToggle } from "./NotifyToggle";
 
 export type DisplayPreset = "window" | "phone" | "tablet" | "device";
@@ -47,6 +48,13 @@ export function ScrcpyViewer({
   // `attempt` reconnects, which takes the stream back.
   const [closed, setClosed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  // Remote apps: bottom bar or a floating button for the navigation keys.
+  const [navStyle, setNavStyle] = useState<NavStyle>(loadNavStyle);
+  const floating = standalone && navStyle === "float";
+  const switchNavStyle = (style: NavStyle) => {
+    saveNavStyle(style);
+    setNavStyle(style);
+  };
   const [locked, setLocked] = useState(false);
   const [canUnlock, setCanUnlock] = useState(false);
   const [unlocking, setUnlocking] = useState(false);
@@ -177,7 +185,8 @@ export function ScrcpyViewer({
       } else if (displayPreset === "window") {
         const dpr = Math.min(window.devicePixelRatio || 2, 3);
         const w = Math.max(480, Math.round(window.innerWidth * dpr) & ~7);
-        const h = Math.max(640, Math.round((window.innerHeight - 46) * dpr) & ~7);
+        const bar = floating ? 0 : 46;
+        const h = Math.max(640, Math.round((window.innerHeight - bar) * dpr) & ~7);
         params.set("width", String(w));
         params.set("height", String(h));
         params.set("dpi", String(Math.round(160 * dpr)));
@@ -223,7 +232,7 @@ export function ScrcpyViewer({
       decoder.close();
       wsRef.current = null;
     };
-  }, [deviceId, startApp, displayPreset, standalone, stayAwake, attempt]);
+  }, [deviceId, startApp, displayPreset, standalone, stayAwake, attempt, floating]);
 
   const sendControl = (payload: object) => {
     const ws = wsRef.current;
@@ -345,6 +354,20 @@ export function ScrcpyViewer({
     }
   };
 
+  const navKeys = (
+    <>
+        <button class="btn icon-only" title="Back" onClick={() => sendKey(4)}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>
+        </button>
+        <button class="btn icon-only" title="Home" onClick={() => sendKey(3)}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/></svg>
+        </button>
+        <button class="btn icon-only" title="Recents" onClick={() => sendKey(187)}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+        </button>
+    </>
+  );
+
   return (
     <div ref={wrapRef} class={standalone ? "viewer-wrap standalone" : "viewer-wrap"}>
       {status && (
@@ -407,16 +430,18 @@ export function ScrcpyViewer({
           }}
         />
       </div>
+      {floating && (
+        <FloatingNav>
+          {navKeys}
+          {startApp && <NotifyToggle deviceId={deviceId} pkg={startApp} />}
+          <button class="btn icon-only" title="Use the bottom bar" onClick={() => switchNavStyle("bar")}>
+            <BarIcon />
+          </button>
+        </FloatingNav>
+      )}
+      {!floating && (
       <div class="viewer-dock">
-        <button class="btn icon-only" title="Back" onClick={() => sendKey(4)}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>
-        </button>
-        <button class="btn icon-only" title="Home" onClick={() => sendKey(3)}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/></svg>
-        </button>
-        <button class="btn icon-only" title="Recents" onClick={() => sendKey(187)}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
-        </button>
+        {navKeys}
         {!standalone && (
           <>
             <span class="dock-sep" />
@@ -426,6 +451,11 @@ export function ScrcpyViewer({
           </>
         )}
         {standalone && startApp && <NotifyToggle deviceId={deviceId} pkg={startApp} />}
+        {standalone && (
+          <button class="btn icon-only" title="Use a floating button" onClick={() => switchNavStyle("float")}>
+            <FloatIcon />
+          </button>
+        )}
         {meta && (
           <span class="dock-meta">
             {meta.width}x{meta.height}
@@ -448,6 +478,7 @@ export function ScrcpyViewer({
           </button>
         )}
       </div>
+      )}
     </div>
   );
 }

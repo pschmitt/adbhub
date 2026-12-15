@@ -1,3 +1,4 @@
+import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AnsiText } from "./ansi";
 import {
@@ -144,6 +145,82 @@ interface RemoteApp {
   activity: string | null;
   label: string;
   has_icon: boolean;
+}
+
+const MENU_ICONS: Record<string, JSX.Element> = {
+  rotate: (
+    <>
+      <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
+      <path d="M21 3v5h-5" />
+    </>
+  ),
+  sun: (
+    <>
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+    </>
+  ),
+  unlock: (
+    <>
+      <rect x="4" y="11" width="16" height="10" rx="2" />
+      <path d="M8 11V7a4 4 0 0 1 7.8-1.2" />
+    </>
+  ),
+  key: (
+    <>
+      <circle cx="7.5" cy="15.5" r="4.5" />
+      <path d="m10.7 12.3 9.3-9.3M16 7l3 3M18 5l2 2" />
+    </>
+  ),
+  monitor: (
+    <>
+      <rect x="2" y="4" width="20" height="13" rx="2" />
+      <path d="M8 21h8M12 17v4" />
+    </>
+  ),
+  phone: (
+    <>
+      <rect x="7" y="2" width="10" height="20" rx="2" />
+      <path d="M11 18h2" />
+    </>
+  ),
+  tablet: (
+    <>
+      <rect x="2" y="5" width="20" height="14" rx="2" />
+      <path d="M18 12h.01" />
+    </>
+  ),
+  fit: (
+    <>
+      <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+    </>
+  ),
+  expand: (
+    <>
+      <path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3" />
+    </>
+  ),
+  refresh: (
+    <>
+      <path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5" />
+    </>
+  ),
+  bell: (
+    <>
+      <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+      <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+    </>
+  ),
+  play: <path d="m7 4 13 8-13 8z" />,
+};
+
+/** A 16px stroke icon for overflow-menu items. */
+function MenuIcon({ name }: { name: keyof typeof MENU_ICONS }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      {MENU_ICONS[name]}
+    </svg>
+  );
 }
 
 type BackendState = "connecting" | "online" | "offline";
@@ -644,15 +721,6 @@ export function App() {
                       ))}
                     </div>
                   )}
-                {selected.configured && (
-                  <button
-                    class="btn icon-only"
-                    title="Notification forwarding"
-                    onClick={() => setShowNotify(true)}
-                  >
-                    <BellIcon on />
-                  </button>
-                )}
                 <div class="menu-wrap" ref={menuRef}>
                   <button
                     class="btn icon-only"
@@ -700,10 +768,10 @@ export function App() {
                               setMenuOpen(false);
                             }}
                           >
-                            <span>Rotate screen</span>
+                            <span class="menu-item-icon"><MenuIcon name="rotate" />Rotate screen</span>
                           </button>
                           <button class="menu-item" onClick={toggleStayAwake}>
-                            <span>Keep screen awake</span>
+                            <span class="menu-item-icon"><MenuIcon name="sun" />Keep screen awake</span>
                             <span class={stayAwake ? "menu-pill on" : "menu-pill"}>
                               {stayAwake ? "On" : "Off"}
                             </span>
@@ -717,10 +785,10 @@ export function App() {
                                   setMenuOpen(false);
                                 }}
                               >
-                                <span>Unlock device</span>
+                                <span class="menu-item-icon"><MenuIcon name="unlock" />Unlock device</span>
                               </button>
                               <button class="menu-item" onClick={toggleAutoUnlock}>
-                                <span>Auto-unlock</span>
+                                <span class="menu-item-icon"><MenuIcon name="key" />Auto-unlock</span>
                                 <span class={autoUnlock ? "menu-pill on" : "menu-pill"}>
                                   {autoUnlock ? "On" : "Off"}
                                 </span>
@@ -735,7 +803,7 @@ export function App() {
                                 setMenuOpen(false);
                               }}
                             >
-                              <span>Display mode</span>
+                              <span class="menu-item-icon"><MenuIcon name="monitor" />Display mode</span>
                               <span class={screenVirtual ? "menu-pill on" : "menu-pill"}>
                                 {screenVirtual ? "Virtual" : "Physical"}
                               </span>
@@ -752,7 +820,7 @@ export function App() {
                                   setMenuOpen(false);
                                 }}
                               >
-                                <span>Resize: Phone (1080×2340)</span>
+                                <span class="menu-item-icon"><MenuIcon name="phone" />Resize: Phone (1080×2340)</span>
                               </button>
                               <button
                                 class="menu-item"
@@ -761,7 +829,7 @@ export function App() {
                                   setMenuOpen(false);
                                 }}
                               >
-                                <span>Resize: Tablet (1600×1000)</span>
+                                <span class="menu-item-icon"><MenuIcon name="tablet" />Resize: Tablet (1600×1000)</span>
                               </button>
                               <button
                                 class="menu-item"
@@ -770,10 +838,10 @@ export function App() {
                                   setMenuOpen(false);
                                 }}
                               >
-                                <span>Resize: Fit window</span>
+                                <span class="menu-item-icon"><MenuIcon name="fit" />Resize: Fit window</span>
                               </button>
                               <button class="menu-item" onClick={toggleAutoResizeFs}>
-                                <span>Resize on fullscreen</span>
+                                <span class="menu-item-icon"><MenuIcon name="expand" />Resize on fullscreen</span>
                                 <span class={autoResizeFs ? "menu-pill on" : "menu-pill"}>
                                   {autoResizeFs ? "On" : "Off"}
                                 </span>
@@ -782,6 +850,20 @@ export function App() {
                           )}
                           <div class="menu-sep" />
                         </>
+                      )}
+                      {selected.configured && (
+                        <button
+                          class="menu-item"
+                          onClick={() => {
+                            setShowNotify(true);
+                            setMenuOpen(false);
+                          }}
+                        >
+                          <span class="menu-item-icon">
+                            <MenuIcon name="bell" />
+                            Notifications
+                          </span>
+                        </button>
                       )}
                       {selected.commands?.map((cmd) => (
                         <button
@@ -793,7 +875,7 @@ export function App() {
                             setMenuOpen(false);
                           }}
                         >
-                          <span>{cmd.label}</span>
+                          <span class="menu-item-icon"><MenuIcon name="play" />{cmd.label}</span>
                         </button>
                       ))}
                       {selected.connect_targets.length > 0 && (
@@ -807,7 +889,7 @@ export function App() {
                             setMenuOpen(false);
                           }}
                         >
-                          <span>Reconnect</span>
+                          <span class="menu-item-icon"><MenuIcon name="refresh" />Reconnect</span>
                         </button>
                       )}
                     </div>

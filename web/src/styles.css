@@ -485,7 +485,101 @@ input:focus-visible {
 .menu-item-icon {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+}
+
+.menu-item-icon svg {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.menu-item:hover .menu-item-icon svg {
+  color: var(--text);
+}
+
+/* Floating navigation button for remote apps */
+.float-nav {
+  position: fixed;
+  z-index: 50;
+  width: 48px;
+  height: 48px;
+  transition: left 0.18s ease, top 0.18s ease;
+}
+
+.float-nav.dragging {
+  transition: none;
+}
+
+.float-nav-handle {
+  width: 48px;
+  height: 48px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(21, 24, 30, 0.62);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  touch-action: none;
+  cursor: grab;
+  opacity: 0.7;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+
+.float-nav.open .float-nav-handle,
+.float-nav.dragging .float-nav-handle,
+.float-nav-handle:hover {
+  opacity: 1;
+}
+
+.float-nav.dragging .float-nav-handle {
+  transform: scale(1.08);
+  cursor: grabbing;
+}
+
+.float-nav-menu {
+  position: absolute;
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+  background: rgba(21, 24, 30, 0.92);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  animation: float-nav-in 0.14s ease-out;
+}
+
+.float-nav-menu.to-left {
+  right: 56px;
+}
+
+.float-nav-menu.to-right {
+  left: 56px;
+}
+
+.float-nav-menu.down {
+  top: 0;
+}
+
+.float-nav-menu.up {
+  bottom: 0;
+}
+
+.float-nav-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 49;
+}
+
+@keyframes float-nav-in {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
 }
 
 .menu-sep {
