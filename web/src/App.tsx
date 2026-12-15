@@ -2,6 +2,12 @@ import { useEffect, useState } from "preact/hooks";
 import { ConnectModal } from "./components/ConnectModal";
 import { ScrcpyViewer } from "./components/ScrcpyViewer";
 
+interface DeviceCommandView {
+  id: string;
+  label: string;
+  auto_on_offline_select: boolean;
+}
+
 interface DeviceView {
   id: string;
   label: string;
@@ -16,6 +22,7 @@ interface DeviceView {
   model: string | null;
   proxy_port: number | null;
   connect_targets: string[];
+  commands?: DeviceCommandView[];
 }
 
 function DeviceAvatar({ device }: { device: DeviceView }) {
@@ -76,6 +83,7 @@ export function App() {
   const [declaroidLogs, setDeclaroidLogs] = useState<string>("");
   const [declaroidRunning, setDeclaroidRunning] = useState(false);
   const [showConnect, setShowConnect] = useState(false);
+  const [cmdStatus, setCmdStatus] = useState<{ running: boolean; text: string } | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(
     () => localStorage.getItem("adbhub.sidebar") !== "closed",
   );
@@ -155,9 +163,41 @@ export function App() {
     }
   };
 
+  const runDeviceCommand = async (deviceId: string, cmd: DeviceCommandView) => {
+    setCmdStatus({ running: true, text: `Running "${cmd.label}"...` });
+    try {
+      const res = await fetch(
+        `/api/devices/${encodeURIComponent(deviceId)}/commands/${encodeURIComponent(cmd.id)}`,
+        { method: "POST" },
+      );
+      const data = await res.json();
+      if (data.ok) {
+        setCmdStatus({
+          running: false,
+          text: data.stdout || `"${cmd.label}" succeeded`,
+        });
+      } else {
+        setCmdStatus({
+          running: false,
+          text: data.stderr || data.error || `"${cmd.label}" failed`,
+        });
+      }
+    } catch (err) {
+      setCmdStatus({ running: false, text: String(err) });
+    }
+  };
+
   const selectDevice = (id: string) => {
     setSelectedId(id);
     setActiveRemoteApp(null);
+    setCmdStatus(null);
+    const dev = devices.find((d) => d.id === id);
+    if (dev && !dev.online) {
+      const autoCmd = dev.commands?.find((c) => c.auto_on_offline_select);
+      if (autoCmd) {
+        void runDeviceCommand(dev.id, autoCmd);
+      }
+    }
   };
 
   const filteredApps = apps.filter(
@@ -300,6 +340,16 @@ export function App() {
                       ))}
                     </div>
                   )}
+                {selected.commands?.map((cmd) => (
+                  <button
+                    key={cmd.id}
+                    class="btn"
+                    disabled={cmdStatus?.running}
+                    onClick={() => void runDeviceCommand(selected.id, cmd)}
+                  >
+                    {cmd.label}
+                  </button>
+                ))}
                 {selected.connect_targets.length > 0 && (
                   <button
                     class="btn"
@@ -319,7 +369,25 @@ export function App() {
               {!selected.online ? (
                 <div class="empty-state">
                   <strong>{selected.label} is offline</strong>
-                  <span>Connect the device over USB or trigger a reconnect.</span>
+                  <span>
+                    {cmdStatus
+                      ? cmdStatus.text
+                      : "Connect the device over USB or run a connect action."}
+                  </span>
+                  {selected.commands && selected.commands.length > 0 && (
+                    <div class="declaroid-bar">
+                      {selected.commands.map((cmd) => (
+                        <button
+                          key={cmd.id}
+                          class="btn primary"
+                          disabled={cmdStatus?.running}
+                          onClick={() => void runDeviceCommand(selected.id, cmd)}
+                        >
+                          {cmd.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ) : activeRemoteApp ? (
                 <ScrcpyViewer

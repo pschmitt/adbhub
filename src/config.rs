@@ -69,6 +69,29 @@ pub struct DeviceConfig {
     pub proxy: Option<ProxyConfig>,
     /// Optional per-device declaroid config override.
     pub declaroid_config: Option<PathBuf>,
+    /// Custom host commands exposed as buttons (and optional auto-run when selecting an offline device).
+    pub commands: BTreeMap<String, CommandConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CommandConfig {
+    /// Display label on the UI button.
+    pub label: String,
+    /// Shell command executed on the hub host (`sh -lc <exec>`).
+    pub exec: String,
+    /// Automatically execute when the user selects this device while it is offline.
+    pub auto_on_offline_select: bool,
+}
+
+impl Default for CommandConfig {
+    fn default() -> Self {
+        Self {
+            label: String::new(),
+            exec: String::new(),
+            auto_on_offline_select: false,
+        }
+    }
 }
 
 impl Default for DeviceConfig {
@@ -81,6 +104,7 @@ impl Default for DeviceConfig {
             connect: Vec::new(),
             proxy: None,
             declaroid_config: None,
+            commands: BTreeMap::new(),
         }
     }
 }

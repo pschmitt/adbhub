@@ -321,6 +321,13 @@ pub fn select_device_with_pref<'a>(
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceCommandView {
+    pub id: String,
+    pub label: String,
+    pub auto_on_offline_select: bool,
+}
+
 /// Unified view of a managed or discovered device, exposed over the API.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceView {
@@ -339,6 +346,7 @@ pub struct DeviceView {
     pub device: Option<String>,
     pub proxy_port: Option<u16>,
     pub connect_targets: Vec<String>,
+    pub commands: Vec<DeviceCommandView>,
 }
 
 /// Shared live device tracker backed by `host:track-devices-l`.
@@ -480,6 +488,20 @@ impl DeviceRegistry {
                 }
             }
 
+            let commands: Vec<DeviceCommandView> = cfg
+                .commands
+                .iter()
+                .map(|(cid, c)| DeviceCommandView {
+                    id: cid.clone(),
+                    label: if c.label.is_empty() {
+                        cid.clone()
+                    } else {
+                        c.label.clone()
+                    },
+                    auto_on_offline_select: c.auto_on_offline_select,
+                })
+                .collect();
+
             let pref = prefs.get(name).map(String::as_str);
             let matched = select_device_with_pref(
                 live,
@@ -515,6 +537,7 @@ impl DeviceRegistry {
                     device: dev.device.clone(),
                     proxy_port: cfg.proxy.as_ref().filter(|p| p.enable).map(|p| p.port),
                     connect_targets: cfg.connect.clone(),
+                    commands,
                 });
             } else {
                 let form_factor = detect_form_factor(name, Some(&cfg.match_str), None, None);
@@ -534,6 +557,7 @@ impl DeviceRegistry {
                     device: None,
                     proxy_port: cfg.proxy.as_ref().filter(|p| p.enable).map(|p| p.port),
                     connect_targets: cfg.connect.clone(),
+                    commands,
                 });
             }
         }
@@ -589,6 +613,7 @@ impl DeviceRegistry {
                 device: dev.device.clone(),
                 proxy_port: None,
                 connect_targets: Vec::new(),
+                commands: Vec::new(),
             });
         }
 

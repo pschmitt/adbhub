@@ -65,6 +65,34 @@ let
           description = "Optional per-device declaroid config path.";
         };
 
+        commands = mkOption {
+          type = types.attrsOf (
+            types.submodule (
+              { name, ... }:
+              {
+                options = {
+                  label = mkOption {
+                    type = types.str;
+                    default = name;
+                    description = "Display label for the custom command button.";
+                  };
+                  exec = mkOption {
+                    type = types.str;
+                    description = "Shell command executed via sh -lc on the hub host.";
+                  };
+                  autoOnOfflineSelect = mkOption {
+                    type = types.bool;
+                    default = false;
+                    description = "Automatically execute when the user selects this device while offline.";
+                  };
+                };
+              }
+            )
+          );
+          default = { };
+          description = "Custom host commands exposed as actions for this device.";
+        };
+
         proxy = {
           enable = mkEnableOption "direct ADB TCP proxy for this device" // {
             default = true;
@@ -135,6 +163,12 @@ let
         // lib.optionalAttrs (d.label != null) { inherit (d) label; }
         // lib.optionalAttrs (d.imageUrl != null) { image_url = d.imageUrl; }
         // lib.optionalAttrs (d.declaroidConfig != null) { declaroid_config = d.declaroidConfig; }
+        // lib.optionalAttrs (d.commands != { }) {
+          commands = lib.mapAttrs (_: c: {
+            inherit (c) label exec;
+            auto_on_offline_select = c.autoOnOfflineSelect;
+          }) d.commands;
+        }
         // lib.optionalAttrs (d.proxy.enable && d.proxy.port != null) {
           proxy = {
             enable = true;
@@ -229,6 +263,12 @@ in
       description = "Directory used to cache device app lists and PNG icons.";
     };
 
+    extraPackages = mkOption {
+      type = types.listOf types.package;
+      default = [ ];
+      description = "Additional packages added to adbhub.service PATH for custom commands.";
+    };
+
     devices = mkOption {
       type = types.attrsOf (types.submodule deviceModule);
       default = { };
@@ -260,7 +300,7 @@ in
             after = [ "network-online.target" ] ++ lib.optional cfg.manageAdbServer "adb-server.service";
             wants = [ "network-online.target" ];
             requires = lib.optional cfg.manageAdbServer "adb-server.service";
-            path = [ pkgs.avahi ];
+            path = [ pkgs.avahi ] ++ cfg.extraPackages;
             serviceConfig = {
               User = cfg.user;
               CacheDirectory = "adbhub";

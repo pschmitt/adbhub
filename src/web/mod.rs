@@ -58,6 +58,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/devices", get(list_devices))
         .route("/api/devices/{id}/reconnect", post(reconnect_device))
         .route("/api/devices/{id}/transport", post(select_device_transport))
+        .route("/api/devices/{id}/commands/{cmd_id}", post(run_device_command))
         .route("/api/devices/{id}/apps", get(list_apps))
         .route("/api/devices/{id}/apps/{pkg}/icon.png", get(app_icon))
         // Ad-hoc ADB connect / disconnect / pairing (code & QR)
@@ -145,6 +146,47 @@ async fn select_device_transport(
     }
     let devices = state.registry.set_preferred_transport(&id, t).await;
     Json(json!({ "ok": true, "devices": devices })).into_response()
+}
+
+async fn run_device_command(
+    State(state): State<Arc<AppState>>,
+    Path((id, cmd_id)): Path<(String, String)>,
+) -> Response {
+    let Some(dev) = state.config.devices.get(&id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": format!("unknown device: {id}") })),
+        )
+            .into_response();
+    };
+    let Some(cmd) = dev.commands.get(&cmd_id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": format!("unknown command: {cmd_id}") })),
+        )
+            .into_response();
+    };
+
+    info!(device = %id, command = %cmd_id, "executing custom device command");
+    match Command::new("sh").args(["-lc", &cmd.exec]).output().await {
+        Ok(out) => {
+            let _ = state.registry.refresh_once().await;
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            Json(json!({
+                "ok": out.status.success(),
+                "code": out.status.code(),
+                "stdout": stdout,
+                "stderr": stderr,
+            }))
+            .into_response()
+        }
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 #[derive(Deserialize)]
