@@ -17,6 +17,7 @@ import {
 import { withToast } from "../toast";
 import { NotifySettings } from "./NotifySettings";
 import "./Notifications.css";
+import { portalRoot } from "../portal";
 
 interface Props {
   deviceId: string;
@@ -654,7 +655,7 @@ function CardMenu({ menu, label, onClose, onOpen, onDismiss, onSnooze, onMute, o
             : item("bellOff", "Mute this app's notifications…", onMute, { danger: true })}
       {item("send", "Forward to this browser…", onForward)}
     </div>,
-    document.body,
+    portalRoot(),
   );
 }
 
