@@ -54,6 +54,7 @@ interface DeviceView {
   connect_targets: string[];
   commands?: DeviceCommandView[];
   can_unlock?: boolean;
+  usb_stuck?: boolean;
 }
 
 /** Icons for the remote-app display size presets. */

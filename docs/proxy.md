@@ -33,3 +33,15 @@ order whenever no matching device is online in `adb-server`, both periodically
 On NixOS, setting `reverseTunnel.port` and `reverseTunnel.authorizedKeys` in
 `services.adbhub.devices.<name>` provisions a restricted `adb-tunnel-<name>`
 SSH user that may only open `-R 127.0.0.1:<port>:127.0.0.1:5555`.
+
+## USB self-heal
+
+Every 60 s adbhub checks each configured device (`usb_selfheal = true`, the
+default; NixOS: `usbSelfHeal`). If the device is online over the network, reads
+as attached to a USB host (`dumpsys usb` connected, else
+`/sys/class/power_supply/usb/online`), but adb lists no USB transport, and this
+persists for two checks, adbhub runs `su -c 'setprop ctl.restart adbd'` on the
+device so it re-enumerates (rooted devices only, at most once per 10 minutes;
+the network session drops briefly and `connect` targets bring it back).
+Without root it logs a warning once and sets `usb_stuck: true` on the device
+in `/api/devices`. Unknown readings never trigger an action.

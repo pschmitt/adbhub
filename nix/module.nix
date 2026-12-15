@@ -53,6 +53,18 @@ let
           description = "Prefer USB transport when the device is connected more than once.";
         };
 
+        usbSelfHeal = mkOption {
+          type = types.bool;
+          default = true;
+          description = ''
+            Self-heal a stuck USB transport. When the device is online over the network and
+            reports a USB host connection, but adb lists no USB transport for two consecutive
+            checks (60 s apart), adbhub restarts adbd on the device (at most once per 10 minutes;
+            needs root, the brief loss of the network session is recovered by `connect`).
+            Without root the condition is only logged and shown as `usb_stuck` in the API.
+          '';
+        };
+
         connect = mkOption {
           type = types.coercedTo types.str lib.singleton (types.listOf types.str);
           default = [ ];
@@ -189,6 +201,7 @@ let
         {
           match_str = d.match;
           prefer_usb = d.preferUsb;
+          usb_selfheal = d.usbSelfHeal;
           inherit (d) connect;
         }
         // lib.optionalAttrs (d.label != null) { inherit (d) label; }

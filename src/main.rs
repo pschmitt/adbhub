@@ -11,6 +11,7 @@ mod proxy;
 mod push;
 mod scrcpy;
 mod tui;
+mod usbheal;
 mod web;
 
 use std::path::PathBuf;

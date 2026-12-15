@@ -210,6 +210,10 @@ pub async fn spawn_proxies(cfg: &Config, adb: AdbClient) -> Result<()> {
             last_connect: Arc::new(Mutex::new(None)),
         };
 
+        if dev.usb_selfheal {
+            crate::usbheal::spawn(name.clone(), dev.clone(), adb.clone(), own_ports.clone());
+        }
+
         // Background reconnect loop if `connect` targets are configured
         if !dev.connect.is_empty() {
             let bg_ctx = ctx.clone();

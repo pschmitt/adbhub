@@ -452,6 +452,8 @@ pub struct DeviceView {
     pub connect_targets: Vec<String>,
     pub commands: Vec<DeviceCommandView>,
     pub can_unlock: bool,
+    /// USB cable attached but adb has no USB transport (see `usbheal`).
+    pub usb_stuck: bool,
 }
 
 /// Shared live device tracker backed by `host:track-devices-l`.
@@ -666,6 +668,7 @@ impl DeviceRegistry {
                     connect_targets: cfg.connect.clone(),
                     commands,
                     can_unlock: cfg.rbw_pin.is_some() || cfg.pin_command.is_some(),
+                    usb_stuck: crate::usbheal::is_usb_stuck(name),
                 });
             } else {
                 let form_factor = detect_form_factor(name, Some(&cfg.match_str), None, None);
@@ -687,6 +690,7 @@ impl DeviceRegistry {
                     connect_targets: cfg.connect.clone(),
                     commands,
                     can_unlock: cfg.rbw_pin.is_some() || cfg.pin_command.is_some(),
+                    usb_stuck: crate::usbheal::is_usb_stuck(name),
                 });
             }
         }
@@ -748,6 +752,7 @@ impl DeviceRegistry {
                 connect_targets: Vec::new(),
                 commands: Vec::new(),
                 can_unlock: false,
+                usb_stuck: false,
             });
         }
 

@@ -123,6 +123,10 @@ pub struct DeviceConfig {
     pub image_url: Option<String>,
     /// Prefer USB transport over TCP when both exist.
     pub prefer_usb: bool,
+    /// Self-heal a stuck USB transport: when the device is online over the network, reports
+    /// a USB host connection, but adb lists no USB transport, restart adbd (root only; without
+    /// root it is just reported as `usb_stuck`).
+    pub usb_selfheal: bool,
     /// Ordered `adb connect` fallback targets (Wi-Fi ADB, reverse SSH tunnels).
     pub connect: Vec<String>,
     /// Direct ADB TCP proxy settings.
@@ -155,6 +159,7 @@ impl Default for DeviceConfig {
             label: None,
             image_url: None,
             prefer_usb: true,
+            usb_selfheal: true,
             connect: Vec::new(),
             proxy: None,
             declaroid_config: None,
