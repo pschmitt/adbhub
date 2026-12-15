@@ -3,6 +3,7 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { createPortal } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { toast } from "../toast";
 
 /** Icon paths (24px grid, stroked) for the context menu. */
 const ICONS = {
@@ -184,7 +185,17 @@ export function ShellPane({ deviceId }: Props) {
             class="menu-dropdown term-menu"
             style={{ top: `${menu.y}px`, left: `${menu.x}px` }}
           >
-            {item("copy", "Copy", "", () => void navigator.clipboard?.writeText(selection), !selection)}
+            {item(
+              "copy",
+              "Copy",
+              "",
+              () =>
+                void navigator.clipboard
+                  ?.writeText(selection)
+                  .then(() => toast("Copied to the clipboard", "ok"))
+                  .catch(() => toast("Could not copy: the browser refused clipboard access", "err")),
+              !selection,
+            )}
             {item("paste", "Paste", "", () =>
               void navigator.clipboard?.readText().then((t) => t && send(t)),
             )}

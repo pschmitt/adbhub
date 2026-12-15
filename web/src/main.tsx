@@ -1,5 +1,6 @@
 import { render } from "preact";
 import { App } from "./App";
+import { Toaster } from "./toast";
 import "./styles.css";
 
 // Register scoped service worker (root /sw.js or per-remote-app /app/<dev>/<pkg>/sw.js)
@@ -40,4 +41,10 @@ async function checkForUpdate() {
 document.addEventListener("visibilitychange", () => void checkForUpdate());
 window.setInterval(() => void checkForUpdate(), 10 * 60_000);
 
-render(<App />, document.getElementById("app")!);
+render(
+  <>
+    <App />
+    <Toaster />
+  </>,
+  document.getElementById("app")!,
+);

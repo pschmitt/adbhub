@@ -1823,3 +1823,196 @@ a.menu-item {
     grid-column: 1 / 3;
   }
 }
+
+/* Resize actions in the overflow menu: labelled chips, not a toggle group */
+.menu-chips {
+  display: flex;
+  gap: 6px;
+}
+
+.menu-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, transform 0.08s ease;
+}
+
+.menu-chip:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+/* Toasts */
+.toaster {
+  position: fixed;
+  bottom: 18px;
+  left: 50%;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(92vw, 460px);
+  padding: 10px 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: 0.86rem;
+  pointer-events: auto;
+  cursor: pointer;
+  animation: toast-in 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+
+.toast.leaving {
+  animation: toast-out 0.18s ease-in forwards;
+}
+
+.toast-ok svg {
+  color: var(--live);
+}
+
+.toast-err {
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border-strong));
+}
+
+.toast-err svg {
+  color: var(--danger);
+}
+
+.toast-info svg {
+  color: var(--accent);
+}
+
+.toast-ok svg,
+.toast-err svg,
+.toast-info svg {
+  flex: none;
+  animation: toast-pop 0.3s ease-out;
+}
+
+.toast-spinner {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--accent);
+  animation: stream-spin 0.8s linear infinite;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.96);
+  }
+}
+
+@keyframes toast-out {
+  to {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+}
+
+@keyframes toast-pop {
+  from {
+    transform: scale(0.4);
+  }
+  60% {
+    transform: scale(1.2);
+  }
+}
+
+/* Motion: pressed controls give way, popups ease in */
+.btn,
+.seg-btn,
+.menu-item,
+.menu-chip,
+.app-tile,
+.device-item,
+.stream-overlay-btn {
+  transition-property: background, border-color, color, box-shadow, transform, opacity;
+  transition-duration: 0.12s;
+  transition-timing-function: ease;
+}
+
+.btn:active:not(:disabled),
+.seg-btn:active,
+.menu-chip:active,
+.menu-item:active:not(:disabled) {
+  transform: scale(0.96);
+  transition-duration: 0.05s;
+}
+
+.app-tile:active,
+.device-item:active {
+  transform: scale(0.98);
+  transition-duration: 0.05s;
+}
+
+.menu-dropdown {
+  transform-origin: top right;
+  animation: menu-in 0.14s cubic-bezier(0.2, 0.9, 0.3, 1.1);
+}
+
+.menu-dropdown.term-menu,
+.menu-dropdown.pointer-menu {
+  transform-origin: top left;
+}
+
+.modal-backdrop {
+  animation: fade-in 0.16s ease-out;
+}
+
+.modal-card,
+.palette {
+  animation: pop-in 0.2s cubic-bezier(0.2, 0.9, 0.3, 1.15);
+}
+
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

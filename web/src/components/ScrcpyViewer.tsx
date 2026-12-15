@@ -1,6 +1,7 @@
 import { createPortal } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { createDecoder, VideoMeta } from "../scrcpy";
+import { done as toastDone, toast } from "../toast";
 import { BarIcon, FloatIcon, FloatingNav, NavStyle, loadNavStyle, saveNavStyle } from "./FloatingNav";
 import { NotifyToggle } from "./NotifyToggle";
 
@@ -117,10 +118,22 @@ export function ScrcpyViewer({
   const autoAttemptedRef = useRef(false);
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
 
+  const pendingResizeRef = useRef<{ id: number; timer: number } | null>(null);
   const resizeVirtualDisplay = (w: number, h: number) => {
     const cw = Math.max(320, Math.min(3840, Math.round(w) & ~7));
     const ch = Math.max(320, Math.min(3840, Math.round(h) & ~7));
     sendControl({ type: "resize_display", width: cw, height: ch });
+    // The stream answers with new meta once the device has resized.
+    const pending = pendingResizeRef.current;
+    if (pending) window.clearTimeout(pending.timer);
+    const id = pending?.id ?? toast(`Resizing to ${cw}×${ch}…`, "busy");
+    pendingResizeRef.current = {
+      id,
+      timer: window.setTimeout(() => {
+        pendingResizeRef.current = null;
+        toastDone(id, false, "The device did not resize the screen");
+      }, 6000),
+    };
   };
 
   const resizeToViewport = () => {
@@ -368,6 +381,12 @@ export function ScrcpyViewer({
         if (msg.type === "meta") {
           const m = msg.meta as VideoMeta;
           setMeta(m);
+          const pending = pendingResizeRef.current;
+          if (pending) {
+            window.clearTimeout(pending.timer);
+            pendingResizeRef.current = null;
+            toastDone(pending.id, true, `Screen is now ${m.width}×${m.height}`);
+          }
           metaAt = performance.now();
           drawing = false;
           // Take the keyboard unless the user is typing somewhere else.

@@ -279,7 +279,11 @@ fn parse_info(out: &str) -> Vec<InfoSection> {
         net.add("wifi_mac_used", "Wi-Fi MAC (current network)", in_use);
     }
     // Android hands out a randomized MAC per Wi-Fi network.
-    for f in net.fields.iter_mut().filter(|f| f.key.starts_with("wifi_mac")) {
+    for f in net
+        .fields
+        .iter_mut()
+        .filter(|f| f.key.starts_with("wifi_mac"))
+    {
         if f.key != "wifi_mac_factory" {
             f.note = Some("Randomized per Wi-Fi network by Android.".to_owned());
         }
@@ -455,13 +459,15 @@ fn find_mac(s: &str) -> Option<String> {
 
 /// `SSID: "name"` of the `mWifiInfo` line (not `BSSID`); hidden SSIDs are dropped.
 pub fn parse_wifi_ssid(body: &str) -> Option<String> {
-    body.lines().filter(|l| l.contains("mWifiInfo")).find_map(|line| {
-        let (idx, _) = line
-            .match_indices("SSID: ")
-            .find(|(i, _)| !line[..*i].ends_with('B'))?;
-        let val = line[idx + 6..].split(", ").next()?.trim().trim_matches('"');
-        (!val.is_empty() && val != "<unknown ssid>" && val != "0x").then(|| val.to_owned())
-    })
+    body.lines()
+        .filter(|l| l.contains("mWifiInfo"))
+        .find_map(|line| {
+            let (idx, _) = line
+                .match_indices("SSID: ")
+                .find(|(i, _)| !line[..*i].ends_with('B'))?;
+            let val = line[idx + 6..].split(", ").next()?.trim().trim_matches('"');
+            (!val.is_empty() && val != "<unknown ssid>" && val != "0x").then(|| val.to_owned())
+        })
 }
 
 /// The `MAC:` the `mWifiInfo` line reports (the one in use for the network).
@@ -475,9 +481,15 @@ pub fn parse_wifi_mac_in_use(body: &str) -> Option<String> {
 
 /// A MAC on a line that mentions "factory".
 pub fn parse_wifi_factory_mac(body: &str) -> Option<String> {
-    let mut lines = body.lines().filter(|l| l.to_lowercase().contains("factory"));
-    let first = lines.clone().find(|l| l.starts_with("wifi_sta_factory_mac"));
-    first.and_then(find_mac).or_else(|| lines.find_map(find_mac))
+    let mut lines = body
+        .lines()
+        .filter(|l| l.to_lowercase().contains("factory"));
+    let first = lines
+        .clone()
+        .find(|l| l.starts_with("wifi_sta_factory_mac"));
+    first
+        .and_then(find_mac)
+        .or_else(|| lines.find_map(find_mac))
 }
 
 /// Decodes the UTF-16 string of a `service call` reply, e.g.

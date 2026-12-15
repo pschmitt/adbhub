@@ -21,6 +21,16 @@ adbhub is a Rust (axum) ADB device hub with a Preact/TypeScript web UI in
   `.menu-split` for an action with a toggle at its end.
 - Menus that open at the pointer (context menus) render into
   `document.body` with a portal, so no ancestor offsets them.
+- **Every action gives visible feedback.** An action whose effect is not
+  instantly visible (reconnect, resize, copy, device commands) reports
+  through `web/src/toast.tsx`: `withToast` (busy spinner, then the
+  outcome) or `toast`. Never fire a request and drop its result.
+- Settings and actions look different: a setting is a switch or a
+  segmented choice showing its current value; an action is a button or
+  chip with a text label. Do not mix the two in one control group.
+- Controls react to presses and popups ease in (see the motion rules at
+  the end of `styles.css`); keep new animations short and honour
+  `prefers-reduced-motion`.
 - Long-running states on the stream use the centred overlay
   (`.stream-overlay`), not a small pill.
 

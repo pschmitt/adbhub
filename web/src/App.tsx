@@ -23,6 +23,7 @@ import {
 } from "./components/ScrcpyViewer";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { ShellPane } from "./components/ShellPane";
+import { withToast } from "./toast";
 
 interface DeviceCommandView {
   id: string;
@@ -375,6 +376,31 @@ const MENU_ICONS: Record<string, JSX.Element> = {
 
 /** A 16px stroke icon for overflow-menu items. */
 /** A Material-style on/off switch for menu rows (the row is the button). */
+interface ReconnectResult {
+  error?: string;
+  results?: { target: string; ok: boolean; message: string }[];
+}
+
+/** Reconnect a device's ADB connect targets, with a toast for the outcome. */
+function reconnectDevice(id: string, label: string) {
+  return withToast(
+    `Reconnecting ${label}…`,
+    async () => {
+      const res = await fetch(`/api/devices/${encodeURIComponent(id)}/reconnect`, { method: "POST" });
+      const data = (await res.json().catch(() => ({}))) as ReconnectResult;
+      if (!res.ok) throw new Error(data.error || `Reconnect failed (HTTP ${res.status})`);
+      return data;
+    },
+    (data) => {
+      const results = data.results ?? [];
+      const good = results.find((r) => r.ok && /connected to/i.test(r.message));
+      if (good) return { ok: true, text: `${label} is connected` };
+      const why = results.map((r) => r.message).filter(Boolean).join("; ");
+      return { ok: false, text: `${label}: ${why || "no connect target answered"}` };
+    },
+  );
+}
+
 function Switch({ on }: { on: boolean }) {
   return (
     <span class={on ? "mswitch on" : "mswitch"} aria-hidden="true">
@@ -787,7 +813,7 @@ export function App() {
           section: `Actions · ${dev.label}`,
           label: "Reconnect device",
           icon: icon("refresh"),
-          run: () => void fetch(`/api/devices/${encodeURIComponent(dev.id)}/reconnect`, { method: "POST" }),
+          run: () => void reconnectDevice(dev.id, dev.label),
         });
       }
     }
@@ -1082,18 +1108,18 @@ export function App() {
                             <>
                               <div class="menu-sep" />
                               <div class="menu-row">
-                                <span class="menu-item-icon menu-row-title"><MenuIcon name="resize" />Resize</span>
-                                <div class="segmented menu-seg">
+                                <span class="menu-item-icon menu-row-title"><MenuIcon name="resize" />Resize to</span>
+                                <div class="menu-chips">
                                   {(
                                     [
-                                      ["phone", "Phone (1080×2340)", () => viewerActionsRef.current?.resize(1080, 2340)],
-                                      ["tablet", "Tablet (1600×1000)", () => viewerActionsRef.current?.resize(1600, 1000)],
-                                      ["fit", "Fit the window", () => viewerActionsRef.current?.resizeToViewport()],
+                                      ["phone", "Phone", "1080×2340", () => viewerActionsRef.current?.resize(1080, 2340)],
+                                      ["tablet", "Tablet", "1600×1000", () => viewerActionsRef.current?.resize(1600, 1000)],
+                                      ["fit", "Window", "Fit the browser window", () => viewerActionsRef.current?.resizeToViewport()],
                                     ] as const
-                                  ).map(([icon, title, run]) => (
+                                  ).map(([icon, label, title, run]) => (
                                     <button
                                       key={icon}
-                                      class="seg-btn"
+                                      class="menu-chip"
                                       title={title}
                                       onClick={() => {
                                         run();
@@ -1101,17 +1127,23 @@ export function App() {
                                       }}
                                     >
                                       <MenuIcon name={icon} />
+                                      {label}
                                     </button>
                                   ))}
-                                  <button
-                                    class={autoResizeFs ? "seg-btn active" : "seg-btn"}
-                                    title={`Resize to the screen on fullscreen (${autoResizeFs ? "on" : "off"})`}
-                                    onClick={toggleAutoResizeFs}
-                                  >
-                                    <MenuIcon name="expand" />
-                                  </button>
                                 </div>
                               </div>
+                              <button
+                                class="menu-item"
+                                role="switch"
+                                aria-checked={autoResizeFs}
+                                onClick={toggleAutoResizeFs}
+                              >
+                                <span class="menu-item-icon">
+                                  <MenuIcon name="expand" />
+                                  Resize on fullscreen
+                                </span>
+                                <Switch on={autoResizeFs} />
+                              </button>
                             </>
                           )}
                           <div class="menu-sep" />
@@ -1159,10 +1191,7 @@ export function App() {
                         <button
                           class="menu-item"
                           onClick={() => {
-                            void fetch(
-                              `/api/devices/${encodeURIComponent(selected.id)}/reconnect`,
-                              { method: "POST" },
-                            );
+                            void reconnectDevice(selected.id, selected.label);
                             setMenuOpen(false);
                           }}
                         >
