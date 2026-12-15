@@ -3,6 +3,7 @@ import { createPortal } from "preact/compat";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { toast, withToast } from "../toast";
 import "./FileExplorer.css";
+import { portalRoot } from "../portal";
 
 /** The slice of a device the explorer needs (see `DeviceView` in App.tsx). */
 export interface ExplorerDevice {
@@ -478,7 +479,7 @@ function Modal({
         {children}
       </div>
     </div>,
-    document.body,
+    portalRoot(),
   );
 }
 
@@ -1819,7 +1820,7 @@ function DeviceFiles({ devices, deviceId, path, global, onNavigate }: Props & { 
               </>
             )}
           </div>,
-          document.body,
+          portalRoot(),
         )}
 
       {ask && <AskDialog ask={ask} onDone={() => setAsk(null)} />}

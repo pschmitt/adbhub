@@ -1,6 +1,7 @@
 import { createPortal } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
 import "./AppAdmin.css";
+import { portalRoot } from "../portal";
 
 export type AdminAction =
   | "force_stop"
@@ -224,7 +225,7 @@ export function AppTileMenu({ app, onAction, onOpen, onInfo, pwaHref, openAtRef 
           )}
         </div>
           ,
-          document.body,
+          portalRoot(),
         )}
     </>
   );

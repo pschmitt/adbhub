@@ -2243,3 +2243,28 @@ html {
   border-color: color-mix(in srgb, var(--accent) 55%, transparent);
   color: var(--accent);
 }
+
+/* The overflow menu inside a fullscreen stream (App.tsx MaybePortal) */
+.menu-wrap.fs-menu {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 30;
+}
+
+.menu-wrap.fs-menu > .btn {
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+  backdrop-filter: blur(6px);
+  opacity: 0.6;
+  transition: opacity 0.15s ease;
+}
+
+.menu-wrap.fs-menu > .btn:hover,
+.menu-wrap.fs-menu > .btn[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.menu-wrap.fs-menu .menu-dropdown {
+  max-height: calc(100vh - 70px);
+  overflow-y: auto;
+}

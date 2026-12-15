@@ -2,6 +2,7 @@ import { createPortal } from "preact/compat";
 import { useState } from "preact/hooks";
 import { CopyButton } from "./DeviceInfo";
 import "./AdbCommands.css";
+import { portalRoot } from "../portal";
 
 const HOST_KEY = "adbhub.proxyHost";
 
@@ -67,6 +68,6 @@ export function AdbCommands({
         </p>
       </div>
     </div>,
-    document.body,
+    portalRoot(),
   );
 }

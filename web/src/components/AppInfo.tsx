@@ -1,6 +1,7 @@
 import { createPortal } from "preact/compat";
 import { useEffect, useState } from "preact/hooks";
 import { CopyButton } from "./DeviceInfo";
+import { portalRoot } from "../portal";
 
 interface Permission {
   name: string;
@@ -285,6 +286,6 @@ export function AppInfoDialog({
         </div>
       </div>
     </div>,
-    document.body,
+    portalRoot(),
   );
 }

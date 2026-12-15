@@ -4,6 +4,7 @@ import "@xterm/xterm/css/xterm.css";
 import { createPortal } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { toast } from "../toast";
+import { portalRoot } from "../portal";
 
 /** Icon paths (24px grid, stroked) for the context menu. */
 const ICONS = {
@@ -210,7 +211,7 @@ export function ShellPane({ deviceId }: Props) {
             {item("reset", "Reset terminal", "", () => termRef.current?.reset())}
             {item("reconnect", "Reconnect", "", () => setAttempt((n) => n + 1))}
           </div>,
-          document.body,
+          portalRoot(),
         )}
     </div>
   );

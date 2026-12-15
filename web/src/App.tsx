@@ -1,4 +1,5 @@
 import type { JSX } from "preact";
+import { createPortal } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
   AppAdminDialog,
@@ -405,6 +406,11 @@ const MENU_ICONS: Record<string, JSX.Element> = {
   ),
 };
 
+/** Render into `target` when set (the fullscreen element), else in place. */
+function MaybePortal({ target, children }: { target: Element | null; children: JSX.Element }) {
+  return target ? createPortal(children, target) : children;
+}
+
 /** A 16px stroke icon for overflow-menu items. */
 /** A Material-style on/off switch for menu rows (the row is the button). */
 interface ReconnectResult {
@@ -660,6 +666,15 @@ export function App() {
   );
   const viewerActionsRef = useRef<ViewerActions | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  // In fullscreen only the stream is shown: the overflow menu then moves
+  // into it (top right), and so do the dialogs opened from it.
+  const [fsEl, setFsEl] = useState<Element | null>(null);
+  useEffect(() => {
+    const on = () => setFsEl(document.fullscreenElement?.classList.contains("viewer-wrap") ? document.fullscreenElement : null);
+    document.addEventListener("fullscreenchange", on);
+    return () => document.removeEventListener("fullscreenchange", on);
+  }, []);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -1246,7 +1261,8 @@ export function App() {
                 >
                   <MenuIcon name="search" />
                 </button>
-                <div class="menu-wrap" ref={menuRef}>
+                <MaybePortal target={fsEl}>
+                <div class={fsEl ? "menu-wrap fs-menu" : "menu-wrap"} ref={menuRef}>
                   <button
                     class="btn icon-only"
                     title="Device actions"
@@ -1462,6 +1478,7 @@ export function App() {
                     </div>
                   )}
                 </div>
+                </MaybePortal>
               </div>
             </header>
 
@@ -1730,25 +1747,29 @@ export function App() {
           </div>
         )}
       </main>
-      {showConnect && <ConnectModal onClose={() => setShowConnect(false)} />}
-      {showPalette && (
-        <CommandPalette entries={paletteEntries()} onClose={() => setShowPalette(false)} />
-      )}
-      {infoFor && devices.find((d) => d.id === infoFor) && (
-        <DeviceInfo
-          deviceId={infoFor}
-          deviceLabel={devices.find((d) => d.id === infoFor)!.label}
-          avatar={<DeviceAvatar device={devices.find((d) => d.id === infoFor)!} />}
-          onClose={() => setInfoFor(null)}
-        />
-      )}
-      {showNotify && selected && (
-        <NotifySettings
-          deviceId={selected.id}
-          deviceLabel={selected.label}
-          onClose={() => setShowNotify(false)}
-        />
-      )}
+      <MaybePortal target={fsEl}>
+        <>
+          {showConnect && <ConnectModal onClose={() => setShowConnect(false)} />}
+          {showPalette && (
+            <CommandPalette entries={paletteEntries()} onClose={() => setShowPalette(false)} />
+          )}
+          {infoFor && devices.find((d) => d.id === infoFor) && (
+            <DeviceInfo
+              deviceId={infoFor}
+              deviceLabel={devices.find((d) => d.id === infoFor)!.label}
+              avatar={<DeviceAvatar device={devices.find((d) => d.id === infoFor)!} />}
+              onClose={() => setInfoFor(null)}
+            />
+          )}
+          {showNotify && selected && (
+            <NotifySettings
+              deviceId={selected.id}
+              deviceLabel={selected.label}
+              onClose={() => setShowNotify(false)}
+            />
+          )}
+        </>
+      </MaybePortal>
     </div>
   );
 }

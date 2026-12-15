@@ -5,6 +5,7 @@ import { done as toastDone, toast, ToastIcon, useToastSink } from "../toast";
 import { BarIcon, FloatIcon, FloatingNav, NavStyle, loadNavStyle, saveNavStyle } from "./FloatingNav";
 import { NotifyToggle } from "./NotifyToggle";
 import { loadStatsForNerds, saveStatsForNerds, StatsForNerds } from "./StatsForNerds";
+import { portalRoot } from "../portal";
 
 /** What the stream is asked for (the "Stats for nerds" overlay shows both). */
 const REQUESTED_FPS = 60;
@@ -855,7 +856,7 @@ export function ScrcpyViewer({
               ),
             )}
           </div>,
-          document.body,
+          portalRoot(),
         )}
       {floating && (
         <FloatingNav>
