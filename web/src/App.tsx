@@ -147,7 +147,7 @@ interface RemoteApp {
   has_icon: boolean;
 }
 
-const TABS: { id: Tab; label: string; icon: JSX.Element }[] = [
+const TABS: PickerOption<Tab>[] = [
   {
     id: "screen",
     label: "Screen",
@@ -185,8 +185,26 @@ const TABS: { id: Tab; label: string; icon: JSX.Element }[] = [
   },
 ];
 
-/** The device view's tabs as a dropdown: the current one, the rest on tap. */
-function TabPicker({ tab, onSelect }: { tab: Tab; onSelect: (t: Tab) => void }) {
+interface PickerOption<T extends string> {
+  id: T;
+  label: string;
+  icon: JSX.Element;
+}
+
+/** A dropdown button: shows the current option, lists all of them on tap. */
+function Picker<T extends string>({
+  value,
+  options,
+  onSelect,
+  title,
+  class: cls,
+}: {
+  value: T;
+  options: PickerOption<T>[];
+  onSelect: (v: T) => void;
+  title?: string;
+  class?: string;
+}) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -197,30 +215,37 @@ function TabPicker({ tab, onSelect }: { tab: Tab; onSelect: (t: Tab) => void }) 
     document.addEventListener("pointerdown", close);
     return () => document.removeEventListener("pointerdown", close);
   }, [open]);
-  const current = TABS.find((t) => t.id === tab) ?? TABS[0];
+  const current = options.find((o) => o.id === value) ?? options[0];
   return (
-    <div class="menu-wrap tab-picker" ref={ref}>
-      <button class="btn tab-picker-btn" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+    <div class={cls ? `menu-wrap picker ${cls}` : "menu-wrap picker"} ref={ref}>
+      <button
+        class="btn picker-btn"
+        title={title}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+      >
         {current.icon}
         <span>{current.label}</span>
-        <svg class="tab-picker-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg>
+        <svg class="picker-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg>
       </button>
       {open && (
-        <div class="menu-dropdown tab-picker-menu" role="menu">
-          {TABS.map((t) => (
+        <div class="menu-dropdown picker-menu" role="menu">
+          {title && <div class="menu-label">{title}</div>}
+          {options.map((o) => (
             <button
-              key={t.id}
+              key={o.id}
               role="menuitemradio"
-              aria-checked={t.id === tab}
-              class={t.id === tab ? "menu-item active" : "menu-item"}
+              aria-checked={o.id === value}
+              class={o.id === value ? "menu-item active" : "menu-item"}
               onClick={() => {
-                onSelect(t.id);
+                onSelect(o.id);
                 setOpen(false);
               }}
             >
               <span class="menu-item-icon">
-                {t.icon}
-                {t.label}
+                {o.icon}
+                {o.label}
               </span>
             </button>
           ))}
@@ -733,8 +758,9 @@ export function App() {
                     <line x1="9" y1="3" x2="9" y2="21" />
                   </svg>
                 </button>
-                <TabPicker
-                  tab={tab}
+                <Picker
+                  value={tab}
+                  options={TABS}
                   onSelect={(t) => {
                     setTab(t);
                     if (t === "screen" || t === "shell") setActiveRemoteApp(null);
@@ -760,23 +786,23 @@ export function App() {
                       {/* On phones the transport switch lives here, not in the toolbar. */}
                       {selected.online && selected.transports && selected.transports.length > 1 && (
                         <div class="menu-transport">
-                          <div class="menu-label">ADB transport</div>
-                          {selected.transports.map((t) => (
-                            <button
-                              key={t}
-                              class="menu-item"
-                              onClick={() => {
-                                void switchTransport(selected.id, t);
-                                setMenuOpen(false);
-                              }}
-                            >
-                              <span class="menu-item-icon">
-                                <TransportIcon kind={t} />
-                                {t}
-                              </span>
-                              {selected.transport === t && <span class="menu-pill on">Active</span>}
-                            </button>
-                          ))}
+                          <div class="menu-row">
+                            <span class="menu-label">ADB transport</span>
+                            <div class="segmented menu-seg">
+                              {selected.transports.map((t) => (
+                                <button
+                                  key={t}
+                                  class={selected.transport === t ? "seg-btn active" : "seg-btn"}
+                                  onClick={() => {
+                                    if (selected.transport !== t) void switchTransport(selected.id, t);
+                                  }}
+                                >
+                                  <TransportIcon kind={t} />
+                                  <span>{t.toUpperCase()}</span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
                           <div class="menu-sep" />
                         </div>
                       )}
@@ -982,28 +1008,22 @@ export function App() {
                       value={appFilter}
                       onInput={(e) => setAppFilter((e.target as HTMLInputElement).value)}
                     />
-                    <div class="segmented" title="Target display size for remote apps">
-                      {(
+                    <Picker
+                      value={displayPreset}
+                      title="Display size for opened apps"
+                      options={(
                         [
                           ["phone", "Phone"],
                           ["tablet", "Tablet"],
                           ["window", "Window"],
                           ["device", "Device screen"],
                         ] as const
-                      ).map(([val, label]) => (
-                        <button
-                          key={val}
-                          class={displayPreset === val ? "seg-btn active" : "seg-btn"}
-                          onClick={() => {
-                            setDisplayPreset(val);
-                            localStorage.setItem("adbhub.displayPreset", val);
-                          }}
-                        >
-                          <PresetIcon preset={val} />
-                          <span>{label}</span>
-                        </button>
-                      ))}
-                    </div>
+                      ).map(([id, label]) => ({ id, label, icon: <PresetIcon preset={id} /> }))}
+                      onSelect={(val) => {
+                        setDisplayPreset(val);
+                        localStorage.setItem("adbhub.displayPreset", val);
+                      }}
+                    />
                     <button
                       class="btn"
                       disabled={appsLoading}
@@ -1019,7 +1039,8 @@ export function App() {
                         setSelectedApps(new Set());
                       }}
                     >
-                      Select
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m8 12 3 3 5-6"/></svg>
+                      <span>{selectMode ? "Done" : "Select"}</span>
                     </button>
                     <span class="apps-count">{filteredApps.length} apps</span>
                   </div>

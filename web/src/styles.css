@@ -582,17 +582,17 @@ input:focus-visible {
   }
 }
 
-.tab-picker-btn {
+.picker-btn {
   gap: 8px;
   font-weight: 600;
 }
 
-.tab-picker-chevron {
+.picker-chevron {
   color: var(--muted);
   margin-left: 2px;
 }
 
-.tab-picker-menu {
+.picker-menu {
   left: 0;
   right: auto;
   min-width: 190px;
@@ -605,6 +605,23 @@ input:focus-visible {
 
 .menu-item.active .menu-item-icon svg {
   color: var(--accent);
+}
+
+.menu-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 6px 6px 10px;
+}
+
+.menu-row .menu-label {
+  padding: 0;
+}
+
+.menu-seg .seg-btn {
+  padding: 4px 10px;
+  font-size: 0.78rem;
 }
 
 .menu-sep {
