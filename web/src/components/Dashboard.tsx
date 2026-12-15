@@ -29,6 +29,7 @@ interface Props {
   onReconnect: (id: string, label: string) => void;
   onPair: () => void;
   onSearch: () => void;
+  onFiles: () => void;
   renderTransport: (kind: string) => JSX.Element;
 }
 
@@ -79,6 +80,7 @@ const ICONS = {
   ),
   refresh: <path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5" />,
   plus: <path d="M12 5v14M5 12h14" />,
+  folder: <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />,
   search: (
     <>
       <circle cx="11" cy="11" r="7" />
@@ -443,6 +445,7 @@ export function Dashboard({
   onReconnect,
   onPair,
   onSearch,
+  onFiles,
   renderTransport,
 }: Props) {
   const [visible, setVisible] = useState(!document.hidden);
@@ -488,6 +491,10 @@ export function Dashboard({
             <button class="btn dash-pair" onClick={onPair}>
               <Icon name="plus" />
               Connect or pair
+            </button>
+            <button class="btn" onClick={onFiles} title="Browse the files of all devices">
+              <Icon name="folder" />
+              Files
             </button>
           </div>
           {devices.length === 0 ? (

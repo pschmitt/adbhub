@@ -32,6 +32,7 @@ use crate::scrcpy::{self, ControlEvent, ScrcpyOptions};
 
 mod apps_admin;
 mod device_info;
+mod files;
 mod glance;
 
 #[derive(Embed)]
@@ -135,6 +136,15 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/api/devices/{id}/info", get(device_info::device_info))
         .route("/api/devices/{id}/glance", get(glance::device_glance))
+        .route("/api/devices/{id}/files", get(files::list))
+        .route("/api/devices/{id}/files/roots", get(files::roots))
+        .route("/api/devices/{id}/files/download", get(files::download))
+        .route("/api/devices/{id}/files/upload", post(files::upload))
+        .route("/api/devices/{id}/files/mkdir", post(files::mkdir))
+        .route("/api/devices/{id}/files/rename", post(files::rename))
+        .route("/api/devices/{id}/files/delete", post(files::delete))
+        .route("/api/devices/{id}/storage", get(files::storage))
+        .route("/api/files/copy", post(files::copy))
         .route(
             "/api/devices/{id}/screenshot",
             get(glance::device_screenshot),

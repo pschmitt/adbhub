@@ -231,6 +231,67 @@ impl AdbClient {
         }
         Ok(())
     }
+
+    /// Push a stream of chunks to `remote_path` via the `sync:` protocol
+    /// without holding the file in memory. Returns the bytes written.
+    pub async fn push_stream<S>(&self, serial: &str, remote_path: &str, mut data: S) -> Result<u64>
+    where
+        S: futures_util::Stream<Item = std::io::Result<bytes::Bytes>> + Unpin,
+    {
+        use futures_util::StreamExt;
+        let mut stream = self.open_device_service(serial, "sync:").await?;
+        let spec = format!("{remote_path},0660");
+        stream.write_all(b"SEND").await?;
+        stream.write_all(&(spec.len() as u32).to_le_bytes()).await?;
+        stream.write_all(spec.as_bytes()).await?;
+
+        const CHUNK: usize = 64 * 1024;
+        let mut total = 0u64;
+        let mut failed = None;
+        'outer: while let Some(item) = data.next().await {
+            let bytes = item?;
+            for chunk in bytes.chunks(CHUNK) {
+                let mut frame = Vec::with_capacity(chunk.len() + 8);
+                frame.extend_from_slice(b"DATA");
+                frame.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+                frame.extend_from_slice(chunk);
+                if let Err(err) = stream.write_all(&frame).await {
+                    failed = Some(err);
+                    break 'outer;
+                }
+                total += chunk.len() as u64;
+            }
+        }
+        if failed.is_none() {
+            let mtime = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs() as u32;
+            let mut done = b"DONE".to_vec();
+            done.extend_from_slice(&mtime.to_le_bytes());
+            if let Err(err) = stream.write_all(&done).await {
+                failed = Some(err);
+            }
+        }
+
+        // The device reports a failure (read-only path, no space) in its reply,
+        // possibly after it already closed the stream under our writes.
+        let mut resp = [0u8; 8];
+        match stream.read_exact(&mut resp).await {
+            Ok(_) if &resp[..4] == b"OKAY" && failed.is_none() => Ok(total),
+            Ok(_) => {
+                let msg_len = u32::from_le_bytes([resp[4], resp[5], resp[6], resp[7]]) as usize;
+                let mut msg = vec![0u8; msg_len.min(4096)];
+                if !msg.is_empty() {
+                    let _ = stream.read_exact(&mut msg).await;
+                }
+                Err(AdbError::Rejected(
+                    String::from_utf8_lossy(&msg).into_owned(),
+                ))
+            }
+            Err(err) => Err(failed.unwrap_or(err).into()),
+        }
+    }
 }
 
 async fn write_smart_msg(stream: &mut TcpStream, msg: &str) -> Result<()> {

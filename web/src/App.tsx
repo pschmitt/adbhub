@@ -8,6 +8,7 @@ import {
 } from "./components/AppAdmin";
 import { CommandPalette, PaletteEntry } from "./components/CommandPalette";
 import { Dashboard } from "./components/Dashboard";
+import { DEFAULT_PATH, FileExplorer, FilesPage, FxIcon } from "./components/FileExplorer";
 import { DeviceInfo } from "./components/DeviceInfo";
 import { DeclaroidPanel } from "./components/DeclaroidPanel";
 import { InstallSheet } from "./components/InstallSheet";
@@ -185,6 +186,11 @@ const TABS: PickerOption<Tab>[] = [
     icon: (
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
     ),
+  },
+  {
+    id: "files",
+    label: "Files",
+    icon: <FxIcon name="folder" />,
   },
   {
     id: "declaroid",
@@ -457,7 +463,7 @@ function BrandLogo({ state, class: cls }: { state: BackendState; class?: string 
   );
 }
 
-type Tab = "screen" | "apps" | "shell" | "declaroid" | "settings";
+type Tab = "screen" | "apps" | "shell" | "files" | "declaroid" | "settings";
 
 function parseRemoteAppRoute(): { device: string; pkg: string } | null {
   const m = window.location.pathname.match(/^\/app\/([^/]+)\/([^/]+)\/?$/);
@@ -465,15 +471,44 @@ function parseRemoteAppRoute(): { device: string; pkg: string } | null {
   return { device: decodeURIComponent(m[1]), pkg: decodeURIComponent(m[2]) };
 }
 
-/** `/device/<id>[/<tab>]`, or `/device/<id>/apps/<pkg>` for an opened remote app. */
-function parseDeviceRoute(): { device: string; tab: Tab; app: string | null } | null {
+/** Path segments after a route prefix: absent is the default folder, empty is `/`. */
+function decodeFilesPath(rest: string | undefined): string {
+  if (rest === undefined) return DEFAULT_PATH;
+  return `/${rest.split("/").filter(Boolean).map(decodeURIComponent).join("/")}`;
+}
+
+function encodeFilesPath(path: string): string {
+  const segs = path.split("/").filter(Boolean).map(encodeURIComponent);
+  return segs.length ? `/${segs.join("/")}` : "/";
+}
+
+/** `/device/<id>[/<tab>]`, `/device/<id>/apps/<pkg>` or `/device/<id>/files/<path>`. */
+function parseDeviceRoute(): { device: string; tab: Tab; app: string | null; filesPath: string } | null {
+  const f = window.location.pathname.match(/^\/device\/([^/]+)\/files(?:\/(.*))?$/);
+  if (f) {
+    return { device: decodeURIComponent(f[1]), tab: "files", app: null, filesPath: decodeFilesPath(f[2]) };
+  }
   const m = window.location.pathname.match(
     /^\/device\/([^/]+)(?:\/(screen|apps|shell|declaroid|settings)(?:\/([^/]+))?)?\/?$/,
   );
   if (!m) return null;
   const tab = (m[2] as Tab | undefined) ?? "screen";
   const app = tab === "apps" && m[3] ? decodeURIComponent(m[3]) : null;
-  return { device: decodeURIComponent(m[1]), tab, app };
+  return { device: decodeURIComponent(m[1]), tab, app, filesPath: DEFAULT_PATH };
+}
+
+/** The global file explorer: `/files` (drives) or `/files/<device>[/<path>]`. */
+function parseFilesRoute(): { device: string | null; path: string } | null {
+  const m = window.location.pathname.match(/^\/files(?:\/([^/]+)(?:\/(.*))?)?$/);
+  if (!m) return null;
+  return {
+    device: m[1] ? decodeURIComponent(m[1]) : null,
+    path: m[1] ? decodeFilesPath(m[2]) : DEFAULT_PATH,
+  };
+}
+
+function filesRoutePath(device: string | null, path: string): string {
+  return device ? `/files/${encodeURIComponent(device)}${encodeFilesPath(path)}` : "/files";
 }
 
 /** `/` and `/dashboard` are the dashboard; deep links select a device. */
@@ -481,7 +516,8 @@ function isDashboardPath(): boolean {
   return /^\/(dashboard)?\/?$/.test(window.location.pathname);
 }
 
-function routePath(device: string, tab: Tab, app: string | null): string {
+function routePath(device: string, tab: Tab, app: string | null, filesPath = DEFAULT_PATH): string {
+  if (tab === "files") return `/device/${encodeURIComponent(device)}/files${encodeFilesPath(filesPath)}`;
   const base = `/device/${encodeURIComponent(device)}/${tab}`;
   return app ? `${base}/${encodeURIComponent(app)}` : base;
 }
@@ -521,10 +557,28 @@ export function App() {
   if (remoteRoute) return <RemoteAppPage device={remoteRoute.device} pkg={remoteRoute.pkg} />;
 
   const initialRoute = parseDeviceRoute();
+  const initialFiles = initialRoute ? null : parseFilesRoute();
   const [devices, setDevices] = useState<DeviceView[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(initialRoute?.device ?? null);
   // The dashboard is the landing view unless the URL selects a device.
   const [dashboard, setDashboard] = useState(!initialRoute);
+  // The global file explorer takes the dashboard's place (`dashboard` stays
+  // true); `gf` is its device ("drive") and folder.
+  const [globalFiles, setGlobalFiles] = useState(initialFiles !== null);
+  const [gf, setGf] = useState<{ device: string | null; path: string }>(
+    initialFiles ?? { device: null, path: DEFAULT_PATH },
+  );
+  // The folder shown by the per-device Files tab.
+  const [devPath, setDevPath] = useState(initialRoute?.filesPath ?? DEFAULT_PATH);
+  const showDashboard = () => {
+    setGlobalFiles(false);
+    setDashboard(true);
+  };
+  const showGlobalFiles = (device: string | null = null, path = DEFAULT_PATH) => {
+    setGf({ device, path });
+    setGlobalFiles(true);
+    setDashboard(true);
+  };
   const [tab, setTab] = useState<Tab>(initialRoute?.tab ?? "screen");
   // App list and the device it belongs to: never show one device's apps
   // (and request their icons) while another device is selected.
@@ -729,31 +783,38 @@ export function App() {
   // on the same view. Opening an app pushes a history entry (Back closes it).
   useEffect(() => {
     if (dashboard) {
-      if (window.location.pathname !== "/dashboard") {
+      const target = globalFiles ? filesRoutePath(gf.device, gf.path) : "/dashboard";
+      if (window.location.pathname !== target) {
         // The bare `/` start URL is replaced; later visits push, so Back works.
-        if (window.location.pathname === "/") window.history.replaceState(null, "", "/dashboard");
-        else window.history.pushState(null, "", "/dashboard");
+        if (window.location.pathname === "/") window.history.replaceState(null, "", target);
+        else window.history.pushState(null, "", target);
       }
     } else if (selectedId) {
       const targetPath = activeRemoteApp
         ? routePath(selectedId, "apps", activeRemoteApp)
-        : routePath(selectedId, tab, null);
+        : routePath(selectedId, tab, null, devPath);
       if (window.location.pathname !== targetPath) {
         const opening = (activeRemoteApp && !parseDeviceRoute()?.app) || !parseDeviceRoute();
         if (opening) window.history.pushState(null, "", targetPath);
         else window.history.replaceState(null, "", targetPath);
       }
     }
-  }, [dashboard, selectedId, tab, activeRemoteApp]);
+  }, [dashboard, globalFiles, gf, devPath, selectedId, tab, activeRemoteApp]);
 
   useEffect(() => {
     const onPop = () => {
       const route = parseDeviceRoute();
       if (!route) {
-        if (isDashboardPath()) setDashboard(true);
+        const files = parseFilesRoute();
+        if (files) {
+          setGf(files);
+          setGlobalFiles(true);
+          setDashboard(true);
+        } else if (isDashboardPath()) showDashboard();
         return;
       }
       setDashboard(false);
+      setDevPath(route.filesPath);
       setSelectedId(route.device);
       setTab(route.tab);
       setActiveRemoteApp(route.app);
@@ -794,6 +855,7 @@ export function App() {
 
   const selectDevice = (id: string) => {
     setDashboard(false);
+    if (id !== selectedId) setDevPath(DEFAULT_PATH);
     setSelectedId(id);
     setActiveRemoteApp(null);
     setCmdStatus(null);
@@ -805,6 +867,11 @@ export function App() {
       }
     }
   };
+
+  // Leaving the dashboard also leaves the global file explorer.
+  useEffect(() => {
+    if (!dashboard) setGlobalFiles(false);
+  }, [dashboard]);
 
   const installable = useInstallable();
 
@@ -823,7 +890,16 @@ export function App() {
       keywords: "overview home devices grid",
       hint: dashboard ? "current" : undefined,
       icon: icon("dashboard"),
-      run: () => setDashboard(true),
+      run: showDashboard,
+    });
+    out.push({
+      id: "go:files",
+      section: "Go to",
+      label: "Files (all devices)",
+      keywords: "file explorer browse drives storage upload download",
+      hint: dashboard && globalFiles ? "current" : undefined,
+      icon: <FxIcon name="folder" />,
+      run: () => showGlobalFiles(),
     });
     const dev = selected;
     if (dev) {
@@ -983,8 +1059,8 @@ export function App() {
         </div>
         <div class="device-list">
           <button
-            class={dashboard ? "device-item active" : "device-item"}
-            onClick={() => setDashboard(true)}
+            class={dashboard && !globalFiles ? "device-item active" : "device-item"}
+            onClick={showDashboard}
           >
             <div class="device-avatar">
               <MenuIcon name="dashboard" />
@@ -995,6 +1071,20 @@ export function App() {
                 <span>
                   {devices.filter((d) => d.online).length}/{devices.length} online
                 </span>
+              </div>
+            </div>
+          </button>
+          <button
+            class={dashboard && globalFiles ? "device-item active" : "device-item"}
+            onClick={() => showGlobalFiles()}
+          >
+            <div class="device-avatar">
+              <FxIcon name="folder" />
+            </div>
+            <div class="device-info">
+              <span class="device-label">Files</span>
+              <div class="device-meta">
+                <span>Browse all devices</span>
               </div>
             </div>
           </button>
@@ -1056,11 +1146,18 @@ export function App() {
           + Pair
         </button>
         <button
-          class={dashboard ? "device-chip active" : "device-chip"}
-          onClick={() => setDashboard(true)}
+          class={dashboard && !globalFiles ? "device-chip active" : "device-chip"}
+          onClick={showDashboard}
         >
           <MenuIcon name="dashboard" />
           <span>Dashboard</span>
+        </button>
+        <button
+          class={dashboard && globalFiles ? "device-chip active" : "device-chip"}
+          onClick={() => showGlobalFiles()}
+        >
+          <FxIcon name="folder" size={14} />
+          <span>Files</span>
         </button>
         {devices.map((d) => (
           <button
@@ -1075,8 +1172,19 @@ export function App() {
       </div>
 
       <main class="main">
-        {dashboard ? (
+        {dashboard && globalFiles ? (
+          <FilesPage
+            devices={devices}
+            deviceId={gf.device}
+            path={gf.path}
+            sidebarOpen={sidebarOpen}
+            onToggleSidebar={toggleSidebar}
+            onSearch={() => setShowPalette(true)}
+            onNavigate={(device, path) => setGf({ device, path })}
+          />
+        ) : dashboard ? (
           <Dashboard
+            onFiles={() => showGlobalFiles()}
             devices={devices}
             backend={backend}
             sidebarOpen={sidebarOpen}
@@ -1383,6 +1491,14 @@ export function App() {
                 <ShellPane
                   key={`${selected.id}:${selected.transport}`}
                   deviceId={selected.id}
+                />
+              ) : tab === "files" ? (
+                <FileExplorer
+                  devices={devices}
+                  deviceId={selected.id}
+                  path={devPath}
+                  global={false}
+                  onNavigate={(_device, path) => setDevPath(path)}
                 />
               ) : tab === "settings" ? (
                 <SettingsPanel key={selected.id} deviceId={selected.id} />

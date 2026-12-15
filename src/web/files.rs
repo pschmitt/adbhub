@@ -1,0 +1,871 @@
+//! File explorer API: list, download, upload, mkdir, rename, delete and
+//! device-to-device copy, all through `exec:` services of the adb server
+//! (raw streams, no pty), so binary data is never mangled.
+
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Json;
+use axum::body::Body;
+use axum::extract::{Path, Query, State};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use bytes::Bytes;
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio::io::AsyncReadExt;
+use tokio::net::TcpStream;
+
+use super::AppState;
+
+const SCRIPT_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_DELETE_BATCH: usize = 500;
+
+/// A JSON error with a status code.
+pub struct ApiError(StatusCode, String);
+
+impl ApiError {
+    fn new(status: StatusCode, msg: impl Into<String>) -> Self {
+        Self(status, msg.into())
+    }
+    fn bad(msg: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, msg)
+    }
+    fn device(err: impl ToString) -> Self {
+        Self::new(StatusCode::BAD_GATEWAY, err.to_string())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+type ApiResult<T> = Result<T, ApiError>;
+
+// ---------------------------------------------------------------------------
+// Pure helpers
+// ---------------------------------------------------------------------------
+
+/// Quote a string for a POSIX shell (single quotes, `'` as `'\''`).
+pub fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// Lexically normalise an absolute device path: collapse `//` and `.`,
+/// resolve `..` (never above `/`). Symlinks are left alone.
+pub fn normalize_path(raw: &str) -> Result<String, &'static str> {
+    if raw.contains('\0') {
+        return Err("path contains a NUL byte");
+    }
+    if !raw.starts_with('/') {
+        return Err("path must be absolute");
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for c in raw.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            c => parts.push(c),
+        }
+    }
+    Ok(format!("/{}", parts.join("/")))
+}
+
+/// The directory containing `path` (`/` for top-level entries and `/`).
+pub fn parent_of(path: &str) -> String {
+    match path.rfind('/') {
+        Some(0) | None => "/".to_owned(),
+        Some(i) => path[..i].to_owned(),
+    }
+}
+
+pub fn base_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Join a directory and an entry name.
+pub fn join_path(dir: &str, name: &str) -> String {
+    if dir == "/" {
+        format!("/{name}")
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+/// A single path component usable as an upload or folder name.
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !name.contains('\0')
+}
+
+/// Paths that must never be deleted or renamed: the filesystem root, the
+/// top-level directories and the storage roots themselves.
+pub fn is_protected(path: &str) -> bool {
+    const ROOTS: [&str; 4] = [
+        "/storage/emulated/0",
+        "/storage/emulated",
+        "/storage/self/primary",
+        "/data/media/0",
+    ];
+    let comps = path.split('/').filter(|c| !c.is_empty()).count();
+    comps <= 1 || ROOTS.contains(&path) || (path.starts_with("/storage/") && comps <= 2)
+}
+
+fn ascii_fallback(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii() && !c.is_ascii_control() && !matches!(c, '"' | '\\' | '%') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn pct_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// A `Content-Disposition` value with an ASCII fallback and an RFC 5987 name.
+pub fn content_disposition(kind: &str, filename: &str) -> String {
+    format!(
+        "{kind}; filename=\"{}\"; filename*=UTF-8''{}",
+        ascii_fallback(filename),
+        pct_encode(filename)
+    )
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Entry {
+    pub name: String,
+    /// `file`, `dir`, `link` (not resolving to a directory) or `other`.
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub size: u64,
+    /// Seconds since the epoch.
+    pub mtime: u64,
+    /// Octal permission bits, e.g. `660`.
+    pub mode: String,
+    /// A symlink; for one that points at a directory `type` is `dir`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub link: bool,
+}
+
+/// Output of [`list_script`]: `stat` lines, `@@D`, then names of symlinks to dirs.
+pub fn parse_listing(out: &str) -> Vec<Entry> {
+    let (stats, links) = out.split_once("@@D\n").unwrap_or((out, ""));
+    let link_dirs: std::collections::HashSet<&str> = links.lines().collect();
+    let mut entries = Vec::new();
+    for line in stats.lines() {
+        let mut f = line.splitn(5, '|');
+        let (Some(ty), Some(size), Some(mtime), Some(mode), Some(name)) =
+            (f.next(), f.next(), f.next(), f.next(), f.next())
+        else {
+            continue;
+        };
+        if name.is_empty() || name.contains('/') {
+            continue;
+        }
+        let is_link = ty.starts_with("symbolic");
+        let kind = if ty.starts_with("directory") {
+            "dir"
+        } else if is_link {
+            if link_dirs.contains(name) {
+                "dir"
+            } else {
+                "link"
+            }
+        } else if ty.starts_with("regular") {
+            "file"
+        } else {
+            "other"
+        };
+        entries.push(Entry {
+            name: name.to_owned(),
+            kind,
+            size: size.parse().unwrap_or(0),
+            mtime: mtime.parse().unwrap_or(0),
+            mode: mode.to_owned(),
+            link: is_link,
+        });
+    }
+    entries.sort_by(|a, b| {
+        (a.kind != "dir")
+            .cmp(&(b.kind != "dir"))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    entries
+}
+
+fn list_script(dir: &str) -> String {
+    let d = shell_quote(dir);
+    format!(
+        "if [ ! -e {d} ]; then echo '@@ERR notfound'; exit 0; fi\n\
+         if [ ! -d {d} ]; then echo '@@ERR notdir'; exit 0; fi\n\
+         cd {d} 2>/dev/null && [ -r . ] || {{ echo '@@ERR denied'; exit 0; }}\n\
+         stat -c '%F|%s|%Y|%a|%n' -- * .[!.]* ..?* 2>/dev/null\n\
+         echo '@@D'\n\
+         for f in */ .[!.]*/ ..?*/; do [ -L \"${{f%/}}\" ] && echo \"${{f%/}}\"; done\n\
+         exit 0\n"
+    )
+}
+
+/// `(total, used, free)` bytes from the last line of `df -k`.
+pub fn parse_df_bytes(out: &str) -> Option<(u64, u64, u64)> {
+    let line = out.lines().rev().find(|l| !l.trim().is_empty())?;
+    let f: Vec<&str> = line.split_whitespace().collect();
+    let n = f.len();
+    if n < 6 {
+        return None;
+    }
+    let total = f[n - 5].parse::<u64>().ok()? * 1024;
+    let used = f[n - 4].parse::<u64>().ok()? * 1024;
+    let free = f[n - 3].parse::<u64>().ok()? * 1024;
+    Some((total, used, free))
+}
+
+/// Split the `@@rc=` trailer [`run`] appends.
+fn split_rc(out: &str) -> (String, i32) {
+    match out.rfind("@@rc=") {
+        Some(i) => {
+            let rc = out[i + 5..].trim().parse().unwrap_or(1);
+            (out[..i].to_owned(), rc)
+        }
+        None => (out.to_owned(), 1),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Device access
+// ---------------------------------------------------------------------------
+
+async fn serial_of(state: &AppState, id: &str) -> ApiResult<String> {
+    state
+        .registry
+        .resolve(id)
+        .await
+        .map(|d| d.serial)
+        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))
+}
+
+/// Run a shell script on the device; returns its output and exit status.
+async fn run(state: &AppState, serial: &str, script: &str) -> ApiResult<(String, i32)> {
+    let cmd = format!("exec:(\n{script}\n); echo \"@@rc=$?\"");
+    let fut = async {
+        let mut s = state
+            .registry
+            .adb()
+            .open_device_service(serial, &cmd)
+            .await?;
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).await?;
+        Ok::<_, crate::adb::AdbError>(out)
+    };
+    let out = tokio::time::timeout(SCRIPT_TIMEOUT, fut)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "device did not answer in time"))?
+        .map_err(ApiError::device)?;
+    Ok(split_rc(&String::from_utf8_lossy(&out)))
+}
+
+/// Run a script and turn a non-zero status into an error carrying its output.
+async fn run_ok(state: &AppState, serial: &str, script: &str) -> ApiResult<()> {
+    let (out, rc) = run(state, serial, script).await?;
+    if rc == 0 {
+        return Ok(());
+    }
+    let msg = out.trim();
+    Err(ApiError::new(
+        StatusCode::BAD_REQUEST,
+        if msg.is_empty() {
+            format!("command failed (status {rc})")
+        } else {
+            msg.to_owned()
+        },
+    ))
+}
+
+fn path_arg(raw: &str) -> ApiResult<String> {
+    normalize_path(raw).map_err(ApiError::bad)
+}
+
+fn name_arg(name: &str) -> ApiResult<&str> {
+    if valid_name(name) {
+        Ok(name)
+    } else {
+        Err(ApiError::bad("invalid file name"))
+    }
+}
+
+/// Stream the raw output of a device command (`cat`, `tar`).
+async fn stream_service(
+    state: &AppState,
+    serial: &str,
+    cmd: &str,
+) -> ApiResult<impl futures_util::Stream<Item = io::Result<Bytes>> + Unpin + use<>> {
+    let s = state
+        .registry
+        .adb()
+        .open_device_service(serial, cmd)
+        .await
+        .map_err(ApiError::device)?;
+    Ok(Box::pin(futures_util::stream::unfold(
+        s,
+        |mut s: TcpStream| async move {
+            let mut buf = vec![0u8; 64 * 1024];
+            match s.read(&mut buf).await {
+                Ok(0) => None,
+                Ok(n) => {
+                    buf.truncate(n);
+                    Some((Ok(Bytes::from(buf)), s))
+                }
+                Err(e) => Some((Err(e), s)),
+            }
+        },
+    )))
+}
+
+#[derive(Debug, PartialEq)]
+enum Kind {
+    File(u64),
+    Dir,
+}
+
+async fn stat_kind(state: &AppState, serial: &str, path: &str) -> ApiResult<Kind> {
+    let p = shell_quote(path);
+    let script = format!(
+        "if [ -d {p} ]; then echo dir; elif [ ! -e {p} ]; then echo notfound; \
+         elif [ -r {p} ] && [ -f {p} ]; then echo file; stat -L -c %s {p}; \
+         else echo denied; fi"
+    );
+    let (out, _) = run(state, serial, &script).await?;
+    let mut lines = out.lines().map(str::trim);
+    match lines.next() {
+        Some("dir") => Ok(Kind::Dir),
+        Some("file") => Ok(Kind::File(
+            lines.next().and_then(|s| s.parse().ok()).unwrap_or(0),
+        )),
+        Some("notfound") => Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "no such file or folder",
+        )),
+        _ => Err(ApiError::new(StatusCode::FORBIDDEN, "permission denied")),
+    }
+}
+
+async fn exists(state: &AppState, serial: &str, path: &str) -> ApiResult<bool> {
+    let (_, rc) = run(
+        state,
+        serial,
+        &format!("[ -e {0} ] || [ -L {0} ]", shell_quote(path)),
+    )
+    .await?;
+    Ok(rc == 0)
+}
+
+/// Write `data` as `dir/name`: into a hidden temp file first, then moved
+/// into place, so a failed transfer never leaves a truncated file behind.
+async fn put_stream<S>(
+    state: &AppState,
+    serial: &str,
+    dir: &str,
+    name: &str,
+    overwrite: bool,
+    data: S,
+) -> ApiResult<u64>
+where
+    S: futures_util::Stream<Item = io::Result<Bytes>> + Unpin,
+{
+    let dest = join_path(dir, name);
+    if !overwrite && exists(state, serial, &dest).await? {
+        return Err(ApiError::new(StatusCode::CONFLICT, "exists"));
+    }
+    let tmp = join_path(dir, &format!(".{name}.adbhub-part"));
+    match state.registry.adb().push_stream(serial, &tmp, data).await {
+        Ok(n) => {
+            let mv = format!("mv -f -- {} {}", shell_quote(&tmp), shell_quote(&dest));
+            if let Err(e) = run_ok(state, serial, &mv).await {
+                let _ = run(state, serial, &format!("rm -f -- {}", shell_quote(&tmp))).await;
+                return Err(e);
+            }
+            Ok(n)
+        }
+        Err(err) => {
+            let _ = run(state, serial, &format!("rm -f -- {}", shell_quote(&tmp))).await;
+            let msg = err.to_string();
+            let denied = msg.to_lowercase().contains("denied") || msg.contains("EACCES");
+            Err(ApiError::new(
+                if denied {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::BAD_GATEWAY
+                },
+                if denied {
+                    "permission denied".to_owned()
+                } else {
+                    msg
+                },
+            ))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Handlers
+// ---------------------------------------------------------------------------
+
+/// A query flag: `1`, `true` or `yes`.
+fn flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let v = Option::<String>::deserialize(d)?;
+    Ok(matches!(v.as_deref(), Some("1" | "true" | "yes")))
+}
+
+#[derive(Deserialize)]
+pub struct PathQuery {
+    pub path: Option<String>,
+    #[serde(default, deserialize_with = "flag")]
+    pub inline: bool,
+}
+
+pub async fn list(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(q): Query<PathQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let serial = serial_of(&state, &id).await?;
+    let path = path_arg(q.path.as_deref().unwrap_or("/sdcard"))?;
+    let (out, _) = run(&state, &serial, &list_script(&path)).await?;
+    if let Some(err) = out.trim().strip_prefix("@@ERR ") {
+        return Err(match err {
+            "notfound" => ApiError::new(StatusCode::NOT_FOUND, "no such folder"),
+            "notdir" => ApiError::bad("not a folder"),
+            _ => ApiError::new(StatusCode::FORBIDDEN, "permission denied"),
+        });
+    }
+    Ok(Json(json!({
+        "path": path,
+        "parent": (path != "/").then(|| parent_of(&path)),
+        "entries": parse_listing(&out),
+    })))
+}
+
+/// Internal storage, removable volumes and the filesystem root.
+pub async fn roots(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let serial = serial_of(&state, &id).await?;
+    let (out, _) = run(&state, &serial, "ls -1 /storage 2>/dev/null").await?;
+    let mut roots = vec![json!({ "id": "internal", "label": "Internal", "path": "/sdcard" })];
+    let mut n = 0;
+    for v in out.lines().map(str::trim).filter(|v| valid_name(v)) {
+        if v == "emulated" || v == "self" {
+            continue;
+        }
+        n += 1;
+        roots.push(json!({
+            "id": format!("vol:{v}"),
+            "label": if n == 1 { "SD card".to_owned() } else { format!("SD card {n}") },
+            "path": format!("/storage/{v}"),
+        }));
+    }
+    roots.push(json!({ "id": "root", "label": "Root", "path": "/" }));
+    Ok(Json(json!({ "roots": roots })))
+}
+
+/// Used and free space of the user storage, for the "drives" view.
+pub async fn storage(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let serial = serial_of(&state, &id).await?;
+    let (out, _) = run(
+        &state,
+        &serial,
+        "df -k /sdcard 2>/dev/null || df -k /data 2>/dev/null",
+    )
+    .await?;
+    let (total, used, free) = parse_df_bytes(&out)
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_GATEWAY, "no storage figures"))?;
+    Ok(Json(json!({ "total": total, "used": used, "free": free })))
+}
+
+/// Types a browser may render in place; everything else is a download.
+fn inline_ok(mime: &str) -> bool {
+    (mime.starts_with("image/") && mime != "image/svg+xml")
+        || mime.starts_with("video/")
+        || mime.starts_with("audio/")
+        || mime == "application/pdf"
+        || mime == "text/plain"
+}
+
+pub async fn download(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(q): Query<PathQuery>,
+) -> ApiResult<Response> {
+    let serial = serial_of(&state, &id).await?;
+    let path = path_arg(
+        q.path
+            .as_deref()
+            .ok_or_else(|| ApiError::bad("missing path"))?,
+    )?;
+    let name = base_name(&path);
+    let name = if name.is_empty() { "root" } else { name };
+    let mut resp = Response::builder()
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CONTENT_SECURITY_POLICY, "sandbox");
+    let body = match stat_kind(&state, &serial, &path).await? {
+        Kind::File(size) => {
+            let mime = mime_guess::from_path(name).first_or_octet_stream();
+            let inline = q.inline && inline_ok(mime.essence_str());
+            resp = resp
+                .header(
+                    header::CONTENT_TYPE,
+                    if inline {
+                        mime.essence_str()
+                    } else {
+                        "application/octet-stream"
+                    },
+                )
+                .header(
+                    header::CONTENT_DISPOSITION,
+                    content_disposition(if inline { "inline" } else { "attachment" }, name),
+                );
+            if size > 0 {
+                resp = resp.header(header::CONTENT_LENGTH, size);
+            }
+            stream_service(
+                &state,
+                &serial,
+                &format!("exec:cat -- {}", shell_quote(&path)),
+            )
+            .await?
+        }
+        Kind::Dir => {
+            resp = resp
+                .header(header::CONTENT_TYPE, "application/x-tar")
+                .header(
+                    header::CONTENT_DISPOSITION,
+                    content_disposition("attachment", &format!("{name}.tar")),
+                );
+            let cmd = format!(
+                "exec:tar -cf - -C {} {}",
+                shell_quote(&parent_of(&path)),
+                shell_quote(name)
+            );
+            stream_service(&state, &serial, &cmd).await?
+        }
+    };
+    resp.body(Body::from_stream(body))
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+#[derive(Deserialize)]
+pub struct UploadQuery {
+    pub path: String,
+    pub name: String,
+    #[serde(default, deserialize_with = "flag")]
+    pub overwrite: bool,
+}
+
+/// Raw request body → file `name` inside directory `path`.
+pub async fn upload(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(q): Query<UploadQuery>,
+    body: Body,
+) -> ApiResult<Json<serde_json::Value>> {
+    let serial = serial_of(&state, &id).await?;
+    let dir = path_arg(&q.path)?;
+    let name = name_arg(&q.name)?;
+    let data = body.into_data_stream().map(|r| r.map_err(io::Error::other));
+    let size = put_stream(&state, &serial, &dir, name, q.overwrite, data).await?;
+    Ok(Json(
+        json!({ "ok": true, "path": join_path(&dir, name), "size": size }),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct MkdirBody {
+    pub path: String,
+}
+
+pub async fn mkdir(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(b): Json<MkdirBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let serial = serial_of(&state, &id).await?;
+    let path = path_arg(&b.path)?;
+    name_arg(base_name(&path))?;
+    run_ok(&state, &serial, &format!("mkdir -- {}", shell_quote(&path))).await?;
+    Ok(Json(json!({ "ok": true, "path": path })))
+}
+
+#[derive(Deserialize)]
+pub struct RenameBody {
+    pub from: String,
+    pub to: String,
+}
+
+pub async fn rename(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(b): Json<RenameBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let serial = serial_of(&state, &id).await?;
+    let from = path_arg(&b.from)?;
+    let to = path_arg(&b.to)?;
+    name_arg(base_name(&to))?;
+    if is_protected(&from) || is_protected(&to) {
+        return Err(ApiError::bad("refusing to rename a storage root"));
+    }
+    if from == to {
+        return Ok(Json(json!({ "ok": true, "path": to })));
+    }
+    if exists(&state, &serial, &to).await? {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "a file with that name already exists",
+        ));
+    }
+    run_ok(
+        &state,
+        &serial,
+        &format!("mv -- {} {}", shell_quote(&from), shell_quote(&to)),
+    )
+    .await?;
+    Ok(Json(json!({ "ok": true, "path": to })))
+}
+
+#[derive(Deserialize)]
+pub struct DeleteBody {
+    pub paths: Vec<String>,
+    /// Required to remove non-empty folders; the UI sets it only after an
+    /// explicit confirmation.
+    #[serde(default)]
+    pub recursive: bool,
+}
+
+pub async fn delete(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(b): Json<DeleteBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let serial = serial_of(&state, &id).await?;
+    if b.paths.is_empty() || b.paths.len() > MAX_DELETE_BATCH {
+        return Err(ApiError::bad("between 1 and 500 paths expected"));
+    }
+    let mut results = Vec::new();
+    for raw in &b.paths {
+        let path = path_arg(raw)?;
+        if is_protected(&path) {
+            results.push(json!({ "path": path, "ok": false, "error": "protected path" }));
+            continue;
+        }
+        let p = shell_quote(&path);
+        let script = if b.recursive {
+            format!("rm -rf -- {p}")
+        } else {
+            format!("if [ -d {p} ] && [ ! -L {p} ]; then rmdir -- {p}; else rm -- {p}; fi")
+        };
+        let (out, rc) = run(&state, &serial, &script).await?;
+        results.push(if rc == 0 {
+            json!({ "path": path, "ok": true })
+        } else {
+            json!({ "path": path, "ok": false, "error": out.trim() })
+        });
+    }
+    Ok(Json(json!({ "results": results })))
+}
+
+#[derive(Deserialize)]
+pub struct CopyBody {
+    pub from_device: String,
+    pub from_path: String,
+    pub to_device: String,
+    pub to_dir: String,
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
+/// Copy one file from a device to another, streamed through the server.
+pub async fn copy(
+    State(state): State<Arc<AppState>>,
+    Json(b): Json<CopyBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let from_serial = serial_of(&state, &b.from_device).await?;
+    let to_serial = serial_of(&state, &b.to_device).await?;
+    let from = path_arg(&b.from_path)?;
+    let dir = path_arg(&b.to_dir)?;
+    let name = name_arg(base_name(&from))?;
+    match stat_kind(&state, &from_serial, &from).await? {
+        Kind::Dir => {
+            return Err(ApiError::bad(
+                "copying folders between devices is not supported",
+            ));
+        }
+        Kind::File(_) => {}
+    }
+    let data = stream_service(
+        &state,
+        &from_serial,
+        &format!("exec:cat -- {}", shell_quote(&from)),
+    )
+    .await?;
+    let size = put_stream(&state, &to_serial, &dir, name, b.overwrite, data).await?;
+    Ok(Json(
+        json!({ "ok": true, "path": join_path(&dir, name), "size": size }),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quoting() {
+        assert_eq!(shell_quote("a b"), "'a b'");
+        assert_eq!(shell_quote("it's"), r"'it'\''s'");
+        assert_eq!(
+            shell_quote("$(rm -rf /); `x` \"y\""),
+            "'$(rm -rf /); `x` \"y\"'"
+        );
+        assert_eq!(
+            shell_quote("Fotos \u{e4}\u{1f4f7}"),
+            "'Fotos \u{e4}\u{1f4f7}'"
+        );
+        assert_eq!(shell_quote(""), "''");
+    }
+
+    #[test]
+    fn normalising() {
+        assert_eq!(
+            normalize_path("/sdcard//Download/./x/../y/").unwrap(),
+            "/sdcard/Download/y"
+        );
+        assert_eq!(normalize_path("/../..").unwrap(), "/");
+        assert_eq!(normalize_path("/").unwrap(), "/");
+        assert!(normalize_path("sdcard").is_err());
+        assert!(normalize_path("/a\0b").is_err());
+        assert_eq!(parent_of("/sdcard/Download"), "/sdcard");
+        assert_eq!(parent_of("/sdcard"), "/");
+        assert_eq!(parent_of("/"), "/");
+        assert_eq!(join_path("/", "x"), "/x");
+        assert_eq!(join_path("/a", "x"), "/a/x");
+        assert_eq!(base_name("/a/b c"), "b c");
+    }
+
+    #[test]
+    fn names_and_protection() {
+        assert!(valid_name("a b.txt"));
+        assert!(!valid_name(""));
+        assert!(!valid_name(".."));
+        assert!(!valid_name("a/b"));
+        assert!(is_protected("/"));
+        assert!(is_protected("/sdcard"));
+        assert!(is_protected("/data"));
+        assert!(is_protected("/storage/emulated/0"));
+        assert!(is_protected("/storage/1234-ABCD"));
+        assert!(!is_protected("/sdcard/Download"));
+        assert!(!is_protected("/storage/1234-ABCD/DCIM"));
+        assert!(!is_protected("/storage/emulated/0/Download"));
+    }
+
+    #[test]
+    fn disposition() {
+        assert_eq!(
+            content_disposition("attachment", "report.pdf"),
+            "attachment; filename=\"report.pdf\"; filename*=UTF-8''report.pdf"
+        );
+        let v = content_disposition("attachment", "Bär \"x\" 100%.txt");
+        assert!(v.contains("filename=\"B_r _x_ 100_.txt\""), "{v}");
+        assert!(
+            v.contains("filename*=UTF-8''B%C3%A4r%20%22x%22%20100%25.txt"),
+            "{v}"
+        );
+    }
+
+    #[test]
+    fn listing() {
+        let out = "directory|4096|1700000000|771|DCIM\n\
+                   regular file|1234|1700000100|660|a|b.txt\n\
+                   symbolic link|10|1700000200|777|linkdir\n\
+                   symbolic link|10|1700000200|777|broken\n\
+                   regular empty file|0|1|660|.hidden\n\
+                   fifo|0|1|600|pipe\n\
+                   garbage line\n\
+                   @@D\nlinkdir\n";
+        let e = parse_listing(out);
+        let names: Vec<_> = e.iter().map(|x| (x.name.as_str(), x.kind)).collect();
+        assert_eq!(
+            names,
+            vec![
+                ("DCIM", "dir"),
+                ("linkdir", "dir"),
+                (".hidden", "file"),
+                ("a|b.txt", "file"),
+                ("broken", "link"),
+                ("pipe", "other"),
+            ]
+        );
+        assert!(e.iter().find(|x| x.name == "linkdir").unwrap().link);
+        assert_eq!(e.iter().find(|x| x.name == "a|b.txt").unwrap().size, 1234);
+        assert!(parse_listing("@@D\n").is_empty());
+    }
+
+    #[test]
+    fn query_flags() {
+        let q: UploadQuery = serde_urlencoded_like("path=/a&name=b&overwrite=1");
+        assert!(q.overwrite);
+        let q: UploadQuery = serde_urlencoded_like("path=/a&name=b");
+        assert!(!q.overwrite);
+        let q: PathQuery = serde_urlencoded_like("path=/a&inline=true");
+        assert!(q.inline);
+    }
+
+    fn serde_urlencoded_like<T: serde::de::DeserializeOwned>(qs: &str) -> T {
+        let uri: axum::http::Uri = format!("/x?{qs}").parse().unwrap();
+        Query::<T>::try_from_uri(&uri).unwrap().0
+    }
+
+    #[test]
+    fn rc_trailer() {
+        assert_eq!(split_rc("boom\n@@rc=1\n"), ("boom\n".to_owned(), 1));
+        assert_eq!(split_rc("@@rc=0\n"), (String::new(), 0));
+    }
+
+    #[test]
+    fn df() {
+        let out = "Filesystem 1K-blocks Used Available Use% Mounted on\n\
+                   /dev/fuse 1000 400 600 40% /storage/emulated\n";
+        assert_eq!(parse_df_bytes(out), Some((1_024_000, 409_600, 614_400)));
+        assert_eq!(parse_df_bytes("nope"), None);
+    }
+
+    #[test]
+    fn list_script_quotes_the_path() {
+        let s = list_script("/sdcard/it's");
+        assert!(s.contains(r"'/sdcard/it'\''s'"));
+    }
+}
