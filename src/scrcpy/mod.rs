@@ -17,6 +17,9 @@ pub struct ScrcpyOptions {
     pub bitrate: Option<u32>,
     pub fps: Option<u32>,
     pub stay_awake: Option<bool>,
+    /// Rotate the picture by 0/90/180/270 degrees and keep it there,
+    /// whatever the device's own rotation (scrcpy `capture_orientation=@N`).
+    pub orientation: Option<u16>,
     pub start_app: Option<String>,
     pub width: Option<u32>,
     pub height: Option<u32>,
@@ -270,6 +273,9 @@ pub async fn start_session(
     }
     if let Some(fps) = opts.fps {
         args.push(format!("max_fps={fps}"));
+    }
+    if let Some(deg @ (0 | 90 | 180 | 270)) = opts.orientation {
+        args.push(format!("capture_orientation=@{deg}"));
     }
     if opts.stay_awake.unwrap_or(true) {
         args.push("stay_awake=true".to_owned());

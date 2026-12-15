@@ -50,8 +50,10 @@
   pointer-events: none;
 }
 
-.app-menu {
+.menu-dropdown.app-menu {
   position: fixed;
+  width: max-content;
+  max-width: min(300px, calc(100vw - 16px));
   top: auto;
   right: auto;
   min-width: 190px;

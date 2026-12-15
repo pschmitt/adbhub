@@ -11,7 +11,14 @@ import { DeclaroidPanel } from "./components/DeclaroidPanel";
 import { ConnectModal } from "./components/ConnectModal";
 import { BellIcon } from "./components/NotifyToggle";
 import { NotifySettings } from "./components/NotifySettings";
-import { DisplayPreset, ScrcpyViewer, ViewerActions } from "./components/ScrcpyViewer";
+import {
+  DisplayPreset,
+  ORIENTATIONS,
+  Orientation,
+  ScrcpyViewer,
+  ViewerActions,
+  loadOrientation,
+} from "./components/ScrcpyViewer";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { ShellPane } from "./components/ShellPane";
 
@@ -461,6 +468,11 @@ export function App() {
     });
   const [menuOpen, setMenuOpen] = useState(false);
   const [cmdStatus, setCmdStatus] = useState<{ running: boolean; text: string } | null>(null);
+  const [orientation, setOrientationState] = useState<Orientation>(loadOrientation);
+  const setOrientation = (o: Orientation) => {
+    localStorage.setItem("adbhub.orientation", o);
+    setOrientationState(o);
+  };
   const [stayAwake, setStayAwake] = useState(
     () => localStorage.getItem("adbhub.stayAwake") !== "false",
   );
@@ -683,6 +695,9 @@ export function App() {
       const a = (id: string, label: string, ic: keyof typeof MENU_ICONS, run: () => void, hint?: string, keywords?: string) =>
         out.push({ id: `act:${id}`, section: `Actions · ${dev.label}`, label, icon: icon(ic), run, hint, keywords });
       a("rotate", "Rotate screen", "rotate", () => viewerActionsRef.current?.rotate(), undefined, "orientation landscape portrait");
+      for (const o of ORIENTATIONS) {
+        a(`orient:${o.id}`, o.id === "auto" ? "Orientation: follow the device" : `Orientation: fixed at ${o.label}`, "rotate", () => setOrientation(o.id), orientation === o.id ? "current" : undefined, "portrait landscape upside down rotate");
+      }
       a("awake", "Keep screen awake", "sun", toggleStayAwake, stayAwake ? "On" : "Off", "stay on");
       if (dev.can_unlock) {
         a("unlock", "Unlock device", "unlock", () => void viewerActionsRef.current?.unlock(), undefined, "pin password");
@@ -936,6 +951,20 @@ export function App() {
                           >
                             <span class="menu-item-icon"><MenuIcon name="rotate" />Rotate screen</span>
                           </button>
+                          <div class="menu-row" title="Turn the picture to a fixed orientation in this browser; Auto follows the device">
+                            <span class="menu-label">Orientation</span>
+                            <div class="segmented menu-seg">
+                              {ORIENTATIONS.map((o) => (
+                                <button
+                                  key={o.id}
+                                  class={orientation === o.id ? "seg-btn active" : "seg-btn"}
+                                  onClick={() => setOrientation(o.id)}
+                                >
+                                  {o.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
                           <button class="menu-item" onClick={toggleStayAwake}>
                             <span class="menu-item-icon"><MenuIcon name="sun" />Keep screen awake</span>
                             <span class={stayAwake ? "menu-pill on" : "menu-pill"}>
@@ -1095,6 +1124,7 @@ export function App() {
                   startApp={activeRemoteApp}
                   displayPreset={displayPreset}
                   stayAwake={stayAwake}
+                  orientation={orientation}
                   autoUnlock={autoUnlock}
                   autoResizeFs={autoResizeFs}
                   actionsRef={viewerActionsRef}
@@ -1106,6 +1136,7 @@ export function App() {
                   deviceId={selected.id}
                   displayPreset={screenVirtual ? displayPreset : "device"}
                   stayAwake={stayAwake}
+                  orientation={orientation}
                   autoUnlock={autoUnlock}
                   autoResizeFs={autoResizeFs}
                   actionsRef={viewerActionsRef}

@@ -459,6 +459,10 @@ input:focus-visible {
   text-align: left;
 }
 
+a.menu-item {
+  text-decoration: none;
+}
+
 .menu-item:hover:not(:disabled) {
   background: var(--surface-hover);
 }
@@ -609,6 +613,7 @@ input:focus-visible {
 
 .menu-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -1433,8 +1438,9 @@ input:focus-visible {
 }
 
 /* Shell context menu */
-.term-menu {
+.menu-dropdown.term-menu {
   position: fixed;
+  width: max-content;
   right: auto;
   min-width: 220px;
 }

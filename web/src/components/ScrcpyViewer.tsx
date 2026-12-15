@@ -3,6 +3,22 @@ import { createDecoder, VideoMeta } from "../scrcpy";
 import { BarIcon, FloatIcon, FloatingNav, NavStyle, loadNavStyle, saveNavStyle } from "./FloatingNav";
 import { NotifyToggle } from "./NotifyToggle";
 
+export type Orientation = "auto" | "0" | "90" | "180" | "270";
+
+export const ORIENTATIONS: { id: Orientation; label: string }[] = [
+  { id: "auto", label: "Auto" },
+  { id: "0", label: "0°" },
+  { id: "90", label: "90°" },
+  { id: "180", label: "180°" },
+  { id: "270", label: "270°" },
+];
+
+/** This browser's choice (a client-side setting). */
+export function loadOrientation(): Orientation {
+  const v = localStorage.getItem("adbhub.orientation");
+  return ORIENTATIONS.some((o) => o.id === v) ? (v as Orientation) : "auto";
+}
+
 export type DisplayPreset = "window" | "phone" | "tablet" | "device";
 
 export interface ViewerActions {
@@ -18,6 +34,8 @@ interface Props {
   displayPreset?: DisplayPreset;
   standalone?: boolean;
   stayAwake?: boolean;
+  /** Fixed picture orientation in degrees ("auto" follows the device). */
+  orientation?: Orientation;
   autoUnlock?: boolean;
   autoResizeFs?: boolean;
   actionsRef?: { current: ViewerActions | null };
@@ -34,6 +52,7 @@ export function ScrcpyViewer({
   displayPreset = "window",
   standalone = false,
   stayAwake: stayAwakeProp,
+  orientation: orientationProp,
   autoUnlock: autoUnlockProp,
   autoResizeFs: autoResizeFsProp,
   actionsRef,
@@ -60,6 +79,7 @@ export function ScrcpyViewer({
   const [unlocking, setUnlocking] = useState(false);
   const stayAwake =
     stayAwakeProp ?? localStorage.getItem("adbhub.stayAwake") !== "false";
+  const orientation = orientationProp ?? loadOrientation();
   const autoUnlock =
     autoUnlockProp ?? localStorage.getItem("adbhub.autoUnlock") !== "false";
   const autoResizeFs =
@@ -170,6 +190,7 @@ export function ScrcpyViewer({
     params.set("bitrate", "8000000");
     params.set("fps", "60");
     params.set("stay_awake", stayAwake ? "true" : "false");
+    if (orientation !== "auto") params.set("orientation", orientation);
     if (startApp) {
       params.set("start_app", startApp);
     }
@@ -236,7 +257,7 @@ export function ScrcpyViewer({
       decoder.close();
       wsRef.current = null;
     };
-  }, [deviceId, startApp, displayPreset, standalone, stayAwake, attempt, floating]);
+  }, [deviceId, startApp, displayPreset, standalone, stayAwake, orientation, attempt, floating]);
 
   const sendControl = (payload: object) => {
     const ws = wsRef.current;
