@@ -4,7 +4,11 @@ use std::process::Stdio;
 use anyhow::{Context, Result};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::mpsc;
+use tokio::sync::{OnceCell, mpsc};
+
+mod events;
+
+pub use events::{Plan, parse_event_line};
 
 #[derive(Debug, Clone, Copy)]
 pub enum DeclaroidAction {
@@ -13,12 +17,27 @@ pub enum DeclaroidAction {
     Apply { enforce: bool },
 }
 
+/// Whether the installed declaroid knows `--json` (JSON Lines events). Probed once
+/// per process from `declaroid --help`: older builds reject the flag.
+pub async fn supports_json(bin: &str) -> bool {
+    static CACHE: OnceCell<bool> = OnceCell::const_new();
+    *CACHE
+        .get_or_init(|| async {
+            match Command::new(bin).arg("--help").output().await {
+                Ok(out) => String::from_utf8_lossy(&out.stdout).contains("--json"),
+                Err(_) => false,
+            }
+        })
+        .await
+}
+
 /// Spawn `declaroid` for `serial` and stream stdout/stderr lines over an mpsc channel.
 pub fn spawn_declaroid(
     bin: &str,
     config_path: Option<&Path>,
     serial: &str,
     action: DeclaroidAction,
+    json: bool,
 ) -> Result<mpsc::Receiver<String>> {
     let mut cmd = Command::new(bin);
     cmd.env("CLICOLOR_FORCE", "1").env("FORCE_COLOR", "1");
@@ -38,6 +57,9 @@ pub fn spawn_declaroid(
                 cmd.arg("--enforce");
             }
         }
+    }
+    if json {
+        cmd.arg("--json");
     }
     cmd.arg("-d").arg(serial);
     if let Some(cfg) = config_path {

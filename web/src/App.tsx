@@ -1,6 +1,5 @@
 import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { AnsiText } from "./ansi";
 import {
   AppAdminDialog,
   AppTileMenu,
@@ -8,6 +7,7 @@ import {
   type AdminRequest,
 } from "./components/AppAdmin";
 import { CommandPalette, PaletteEntry } from "./components/CommandPalette";
+import { DeclaroidPanel } from "./components/DeclaroidPanel";
 import { ConnectModal } from "./components/ConnectModal";
 import { BellIcon } from "./components/NotifyToggle";
 import { NotifySettings } from "./components/NotifySettings";
@@ -438,8 +438,6 @@ export function App() {
     () => (localStorage.getItem("adbhub.displayPreset") as DisplayPreset) || "phone",
   );
   const [screenVirtual, setScreenVirtual] = useState(false);
-  const [declaroidLogsByDevice, setDeclaroidLogsByDevice] = useState<Record<string, string>>({});
-  const [declaroidRunning, setDeclaroidRunning] = useState(false);
   const [showConnect, setShowConnect] = useState(false);
   const [showNotify, setShowNotify] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
@@ -623,55 +621,6 @@ export function App() {
       loadApps(selected.id, false);
     }
   }, [tab, selected?.id, selected?.online]);
-
-  const runDeclaroid = async (
-    action: "diff" | "diff-full" | "modules" | "apply" | "apply-enforce",
-  ) => {
-    if (!selected) return;
-    const devId = selected.id;
-    setDeclaroidRunning(true);
-    setDeclaroidLogsByDevice((prev) => ({ ...prev, [devId]: "" }));
-    const id = encodeURIComponent(devId);
-    const [url, method] =
-      action === "apply"
-        ? [`/api/devices/${id}/declaroid/apply?enforce=false`, "POST"]
-        : action === "apply-enforce"
-          ? [`/api/devices/${id}/declaroid/apply?enforce=true`, "POST"]
-          : action === "modules"
-            ? [`/api/devices/${id}/declaroid/modules`, "GET"]
-            : action === "diff-full"
-              ? [`/api/devices/${id}/declaroid/diff?full=true`, "GET"]
-              : [`/api/devices/${id}/declaroid/diff`, "GET"];
-    try {
-      const res = await fetch(url, { method });
-      if (!res.body) return;
-      const reader = res.body.getReader();
-      const dec = new TextDecoder();
-      let buf = "";
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
-        let idx: number;
-        while ((idx = buf.indexOf("\n")) !== -1) {
-          const line = buf.slice(0, idx).replace(/\r$/, "");
-          buf = buf.slice(idx + 1);
-          if (line.startsWith("data: ")) {
-            const payload = line.slice(6);
-            const append = payload.startsWith("__EXIT__:")
-              ? `\n[exit ${payload.slice(9)}]\n`
-              : `${payload}\n`;
-            setDeclaroidLogsByDevice((prev) => ({
-              ...prev,
-              [devId]: (prev[devId] ?? "") + append,
-            }));
-          }
-        }
-      }
-    } finally {
-      setDeclaroidRunning(false);
-    }
-  };
 
   const runDeviceCommand = async (deviceId: string, cmd: DeviceCommandView) => {
     setCmdStatus({ running: true, text: `Running "${cmd.label}"...` });
@@ -1313,52 +1262,12 @@ export function App() {
                   />
                 </div>
               ) : (
-                <div class="declaroid-wrap">
-                  <div class="declaroid-bar">
-                    <button
-                      class="btn primary"
-                      disabled={declaroidRunning}
-                      onClick={() => void runDeclaroid("diff")}
-                    >
-                      Diff
-                    </button>
-                    <button
-                      class="btn"
-                      disabled={declaroidRunning}
-                      onClick={() => void runDeclaroid("diff-full")}
-                    >
-                      Diff (full)
-                    </button>
-                    <button
-                      class="btn"
-                      disabled={declaroidRunning}
-                      onClick={() => void runDeclaroid("modules")}
-                    >
-                      Modules
-                    </button>
-                    <button
-                      class="btn"
-                      disabled={declaroidRunning}
-                      onClick={() => void runDeclaroid("apply")}
-                    >
-                      Apply
-                    </button>
-                    <button
-                      class="btn"
-                      disabled={declaroidRunning}
-                      onClick={() => void runDeclaroid("apply-enforce")}
-                    >
-                      Apply --enforce
-                    </button>
-                  </div>
-                  <pre class="term-box">
-                    {declaroidLogsByDevice[selected.id] ? (
-                      <AnsiText text={declaroidLogsByDevice[selected.id]} />
-                    ) : (
-                      `Select an action to run declaroid for ${selected.label}.`
-                    )}
-                  </pre>
-                </div>
+                <DeclaroidPanel
+                  key={selected.id}
+                  deviceId={selected.id}
+                  deviceLabel={selected.label}
+                  online={selected.online}
+                />
               )}
             </section>
           </>

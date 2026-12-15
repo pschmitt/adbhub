@@ -89,6 +89,8 @@ impl HubClient {
                         }
                     } else if let Some(err) = data.strip_prefix("__ERROR__:") {
                         anyhow::bail!("declaroid error: {err}");
+                    } else if data.starts_with("__MODE__:") {
+                        // Stream mode marker for the web UI; nothing to print.
                     } else {
                         println!("{data}");
                     }

@@ -26,7 +26,7 @@ use tracing::{debug, info, warn};
 use crate::adb::DeviceRegistry;
 use crate::apps::AppCatalog;
 use crate::config::{Config, RbwApiConfig, RbwPinRef};
-use crate::declaroid::{DeclaroidAction, spawn_declaroid};
+use crate::declaroid::{DeclaroidAction, Plan, parse_event_line, spawn_declaroid, supports_json};
 use crate::push::{Push, Subscription};
 use crate::scrcpy::{self, ControlEvent, ScrcpyOptions};
 
@@ -149,6 +149,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(declaroid_modules),
         )
         .route("/api/devices/{id}/declaroid/apply", post(declaroid_apply))
+        .route("/api/devices/{id}/declaroid/plan", get(declaroid_plan))
         .merge(settings::routes())
         // WebSockets
         .route("/api/ws/events", get(ws_events))
@@ -862,6 +863,8 @@ async fn app_icon(
 #[derive(Deserialize, Default)]
 struct DeclaroidDiffQuery {
     full: Option<bool>,
+    /// Stream declaroid's JSON Lines events instead of plain text.
+    json: Option<bool>,
 }
 
 async fn declaroid_diff(
@@ -875,17 +878,28 @@ async fn declaroid_diff(
         DeclaroidAction::Diff {
             full: q.full.unwrap_or(false),
         },
+        q.json.unwrap_or(false),
     )
     .await
 }
 
-async fn declaroid_modules(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
-    run_declaroid_sse(state, id, DeclaroidAction::Modules).await
+#[derive(Deserialize, Default)]
+struct DeclaroidJsonQuery {
+    json: Option<bool>,
+}
+
+async fn declaroid_modules(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(q): Query<DeclaroidJsonQuery>,
+) -> Response {
+    run_declaroid_sse(state, id, DeclaroidAction::Modules, q.json.unwrap_or(false)).await
 }
 
 #[derive(Deserialize, Default)]
 struct DeclaroidApplyQuery {
     enforce: Option<bool>,
+    json: Option<bool>,
 }
 
 async fn declaroid_apply(
@@ -899,29 +913,50 @@ async fn declaroid_apply(
         DeclaroidAction::Apply {
             enforce: q.enforce.unwrap_or(false),
         },
+        q.json.unwrap_or(false),
     )
     .await
 }
 
-async fn run_declaroid_sse(state: Arc<AppState>, id: String, action: DeclaroidAction) -> Response {
-    let dev = match state.registry.resolve(&id).await {
-        Ok(d) => d,
-        Err(err) => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(json!({ "error": err.to_string() })),
-            )
-                .into_response();
-        }
-    };
+async fn declaroid_target(
+    state: &AppState,
+    id: &str,
+) -> Result<(String, Option<std::path::PathBuf>), Response> {
+    let dev = state.registry.resolve(id).await.map_err(|err| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": err.to_string() })),
+        )
+            .into_response()
+    })?;
     let cfg_path = state
         .config
         .devices
-        .get(&id)
-        .and_then(|d| d.declaroid_config.as_deref())
-        .or(state.config.declaroid_config.as_deref());
+        .get(id)
+        .and_then(|d| d.declaroid_config.clone())
+        .or_else(|| state.config.declaroid_config.clone());
+    Ok((dev.serial, cfg_path))
+}
 
-    let rx = match spawn_declaroid(&state.config.declaroid_bin, cfg_path, &dev.serial, action) {
+/// Streams a declaroid run over SSE. With `json` (and a declaroid that knows
+/// `--json`) every data line is a JSON Lines event, passed through verbatim;
+/// the first line is `__MODE__:json` or `__MODE__:text` so the client knows
+/// whether it can rely on events or has to show plain text. Lines from
+/// stderr stay `[stderr] ...` text either way.
+async fn run_declaroid_sse(
+    state: Arc<AppState>,
+    id: String,
+    action: DeclaroidAction,
+    want_json: bool,
+) -> Response {
+    let (serial, cfg_path) = match declaroid_target(&state, &id).await {
+        Ok(t) => t,
+        Err(resp) => return resp,
+    };
+    let bin = &state.config.declaroid_bin;
+    let json = want_json && supports_json(bin).await;
+
+    let rx = match spawn_declaroid(bin, cfg_path.as_deref(), &serial, action, json) {
         Ok(rx) => rx,
         Err(err) => {
             return (
@@ -932,11 +967,85 @@ async fn run_declaroid_sse(state: Arc<AppState>, id: String, action: DeclaroidAc
         }
     };
 
-    let stream =
-        ReceiverStream::new(rx).map(|line| Ok::<Event, Infallible>(Event::default().data(line)));
+    let mode = format!("__MODE__:{}", if json { "json" } else { "text" });
+    let stream = futures_util::stream::once(async move { mode })
+        .chain(ReceiverStream::new(rx))
+        .map(|line| Ok::<Event, Infallible>(Event::default().data(line)));
     Sse::new(stream)
         .keep_alive(KeepAlive::default())
         .into_response()
+}
+
+/// Runs one read-only declaroid command with `--json` and feeds its events
+/// into `plan`. Returns the plain-text lines that were not events.
+async fn collect_declaroid(
+    bin: &str,
+    cfg: Option<&std::path::Path>,
+    serial: &str,
+    action: DeclaroidAction,
+    plan: &mut Plan,
+) -> anyhow::Result<bool> {
+    let modules_run = matches!(action, DeclaroidAction::Modules);
+    let mut rx = spawn_declaroid(bin, cfg, serial, action, true)?;
+    let mut ok = false;
+    while let Some(line) = rx.recv().await {
+        if let Some(code) = line.strip_prefix("__EXIT__:") {
+            ok = code == "0";
+        } else if line.starts_with("__ERROR__:") {
+            ok = false;
+        } else if let Some(ev) = parse_event_line(&line) {
+            plan.absorb(ev, modules_run);
+        } else {
+            plan.logs.push(line);
+        }
+    }
+    Ok(ok)
+}
+
+/// GET /api/devices/{id}/declaroid/plan: the parsed result of a read-only
+/// `diff` and `modules` run, as one document. `supported: false` means the
+/// installed declaroid has no `--json`; use the plain-text streams then.
+async fn declaroid_plan(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(q): Query<DeclaroidDiffQuery>,
+) -> Response {
+    let (serial, cfg_path) = match declaroid_target(&state, &id).await {
+        Ok(t) => t,
+        Err(resp) => return resp,
+    };
+    let bin = state.config.declaroid_bin.as_str();
+    let mut plan = Plan::default();
+    if !supports_json(bin).await {
+        return Json(plan).into_response();
+    }
+    plan.supported = true;
+
+    let mut mods = Plan::default();
+    let (apps_ok, mods_ok) = tokio::join!(
+        collect_declaroid(
+            bin,
+            cfg_path.as_deref(),
+            &serial,
+            DeclaroidAction::Diff {
+                full: q.full.unwrap_or(false)
+            },
+            &mut plan,
+        ),
+        collect_declaroid(
+            bin,
+            cfg_path.as_deref(),
+            &serial,
+            DeclaroidAction::Modules,
+            &mut mods,
+        ),
+    );
+    plan.modules = mods.modules;
+    plan.grants = mods.grants;
+    plan.module_summary = mods.module_summary;
+    plan.logs.extend(mods.logs);
+    plan.ok = apps_ok.unwrap_or(false) && mods_ok.unwrap_or(false);
+    Json(plan).into_response()
 }
 
 async fn ws_events(ws: WebSocketUpgrade, State(state): State<Arc<AppState>>) -> impl IntoResponse {
