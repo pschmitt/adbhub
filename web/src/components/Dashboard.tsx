@@ -1,6 +1,7 @@
 import type { ComponentChildren, JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AdbCommands } from "./AdbCommands";
+import { NotificationSummary } from "./NotificationSummary";
 import "./Dashboard.css";
 
 /** The slice of a device the dashboard needs (see `DeviceView` in App.tsx). */
@@ -18,7 +19,7 @@ export interface DashDevice {
   connect_targets: string[];
 }
 
-export type DashTab = "screen" | "shell" | "apps";
+export type DashTab = "screen" | "shell" | "apps" | "notifications";
 
 interface Props {
   devices: DashDevice[];
@@ -487,6 +488,11 @@ export function Dashboard({
               Connect or pair
             </button>
           </div>
+          <NotificationSummary
+            devices={devices}
+            visible={visible}
+            onOpen={(id) => onOpen(id, "notifications")}
+          />
           {devices.length === 0 ? (
             <div class="empty-state">
               <strong>No devices yet</strong>

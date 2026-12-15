@@ -5,6 +5,7 @@ mod cli;
 mod config;
 mod declaroid;
 mod helper;
+mod notifications;
 mod notify;
 mod proxy;
 mod push;

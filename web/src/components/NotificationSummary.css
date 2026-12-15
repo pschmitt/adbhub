@@ -1,0 +1,112 @@
+/* Dashboard notification summary (NotificationSummary.tsx) */
+.dash-notif {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dash-notif-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+
+.dash-notif-head h2 {
+  font-size: 0.9rem;
+  font-weight: 650;
+}
+
+.dash-notif-head svg {
+  color: var(--muted);
+}
+
+.dash-notif-devices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.dash-notif-devices strong {
+  margin-left: 6px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.dash-notif-none {
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+
+.dash-notif-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.dash-notif-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 4px;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.dash-notif-row:hover {
+  background: var(--surface-hover);
+}
+
+.dash-notif-row img {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  flex: none;
+}
+
+.dash-notif-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.dash-notif-title,
+.dash-notif-body {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dash-notif-title {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.dash-notif-body {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.dash-notif-meta {
+  flex: none;
+  color: var(--muted);
+  font-size: 0.74rem;
+  white-space: nowrap;
+}
+
+@media (max-width: 520px) {
+  .dash-notif-meta {
+    display: none;
+  }
+}

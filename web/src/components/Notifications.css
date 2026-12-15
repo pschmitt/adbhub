@@ -1,0 +1,264 @@
+/* Notifications tab (Notifications.tsx). Class names start with nm- . */
+.nm-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 860px;
+  margin: 0 auto;
+}
+
+.nm-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.nm-filter {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.nm-dnd {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.86rem;
+  color: var(--text);
+}
+
+.nm-dnd svg {
+  color: var(--muted);
+}
+
+.nm-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.nm-error {
+  color: var(--danger);
+}
+
+.nm-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 48px 16px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.nm-empty strong {
+  color: var(--text);
+}
+
+.nm-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.nm-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 2px;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.nm-chevron {
+  display: inline-flex;
+  color: var(--muted);
+  transition: transform 0.12s ease;
+}
+
+.nm-chevron.open {
+  transform: rotate(90deg);
+}
+
+.nm-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  flex: none;
+  object-fit: cover;
+}
+
+.nm-icon-blank {
+  background: var(--surface-hover);
+}
+
+.nm-group-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nm-count {
+  min-width: 22px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface-hover);
+  color: var(--muted);
+  font-size: 0.74rem;
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.nm-card {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  animation: nm-in 0.16s ease-out;
+  /* Long press opens the menu, not the browser's text menu. */
+  -webkit-touch-callout: none;
+}
+
+@keyframes nm-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+.nm-card-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nm-card-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.nm-title {
+  font-weight: 600;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.nm-time {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 0.74rem;
+  white-space: nowrap;
+}
+
+.nm-badge {
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.68rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.nm-badge-quiet {
+  background: var(--surface-hover);
+  color: var(--muted);
+}
+
+.nm-text {
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.nm-text.expanded {
+  display: block;
+  white-space: pre-wrap;
+}
+
+.nm-link {
+  align-self: flex-start;
+  padding: 0;
+  background: transparent;
+  border: none;
+  color: var(--accent);
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+
+.nm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.nm-reply {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.nm-reply .search-input {
+  max-width: none;
+}
+
+.nm-card-tools {
+  display: flex;
+  gap: 4px;
+  flex: none;
+}
+
+.nm-menu-title {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nm-menu .menu-item.danger,
+.nm-menu .menu-item.danger .menu-item-icon svg {
+  color: var(--danger);
+}
+
+@media (max-width: 560px) {
+  .nm-card {
+    flex-direction: column;
+  }
+
+  .nm-card-tools {
+    align-self: flex-end;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nm-card,
+  .nm-chevron {
+    animation: none;
+    transition: none;
+  }
+}

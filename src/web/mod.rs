@@ -35,6 +35,7 @@ mod apps_admin;
 mod device_info;
 mod files;
 mod glance;
+mod notifications;
 
 #[derive(Embed)]
 #[folder = "web/dist"]
@@ -178,6 +179,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/devices/{id}/declaroid/apply", post(declaroid_apply))
         .route("/api/devices/{id}/declaroid/plan", get(declaroid_plan))
         .merge(settings::routes())
+        .merge(notifications::routes())
         // WebSockets
         .route("/api/ws/events", get(ws_events))
         .route("/api/ws/scrcpy/{id}", get(ws_scrcpy))

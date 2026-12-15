@@ -10,6 +10,9 @@ interface App {
 interface Props {
   deviceId: string;
   deviceLabel: string;
+  /** Preselect this app (from a notification's menu); saving still decides. */
+  focusPackage?: string;
+  focusLabel?: string;
   onClose: () => void;
 }
 
@@ -18,7 +21,7 @@ interface Props {
  * off, every app or a chosen few. A remote app's own PWA has its own bell
  * instead and gets just that app's notifications.
  */
-export function NotifySettings({ deviceId, deviceLabel, onClose }: Props) {
+export function NotifySettings({ deviceId, deviceLabel, focusPackage, focusLabel, onClose }: Props) {
   const [enabled, setEnabled] = useState(false);
   const [all, setAll] = useState(true);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
@@ -35,16 +38,20 @@ export function NotifySettings({ deviceId, deviceLabel, onClose }: Props) {
         if (res.ok) setApps(((await res.json()) as App[]) ?? []);
         if (!pushSupported()) return;
         const sub = await currentSubscription();
-        if (!sub) return;
-        const st = (await (await pushCall("status", deviceId, sub.endpoint)).json()) as {
-          subscribed: boolean;
-          all?: boolean;
-          packages?: string[];
-        };
+        let st: { subscribed: boolean; all?: boolean; packages?: string[] } = { subscribed: false };
+        if (sub) st = await (await pushCall("status", deviceId, sub.endpoint)).json();
         if (st.subscribed) {
           setEnabled(true);
           setAll(!!st.all);
           setChosen(new Set(st.packages ?? []));
+        }
+        if (focusPackage && !(st.subscribed && st.all)) {
+          setEnabled(true);
+          setAll(false);
+          setChosen((c) => new Set([...c, ...(st.subscribed ? (st.packages ?? []) : []), focusPackage]));
+          setMsg({ ok: true, text: `${focusLabel ?? focusPackage} is selected: press Save to forward it` });
+        } else if (focusPackage) {
+          setMsg({ ok: true, text: "All apps are forwarded already, this one included" });
         }
       } catch {
         // keep defaults

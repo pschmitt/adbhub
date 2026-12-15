@@ -11,6 +11,7 @@ import { AppInfoDialog } from "./components/AppInfo";
 import { CommandPalette, PaletteEntry } from "./components/CommandPalette";
 import { Dashboard } from "./components/Dashboard";
 import { DEFAULT_PATH, FileExplorer, FilesPage, FxIcon } from "./components/FileExplorer";
+import { Notifications } from "./components/Notifications";
 import { DeviceInfo } from "./components/DeviceInfo";
 import { DeclaroidPanel } from "./components/DeclaroidPanel";
 import { InstallSheet } from "./components/InstallSheet";
@@ -194,6 +195,13 @@ const TABS: PickerOption<Tab>[] = [
     id: "files",
     label: "Files",
     icon: <FxIcon name="folder" />,
+  },
+  {
+    id: "notifications",
+    label: "Notifications",
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+    ),
   },
   {
     id: "declaroid",
@@ -473,7 +481,7 @@ function BrandLogo({ state, class: cls }: { state: BackendState; class?: string 
   );
 }
 
-type Tab = "screen" | "apps" | "shell" | "files" | "declaroid" | "settings";
+type Tab = "screen" | "apps" | "shell" | "files" | "notifications" | "declaroid" | "settings";
 
 function parseRemoteAppRoute(): { device: string; pkg: string } | null {
   const m = window.location.pathname.match(/^\/app\/([^/]+)\/([^/]+)\/?$/);
@@ -499,7 +507,7 @@ function parseDeviceRoute(): { device: string; tab: Tab; app: string | null; fil
     return { device: decodeURIComponent(f[1]), tab: "files", app: null, filesPath: decodeFilesPath(f[2]) };
   }
   const m = window.location.pathname.match(
-    /^\/device\/([^/]+)(?:\/(screen|apps|shell|declaroid|settings)(?:\/([^/]+))?)?\/?$/,
+    /^\/device\/([^/]+)(?:\/(screen|apps|shell|notifications|declaroid|settings)(?:\/([^/]+))?)?\/?$/,
   );
   if (!m) return null;
   const tab = (m[2] as Tab | undefined) ?? "screen";
@@ -1553,6 +1561,13 @@ export function App() {
                   path={devPath}
                   global={false}
                   onNavigate={(_device, path) => setDevPath(path)}
+                />
+              ) : tab === "notifications" ? (
+                <Notifications
+                  key={selected.id}
+                  deviceId={selected.id}
+                  deviceLabel={selected.label}
+                  online={selected.online}
                 />
               ) : tab === "settings" ? (
                 <SettingsPanel key={selected.id} deviceId={selected.id} transports={selected.transports ?? (selected.transport ? [selected.transport] : [])} />
