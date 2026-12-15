@@ -11,7 +11,9 @@ mod notifications;
 mod notify;
 mod proxy;
 mod push;
+mod render;
 mod scrcpy;
+mod style;
 mod tui;
 mod usbheal;
 mod web;
@@ -51,6 +53,26 @@ struct Cli {
     /// The `scrcpy` binary used by `scrcpy`.
     #[arg(long, env = "ADBHUB_SCRCPY", default_value = "scrcpy", global = true)]
     scrcpy: String,
+
+    /// Colored output: on a terminal (and without NO_COLOR) by default.
+    #[arg(
+        long,
+        env = "ADBHUB_COLOR",
+        value_enum,
+        default_value = "auto",
+        global = true
+    )]
+    color: style::Mode,
+
+    /// Nerd Font icons: on with colors on a terminal by default.
+    #[arg(
+        long,
+        env = "ADBHUB_ICONS",
+        value_enum,
+        default_value = "auto",
+        global = true
+    )]
+    icons: style::Mode,
 
     /// File holding the daemon's API token (sent as a bearer token when readable).
     #[arg(
@@ -164,6 +186,8 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
     let url = cli.url.clone().unwrap_or_else(cli::default_url);
+    let out = style::Style::for_stdout(cli.color, cli.icons);
+    style::init_stderr(style::Style::for_stderr(cli.color, cli.icons));
     let tools = connect::Tools {
         adb: cli.adb.clone(),
         scrcpy: cli.scrcpy.clone(),
@@ -206,36 +230,18 @@ async fn main() -> Result<()> {
             };
             let serial_of = |i: usize| serials.as_ref().and_then(|s| s[i].clone());
             if json {
-                let mut out = serde_json::to_value(&devices)?;
-                if let Some(list) = out.as_array_mut() {
+                let mut value = serde_json::to_value(&devices)?;
+                if let Some(list) = value.as_array_mut() {
                     for (i, entry) in list.iter_mut().enumerate() {
                         entry["local_serial"] = serde_json::json!(serial_of(i));
                     }
                 }
-                println!("{}", serde_json::to_string_pretty(&out)?);
+                println!("{}", serde_json::to_string_pretty(&value)?);
             } else {
                 print!(
-                    "{:<14} {:<10} {:<10} {:<18} {:<8} SERIAL",
-                    "DEVICE", "STATE", "TRANSPORT", "MODEL", "PROXY"
+                    "{}",
+                    render::devices_table(&devices, serials.as_deref(), &out)
                 );
-                println!("{}", if serials.is_some() { "  LOCAL" } else { "" });
-                for (i, d) in devices.iter().enumerate() {
-                    print!(
-                        "{:<14} {:<10} {:<10} {:<18} {:<8} {:<20}",
-                        d.id,
-                        d.state,
-                        d.transport.as_deref().unwrap_or("-"),
-                        d.model.as_deref().unwrap_or("-"),
-                        d.proxy_port
-                            .map(|p| format!(":{p}"))
-                            .unwrap_or_else(|| "-".to_owned()),
-                        d.serial.as_deref().unwrap_or("-"),
-                    );
-                    if serials.is_some() {
-                        print!(" {}", serial_of(i).as_deref().unwrap_or("-"));
-                    }
-                    println!();
-                }
             }
             Ok(())
         }
@@ -249,9 +255,8 @@ async fn main() -> Result<()> {
             if json {
                 println!("{}", serde_json::to_string_pretty(&apps)?);
             } else {
-                for app in apps {
-                    println!("{:<32} {}", app.label, app.package);
-                }
+                let rows: Vec<_> = apps.into_iter().map(|a| (a.label, a.package)).collect();
+                print!("{}", render::apps_table(&rows, &out));
             }
             Ok(())
         }
@@ -266,11 +271,15 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Commands::Tui => tui::run_tui(&url, &cli.token_file).await,
+        Commands::Tui => {
+            let theme = style::Style::for_stdout(cli.color, cli.icons);
+            tui::run_tui(&url, &cli.token_file, tools, theme).await
+        }
         Commands::Connect { device, yes } => {
             let session =
                 connect::Session::new(HubClient::new(&url, &cli.token_file), tools, yes).await?;
-            println!("{}", session.connect(&device).await?);
+            let serial = session.connect(&device).await?;
+            println!("{}", out.paint(style::Paint::Green, &serial));
             Ok(())
         }
         Commands::Scrcpy {

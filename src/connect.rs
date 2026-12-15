@@ -461,6 +461,21 @@ impl Session {
         bail!("running {}: {err}", self.tools.adb)
     }
 
+    /// `adb -s <serial> shell [cmd...]` as a child (the TUI takes the terminal back
+    /// afterwards); the exit code.
+    pub async fn shell_status(&self, name: &str, cmd: &[String]) -> Result<i32> {
+        let serial = self.connect(name).await?;
+        let mut command = std::process::Command::new(&self.tools.adb);
+        command.args(["-s", &serial, "shell"]).args(cmd);
+        for (k, v) in self.adb_env() {
+            command.env(k, v);
+        }
+        let status = command
+            .status()
+            .with_context(|| format!("running {}", self.tools.adb))?;
+        Ok(status.code().unwrap_or(130))
+    }
+
     /// Focus the scrcpy window of `name`, or run a reconnecting session; the exit code.
     pub async fn scrcpy(&self, name: &str, args: &[String], notify: bool) -> Result<i32> {
         let title = format!("scrcpy ({name})");
@@ -469,7 +484,7 @@ impl Session {
         }
         let Some(_lock) = try_lock(&lock_path(name))? else {
             say(true, name, "already connecting");
-            eprintln!("adbhub: {name} is already being connected");
+            crate::style::warn(&format!("{name} is already being connected"));
             return Ok(0);
         };
         let mut backoff = Duration::from_secs(1);
@@ -481,7 +496,7 @@ impl Session {
                 Err(err) => {
                     let fatal = err.downcast_ref::<Fatal>().is_some()
                         || (!announced && initial_failures >= 4);
-                    eprintln!("adbhub: {err:#}");
+                    crate::style::error(&format!("{err:#}"));
                     if fatal {
                         say(notify, name, &format!("cannot connect: {err}"));
                         return Ok(1);
@@ -492,15 +507,13 @@ impl Session {
                     continue;
                 }
             };
-            say(
-                notify,
-                name,
-                if announced {
-                    "reconnected"
-                } else {
-                    "connected"
-                },
-            );
+            let verb = if announced {
+                "reconnected"
+            } else {
+                "connected"
+            };
+            crate::style::success(&format!("{verb} to {name} ({serial})"));
+            say(notify, name, verb);
             let started = std::time::Instant::now();
             let mut command = tokio::process::Command::new(&self.tools.scrcpy);
             command
@@ -520,6 +533,10 @@ impl Session {
                 Ended::Interrupted => return Ok(130),
                 Ended::Retry => {
                     backoff = next_backoff(backoff, started.elapsed());
+                    crate::style::warn(&format!(
+                        "connection to {name} lost, retrying in {}s",
+                        backoff.as_secs()
+                    ));
                     say(
                         notify,
                         name,

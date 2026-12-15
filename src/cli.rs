@@ -28,6 +28,7 @@ pub struct NodeInfo {
     pub adb_addr: String,
 }
 
+#[derive(Clone)]
 pub struct HubClient {
     base: String,
     /// The node's unix socket (`unix:/path` URL) instead of HTTP.

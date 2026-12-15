@@ -7,6 +7,10 @@ The `adbhub` binary serves as both the daemon and the client CLI/TUI.
 - `ADBHUB_URL`: base URL of the running daemon, or `unix:/path` of a node's local
   socket (default: `/run/adbhub/node.sock` when it exists, else `http://127.0.0.1:8080`).
 - `ADBHUB_ADB`, `ADBHUB_SCRCPY`: the `adb` and `scrcpy` binaries (`--adb`, `--scrcpy`).
+- `ADBHUB_COLOR`, `ADBHUB_ICONS`: `auto` (default), `always` or `never` (`--color`,
+  `--icons`). `auto` means on when the output is a terminal and `NO_COLOR` is not
+  set; `never` gives plain text. `--json` output is never colored. Icons are Nerd
+  Font glyphs, so set `--icons never` on a terminal without such a font.
 - `ADBHUB_CONFIG`: path to `adbhub.toml` when running `adbhub serve`.
 - `RUST_LOG`: tracing filter (default `adbhub=info`).
 
@@ -27,13 +31,21 @@ adbhub desktop-entries [--dir DIR]            # one scrcpy launcher per configur
 
 `connect`, `scrcpy` and `shell` are meant for [cluster nodes](cluster.md#the-cli-on-a-node).
 
-## TUI keybindings
+## TUI
 
-- `j` / `k` or arrow keys: move selection
-- `r`: refresh device list
-- `d`: run `declaroid diff` on the selected device
-- `a`: list remote apps on the selected device
-- `q` or `Ctrl-c`: quit
+A device picker with two-line rows: the label, state dot and transport on the first
+line, and model, serial, the local relay serial (on a node) and `via <node>` on the
+second. Devices are grouped into `LOCAL` and one `VIA <node>` section per node, and
+`confirm` devices show a lock. It reads the hub, or the local socket on a node, and
+refreshes every five seconds. It follows `--color` and `--icons`.
+
+- `up` / `down` (or `j` / `k`): move the selection
+- `enter`: `scrcpy` the device, `s`: `shell`, `c`: `connect`. The TUI steps aside
+  while the command runs and comes back afterwards; confirmations are asked in the
+  terminal, as on the command line
+- `/`: filter by id, label or model (fuzzy); `enter` accepts, `esc` clears
+- `r`: refresh
+- `q`, `esc` or `Ctrl-c`: quit
 
 ## Confirmations
 
