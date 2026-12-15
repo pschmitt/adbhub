@@ -21,7 +21,7 @@ pub fn spawn_declaroid(
     action: DeclaroidAction,
 ) -> Result<mpsc::Receiver<String>> {
     let mut cmd = Command::new(bin);
-    cmd.env("NO_COLOR", "1");
+    cmd.env("CLICOLOR_FORCE", "1").env("FORCE_COLOR", "1");
     match action {
         DeclaroidAction::Diff { full } => {
             cmd.arg("diff");

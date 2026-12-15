@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
+import { AnsiText } from "./ansi";
 import { ConnectModal } from "./components/ConnectModal";
 import { DisplayPreset, ScrcpyViewer, ViewerActions } from "./components/ScrcpyViewer";
 import { ShellPane } from "./components/ShellPane";
@@ -126,7 +127,7 @@ export function App() {
     () => (localStorage.getItem("adbhub.displayPreset") as DisplayPreset) || "phone",
   );
   const [screenVirtual, setScreenVirtual] = useState(false);
-  const [declaroidLogs, setDeclaroidLogs] = useState<string>("");
+  const [declaroidLogsByDevice, setDeclaroidLogsByDevice] = useState<Record<string, string>>({});
   const [declaroidRunning, setDeclaroidRunning] = useState(false);
   const [showConnect, setShowConnect] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -238,9 +239,10 @@ export function App() {
     action: "diff" | "diff-full" | "modules" | "apply" | "apply-enforce",
   ) => {
     if (!selected) return;
+    const devId = selected.id;
     setDeclaroidRunning(true);
-    setDeclaroidLogs("");
-    const id = encodeURIComponent(selected.id);
+    setDeclaroidLogsByDevice((prev) => ({ ...prev, [devId]: "" }));
+    const id = encodeURIComponent(devId);
     const [url, method] =
       action === "apply"
         ? [`/api/devices/${id}/declaroid/apply?enforce=false`, "POST"]
@@ -267,12 +269,13 @@ export function App() {
           buf = buf.slice(idx + 1);
           if (line.startsWith("data: ")) {
             const payload = line.slice(6);
-            if (payload.startsWith("__EXIT__:")) {
-              const code = payload.slice(9);
-              setDeclaroidLogs((prev) => `${prev}\n[exit ${code}]\n`);
-            } else {
-              setDeclaroidLogs((prev) => prev + payload + "\n");
-            }
+            const append = payload.startsWith("__EXIT__:")
+              ? `\n[exit ${payload.slice(9)}]\n`
+              : `${payload}\n`;
+            setDeclaroidLogsByDevice((prev) => ({
+              ...prev,
+              [devId]: (prev[devId] ?? "") + append,
+            }));
           }
         }
       }
@@ -308,7 +311,6 @@ export function App() {
   const selectDevice = (id: string) => {
     setSelectedId(id);
     setActiveRemoteApp(null);
-    setDeclaroidLogs("");
     setCmdStatus(null);
     const dev = devices.find((d) => d.id === id);
     if (dev && !dev.online) {
@@ -790,8 +792,11 @@ export function App() {
                     </button>
                   </div>
                   <pre class="term-box">
-                    {declaroidLogs ||
-                      `Select an action to run declaroid for ${selected.label}.`}
+                    {declaroidLogsByDevice[selected.id] ? (
+                      <AnsiText text={declaroidLogsByDevice[selected.id]} />
+                    ) : (
+                      `Select an action to run declaroid for ${selected.label}.`
+                    )}
                   </pre>
                 </div>
               )}
