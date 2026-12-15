@@ -54,16 +54,6 @@ pub struct Model {
     pub endpoint: String,
 }
 
-/// Whether the letters of `query` appear in `hay` in order (case-insensitive).
-pub fn fuzzy(query: &str, hay: &str) -> bool {
-    let mut hay = hay.chars().flat_map(char::to_lowercase);
-    query
-        .chars()
-        .flat_map(char::to_lowercase)
-        .filter(|c| !c.is_whitespace())
-        .all(|q| hay.any(|h| h == q))
-}
-
 /// "4 devices · 3 online · 1 via gk4".
 pub fn summary(devices: &[DeviceView]) -> String {
     let online = devices.iter().filter(|d| d.online).count();
@@ -88,16 +78,7 @@ impl Model {
     /// Indexes into `devices` in display order: this host's first, then each node's
     /// (sorted by name), after the filter.
     pub fn visible(&self) -> Vec<usize> {
-        let mut idx: Vec<usize> = (0..self.devices.len())
-            .filter(|&i| {
-                let d = &self.devices[i];
-                self.filter.is_empty()
-                    || fuzzy(
-                        &self.filter,
-                        &format!("{} {} {}", d.id, d.label, d.model.as_deref().unwrap_or("")),
-                    )
-            })
-            .collect();
+        let mut idx = crate::matching::candidates(&self.devices, &self.serials, &self.filter).0;
         idx.sort_by(|&a, &b| {
             let (da, db) = (&self.devices[a], &self.devices[b]);
             (da.server.is_some(), &da.server).cmp(&(db.server.is_some(), &db.server))
@@ -560,15 +541,6 @@ mod tests {
             endpoint: "ge2 · fnuc:5038".into(),
             ..Model::default()
         }
-    }
-
-    #[test]
-    fn fuzzy_matches_subsequences() {
-        assert!(fuzzy("zf", "zf10 ZF10 ASUS"));
-        assert!(fuzzy("p 11", "p11 P11 Pixel"));
-        assert!(fuzzy("", "anything"));
-        assert!(!fuzzy("zz", "zf10"));
-        assert!(!fuzzy("01f", "zf10"));
     }
 
     #[test]

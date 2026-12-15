@@ -8,6 +8,7 @@ mod config;
 mod connect;
 mod declaroid;
 mod helper;
+mod matching;
 mod notifications;
 mod notify;
 mod proxy;
@@ -76,6 +77,16 @@ struct Cli {
     )]
     icons: style::Mode,
 
+    /// Fail when a DEVICE argument matches several devices instead of picking one.
+    #[arg(
+        long,
+        env = "ADBHUB_STRICT_MATCH",
+        global = true,
+        action = clap::ArgAction::SetTrue,
+        value_parser = clap::builder::BoolishValueParser::new()
+    )]
+    strict: bool,
+
     /// File holding the daemon's API token (sent as a bearer token when readable).
     #[arg(
         long,
@@ -117,7 +128,7 @@ enum Commands {
     /// List launchable apps on a device.
     Apps {
         #[arg(add = ArgValueCompleter::new(complete::device))]
-        device: String,
+        device: Option<String>,
         #[arg(long)]
         refresh: bool,
         #[arg(long)]
@@ -138,7 +149,7 @@ enum Commands {
     /// Put a device on this host's adb server and print its serial.
     Connect {
         #[arg(add = ArgValueCompleter::new(complete::device))]
-        device: String,
+        device: Option<String>,
         /// Answer confirmation questions (`confirm.connect`) with yes.
         #[arg(short, long)]
         yes: bool,
@@ -146,7 +157,7 @@ enum Commands {
     /// Mirror a device with scrcpy (focus its window, or run a reconnecting session).
     Scrcpy {
         #[arg(add = ArgValueCompleter::new(complete::device))]
-        device: String,
+        device: Option<String>,
         /// Desktop notifications on connect, reconnect and failure.
         #[arg(long)]
         notify: bool,
@@ -160,7 +171,7 @@ enum Commands {
     /// Open `adb shell` on a device (or run a command), passing its exit code through.
     Shell {
         #[arg(add = ArgValueCompleter::new(complete::device))]
-        device: String,
+        device: Option<String>,
         /// Answer confirmation questions (`confirm.connect`) with yes.
         #[arg(short, long)]
         yes: bool,
@@ -181,12 +192,12 @@ enum DeclaroidSubcommand {
     /// Show declaroid drift for a device.
     Diff {
         #[arg(add = ArgValueCompleter::new(complete::device))]
-        device: String,
+        device: Option<String>,
     },
     /// Apply declaroid configuration to a device.
     Apply {
         #[arg(add = ArgValueCompleter::new(complete::device))]
-        device: String,
+        device: Option<String>,
         #[arg(long)]
         enforce: bool,
     },
@@ -197,6 +208,54 @@ fn main() -> Result<()> {
     // shell calls back into the binary, which answers and exits here.
     clap_complete::CompleteEnv::with_factory(Cli::command).complete();
     tokio::runtime::Runtime::new()?.block_on(run())
+}
+
+/// The id of the device a DEVICE argument names (see `matching`); prints a warning
+/// when several match.
+async fn pick(
+    client: &HubClient,
+    arg: Option<String>,
+    strict: bool,
+    tools: &connect::Tools,
+) -> Result<String> {
+    let devices = client.devices().await?;
+    // On a node the serial a device has on the local adb server matches too.
+    let locals = if client.is_node() {
+        match connect::Session::new(client.clone(), tools.clone(), false).await {
+            Ok(session) => session.local_serials(&devices).await.unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    let query = match arg {
+        Some(q) => q,
+        None => matching::default_query(&devices, std::env::var("ANDROID_SERIAL").ok().as_deref())?,
+    };
+    let picked = match matching::resolve(&devices, &locals, &query, strict) {
+        Ok(p) => p,
+        Err(err) => {
+            if err.to_string().starts_with("No device matches") {
+                eprint!(
+                    "{}",
+                    render::devices_table(
+                        &devices,
+                        None,
+                        &style::Style::for_stderr(style::Mode::Auto, style::Mode::Never)
+                    )
+                );
+            }
+            return Err(err);
+        }
+    };
+    let id = devices[picked.index].id.clone();
+    if !picked.others.is_empty() {
+        style::warn(&format!(
+            "Multiple devices match '{query}'; using {id} (others: {})",
+            picked.others.join(", ")
+        ));
+    }
+    Ok(id)
 }
 
 async fn run() -> Result<()> {
@@ -273,6 +332,7 @@ async fn run() -> Result<()> {
             json,
         } => {
             let client = HubClient::new(&url, &cli.token_file);
+            let device = pick(&client, device, cli.strict, &tools).await?;
             let apps = client.apps(&device, refresh).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&apps)?);
@@ -286,9 +346,11 @@ async fn run() -> Result<()> {
             let client = HubClient::new(&url, &cli.token_file);
             match action {
                 DeclaroidSubcommand::Diff { device } => {
+                    let device = pick(&client, device, cli.strict, &tools).await?;
                     client.declaroid_stream(&device, false, false).await
                 }
                 DeclaroidSubcommand::Apply { device, enforce } => {
+                    let device = pick(&client, device, cli.strict, &tools).await?;
                     client.declaroid_stream(&device, true, enforce).await
                 }
             }
@@ -304,7 +366,9 @@ async fn run() -> Result<()> {
         }
         Commands::Connect { device, yes } => {
             let session =
-                connect::Session::new(HubClient::new(&url, &cli.token_file), tools, yes).await?;
+                connect::Session::new(HubClient::new(&url, &cli.token_file), tools.clone(), yes)
+                    .await?;
+            let device = pick(&session.client, device, cli.strict, &tools).await?;
             let serial = session.connect(&device).await?;
             println!("{}", out.paint(style::Paint::Green, &serial));
             Ok(())
@@ -316,7 +380,9 @@ async fn run() -> Result<()> {
             args,
         } => {
             let session =
-                connect::Session::new(HubClient::new(&url, &cli.token_file), tools, yes).await?;
+                connect::Session::new(HubClient::new(&url, &cli.token_file), tools.clone(), yes)
+                    .await?;
+            let device = pick(&session.client, device, cli.strict, &tools).await?;
             let code = session.scrcpy(&device, &args, notify).await?;
             std::process::exit(code);
         }
@@ -326,7 +392,9 @@ async fn run() -> Result<()> {
             command,
         } => {
             let session =
-                connect::Session::new(HubClient::new(&url, &cli.token_file), tools, yes).await?;
+                connect::Session::new(HubClient::new(&url, &cli.token_file), tools.clone(), yes)
+                    .await?;
+            let device = pick(&session.client, device, cli.strict, &tools).await?;
             match session.shell(&device, &command).await? {}
         }
         Commands::DesktopEntries { dir } => {

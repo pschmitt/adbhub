@@ -31,6 +31,23 @@ adbhub desktop-entries [--dir DIR]            # one scrcpy launcher per configur
 
 `connect`, `scrcpy` and `shell` are meant for [cluster nodes](cluster.md#the-cli-on-a-node).
 
+## Naming a device
+
+Every `DEVICE` argument (and the TUI filter) is matched in steps, the first that
+finds something wins:
+
+1. the exact id (`=p11` forces this step);
+2. a case-insensitive substring of the id, label, serial (also the serial on this
+   host's adb server), model, product or codename: `pixel`, `zen`, `grizzly`;
+3. a fuzzy match, with non-alphanumerics ignored and the letters in order: `pxl11`
+   finds `Pixel 11 Pro`, `mpd4` finds `MI_PAD_4`.
+
+No match is an error that lists the devices. Several matches: online before offline,
+then a device on this host's USB before tcp or relayed ones, then the first by id,
+with a warning naming the others. `--strict` (`ADBHUB_STRICT_MATCH=1`) makes that an
+error instead. Without a `DEVICE`, `ANDROID_SERIAL` is used, else the only online
+device; with several online the command lists them and fails.
+
 ## Shell completion
 
 The Nix package installs completions for bash, zsh and fish. They are dynamic: on
