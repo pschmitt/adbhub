@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { ConnectModal } from "./components/ConnectModal";
 import { ScrcpyViewer } from "./components/ScrcpyViewer";
+import { ShellPane } from "./components/ShellPane";
 
 interface DeviceCommandView {
   id: string;
@@ -53,7 +54,7 @@ interface RemoteApp {
   has_icon: boolean;
 }
 
-type Tab = "screen" | "apps" | "declaroid";
+type Tab = "screen" | "apps" | "shell" | "declaroid";
 
 function parseRemoteAppRoute(): { device: string; pkg: string } | null {
   const m = window.location.pathname.match(/^\/app\/([^/]+)\/([^/]+)\/?$/);
@@ -307,6 +308,17 @@ export function App() {
                   </button>
                   <button
                     role="tab"
+                    aria-selected={tab === "shell"}
+                    class={tab === "shell" ? "seg-btn active" : "seg-btn"}
+                    onClick={() => {
+                      setTab("shell");
+                      setActiveRemoteApp(null);
+                    }}
+                  >
+                    Shell
+                  </button>
+                  <button
+                    role="tab"
                     aria-selected={tab === "declaroid"}
                     class={tab === "declaroid" ? "seg-btn active" : "seg-btn"}
                     onClick={() => setTab("declaroid")}
@@ -398,6 +410,11 @@ export function App() {
                 />
               ) : tab === "screen" ? (
                 <ScrcpyViewer
+                  key={`${selected.id}:${selected.transport}`}
+                  deviceId={selected.id}
+                />
+              ) : tab === "shell" ? (
+                <ShellPane
                   key={`${selected.id}:${selected.transport}`}
                   deviceId={selected.id}
                 />

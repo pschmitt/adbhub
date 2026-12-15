@@ -73,6 +73,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         // WebSockets
         .route("/api/ws/events", get(ws_events))
         .route("/api/ws/scrcpy/{id}", get(ws_scrcpy))
+        .route("/api/ws/shell/{id}", get(ws_shell))
         // Root PWA assets
         .route("/manifest.webmanifest", get(root_manifest))
         .route("/sw.js", get(root_sw))
@@ -693,6 +694,84 @@ async fn handle_ws_scrcpy(
 
     video_task.abort();
     info!(%id, "scrcpy session closed");
+}
+
+async fn ws_shell(
+    ws: WebSocketUpgrade,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_ws_shell(socket, state, id))
+}
+
+async fn handle_ws_shell(socket: WebSocket, state: Arc<AppState>, id: String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let dev = match state.registry.resolve(&id).await {
+        Ok(d) => d,
+        Err(err) => {
+            let _ = ws_tx
+                .send(Message::Text(format!("Error: {err}\r\n").into()))
+                .await;
+            return;
+        }
+    };
+
+    let stream = match state
+        .registry
+        .adb()
+        .open_device_service(&dev.serial, "shell:")
+        .await
+    {
+        Ok(s) => s,
+        Err(err) => {
+            let _ = ws_tx
+                .send(Message::Text(format!("Error opening shell: {err}\r\n").into()))
+                .await;
+            return;
+        }
+    };
+
+    info!(%id, "adb shell session opened");
+    let (mut dev_read, mut dev_write) = stream.into_split();
+
+    let read_task = tokio::spawn(async move {
+        let mut buf = [0u8; 4096];
+        loop {
+            match dev_read.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    if ws_tx.send(Message::Text(text.into())).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    while let Some(Ok(msg)) = ws_rx.next().await {
+        match msg {
+            Message::Text(text) => {
+                if dev_write.write_all(text.as_bytes()).await.is_err() {
+                    break;
+                }
+                let _ = dev_write.flush().await;
+            }
+            Message::Binary(bytes) => {
+                if dev_write.write_all(&bytes).await.is_err() {
+                    break;
+                }
+                let _ = dev_write.flush().await;
+            }
+            Message::Close(_) => break,
+            _ => {}
+        }
+    }
+
+    read_task.abort();
+    info!(%id, "adb shell session closed");
 }
 
 // --- Root & per-remote-app PWA / WebAPK routes ------------------------------
