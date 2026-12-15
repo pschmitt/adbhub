@@ -8,13 +8,13 @@
 //! group summaries are not forwarded; updates that change neither title nor
 //! text are dropped.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tracing::{debug, info, warn};
 
@@ -26,6 +26,9 @@ const RETRY: Duration = Duration::from_secs(5);
 /// After this many failed connects, install and grant again.
 const REINSTALL_AFTER: u32 = 12;
 const MAX_BODY: usize = 1000;
+/// Browsers show at most this many action buttons (Chrome: 2).
+const MAX_WEB_ACTIONS: usize = 2;
+const MAX_ACTION_TITLE: usize = 40;
 
 #[derive(Debug, Deserialize)]
 struct Event {
@@ -38,9 +41,27 @@ struct Event {
     ongoing: bool,
     #[serde(default)]
     group_summary: bool,
+    #[serde(default)]
+    clearable: bool,
+    #[serde(default)]
+    has_intent: bool,
+    #[serde(default)]
+    actions: Vec<ActionInfo>,
     title: Option<String>,
     text: Option<String>,
     big_text: Option<String>,
+}
+
+/// One action button of an Android notification, as the helper reports it.
+#[derive(Debug, Default, Deserialize)]
+struct ActionInfo {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    has_intent: bool,
+    #[serde(default)]
+    reply: bool,
+    reply_label: Option<String>,
 }
 
 pub fn spawn(state: Arc<AppState>) {
@@ -94,6 +115,8 @@ async fn stream_once(state: &AppState, id: &str, ready_on: &mut Option<String>) 
     let mut lines = BufReader::new(stream).lines();
     // key -> (title, body) of what the device shows now.
     let mut shown: HashMap<String, (String, String)> = HashMap::new();
+    // Keys a browser got a notification for: only their removal is pushed.
+    let mut pushed: HashSet<String> = HashSet::new();
     loop {
         // Re-check now and then so the stream closes once nobody subscribes.
         let line = match tokio::time::timeout(Duration::from_secs(60), lines.next_line()).await {
@@ -112,6 +135,20 @@ async fn stream_once(state: &AppState, id: &str, ready_on: &mut Option<String>) 
             "ready" => info!(device = %id, active = shown.len(), "notification stream ready"),
             "removed" => {
                 shown.remove(&ev.key);
+                // Close the browsers' copy, unless the removal came from a browser.
+                if pushed.remove(&ev.key)
+                    && !push.take_web_origin(&tag_of(id, &ev.key))
+                    && push.wants(id, &ev.pkg).await
+                {
+                    let payload = close_payload(id, &ev.key);
+                    push.notify(&Message {
+                        device: id.to_owned(),
+                        package: ev.pkg.clone(),
+                        app_payload: payload.clone(),
+                        hub_payload: payload,
+                    })
+                    .await;
+                }
             }
             "posted" => {
                 let entry = content(&ev);
@@ -134,31 +171,73 @@ async fn stream_once(state: &AppState, id: &str, ready_on: &mut Option<String>) 
                     .await
                     .map(|a| a.label)
                     .unwrap_or_else(|| crate::apps::friendly_label_from_package(&ev.pkg));
-                let tag = format!("{id}/{}", ev.key);
-                let icon = format!("/app/{id}/{}/icon.png", ev.pkg);
-                let (app_title, hub_title) = if title.is_empty() {
-                    (label.clone(), format!("{label} ({id})"))
-                } else {
-                    (title.clone(), format!("{label} · {title}"))
-                };
-                let msg = Message {
-                    device: id.to_owned(),
-                    package: ev.pkg.clone(),
-                    app_payload: json!({
-                        "title": app_title, "body": body, "tag": tag, "icon": icon,
-                        "url": format!("/app/{id}/{}/", ev.pkg),
-                    }),
-                    hub_payload: json!({
-                        "title": hub_title, "body": body, "tag": tag, "icon": icon,
-                        "url": format!("/device/{id}/apps/{}", ev.pkg),
-                    }),
-                };
+                let msg = build_message(id, &ev, &label, &title, &body);
                 push.notify(&msg).await;
+                pushed.insert(ev.key.clone());
             }
             _ => {}
         }
     }
     Ok(())
+}
+
+/// The Web Notification tag (and thus the id a close push targets).
+fn tag_of(device: &str, key: &str) -> String {
+    format!("{device}/{key}")
+}
+
+/// Payload that makes the service worker close the notification for `key`
+/// without showing anything of its own.
+fn close_payload(device: &str, key: &str) -> Value {
+    json!({ "type": "close", "device": device, "key": key, "tag": tag_of(device, key) })
+}
+
+/// The Web Notification `actions` for the Android actions: the first few
+/// that have an intent. `action` is `a<index>`, the index into the Android
+/// notification's actions (that is what the `action` command takes). Inline
+/// reply actions are `type: "text"` where the browser supports it; others
+/// show a plain button and the service worker opens the page instead.
+fn web_actions(actions: &[ActionInfo]) -> Vec<Value> {
+    actions
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.has_intent && !a.title.is_empty())
+        .take(MAX_WEB_ACTIONS)
+        .map(|(i, a)| {
+            let title: String = a.title.chars().take(MAX_ACTION_TITLE).collect();
+            let mut o = json!({ "action": format!("a{i}"), "title": title });
+            if a.reply {
+                o["type"] = json!("text");
+                o["placeholder"] = json!(a.reply_label.clone().unwrap_or_else(|| title.clone()));
+            }
+            o
+        })
+        .collect()
+}
+
+/// The push of a posted notification (`label` is the app's name).
+fn build_message(device: &str, ev: &Event, label: &str, title: &str, body: &str) -> Message {
+    let tag = tag_of(device, &ev.key);
+    let icon = format!("/app/{device}/{}/icon.png", ev.pkg);
+    let (app_title, hub_title) = if title.is_empty() {
+        (label.to_owned(), format!("{label} ({device})"))
+    } else {
+        (title.to_owned(), format!("{label} · {title}"))
+    };
+    let common = |title: String, url: String| {
+        json!({
+            "title": title, "body": body, "tag": tag, "icon": icon, "url": url,
+            "device": device, "key": ev.key,
+            "has_intent": ev.has_intent, "clearable": ev.clearable,
+            "actions": web_actions(&ev.actions),
+        })
+    };
+    Message {
+        device: device.to_owned(),
+        package: ev.pkg.clone(),
+        app_payload: common(app_title, format!("/app/{device}/{}/", ev.pkg)),
+        hub_payload: common(hub_title, format!("/device/{device}/apps/{}", ev.pkg)),
+    }
 }
 
 fn content(ev: &Event) -> (String, String) {
@@ -178,4 +257,73 @@ fn content(ev: &Event) -> (String, String) {
         body.push('…');
     }
     (title, body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(json: &str) -> Event {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn builds_actions() {
+        let ev = event(
+            r#"{"event":"posted","key":"0|a.b|1|null|10","pkg":"a.b","clearable":true,"has_intent":true,
+            "actions":[{"title":"Mark read","has_intent":true},
+                       {"title":"No intent","has_intent":false},
+                       {"title":"Reply","has_intent":true,"reply":true,"reply_label":"Answer"},
+                       {"title":"Third","has_intent":true}]}"#,
+        );
+        let a = web_actions(&ev.actions);
+        // Capped at two, skipping the one without an intent; indexes refer to Android's list.
+        assert_eq!(a.len(), 2);
+        assert_eq!(a[0], json!({"action": "a0", "title": "Mark read"}));
+        assert_eq!(
+            a[1],
+            json!({"action": "a2", "title": "Reply", "type": "text", "placeholder": "Answer"})
+        );
+    }
+
+    #[test]
+    fn long_action_titles_are_cut() {
+        let a = web_actions(&[ActionInfo {
+            title: "x".repeat(100),
+            has_intent: true,
+            ..ActionInfo::default()
+        }]);
+        assert_eq!(
+            a[0]["title"].as_str().unwrap().chars().count(),
+            MAX_ACTION_TITLE
+        );
+    }
+
+    #[test]
+    fn builds_the_message() {
+        let ev = event(
+            r#"{"event":"posted","key":"k1","pkg":"a.b","clearable":true,"has_intent":true}"#,
+        );
+        let m = build_message("dev", &ev, "App", "Hello", "World");
+        assert_eq!(m.app_payload["title"], "Hello");
+        assert_eq!(m.hub_payload["title"], "App · Hello");
+        assert_eq!(m.app_payload["tag"], "dev/k1");
+        assert_eq!(m.app_payload["key"], "k1");
+        assert_eq!(m.app_payload["device"], "dev");
+        assert_eq!(m.app_payload["url"], "/app/dev/a.b/");
+        assert_eq!(m.hub_payload["url"], "/device/dev/apps/a.b");
+        assert_eq!(m.app_payload["has_intent"], true);
+        assert_eq!(m.app_payload["actions"], json!([]));
+        let m = build_message("dev", &ev, "App", "", "World");
+        assert_eq!(m.app_payload["title"], "App");
+        assert_eq!(m.hub_payload["title"], "App (dev)");
+    }
+
+    #[test]
+    fn builds_the_close_payload() {
+        assert_eq!(
+            close_payload("dev", "k1"),
+            json!({"type": "close", "device": "dev", "key": "k1", "tag": "dev/k1"})
+        );
+    }
 }

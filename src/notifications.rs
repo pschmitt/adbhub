@@ -45,6 +45,20 @@ pub enum Command {
 }
 
 impl Command {
+    /// Whether a browser's notification (Web Push) may send this: tapping,
+    /// dismissing, an action or an inline reply, nothing bulk or timed.
+    pub fn allowed_from_push(&self) -> bool {
+        matches!(
+            self,
+            Self::Dismiss { .. } | Self::Open { .. } | Self::Action { .. } | Self::Reply { .. }
+        )
+    }
+
+    /// The notification key the command targets.
+    pub fn notification_key(&self) -> Option<&str> {
+        self.key()
+    }
+
     fn key(&self) -> Option<&str> {
         match self {
             Self::DismissAll => None,
@@ -61,6 +75,13 @@ impl Request {
     /// Parses and validates one command message from the browser.
     pub fn parse(text: &str) -> Result<Self, String> {
         let req: Self = serde_json::from_str(text).map_err(|e| format!("bad command: {e}"))?;
+        req.validate()?;
+        Ok(req)
+    }
+
+    /// A validated request for a command that arrives without an id (REST).
+    pub fn for_command(id: u64, command: Command) -> Result<Self, String> {
+        let req = Self { id, command };
         req.validate()?;
         Ok(req)
     }
@@ -204,6 +225,19 @@ mod tests {
         let r =
             Request::parse(r#"{"id":5,"cmd":"reply","key":"k","index":1,"text":"hi"}"#).unwrap();
         assert!(matches!(r.command, Command::Reply { index: 1, .. }));
+    }
+
+    #[test]
+    fn push_commands_are_limited() {
+        let c = |json: &str| serde_json::from_str::<Command>(json).unwrap();
+        assert!(c(r#"{"cmd":"open","key":"k"}"#).allowed_from_push());
+        assert!(c(r#"{"cmd":"dismiss","key":"k"}"#).allowed_from_push());
+        assert!(c(r#"{"cmd":"action","key":"k","index":1}"#).allowed_from_push());
+        assert!(c(r#"{"cmd":"reply","key":"k","index":0,"text":"x"}"#).allowed_from_push());
+        assert!(!c(r#"{"cmd":"dismiss_all"}"#).allowed_from_push());
+        assert!(!c(r#"{"cmd":"snooze","key":"k","ms":900000}"#).allowed_from_push());
+        assert!(Request::for_command(1, c(r#"{"cmd":"open","key":""}"#)).is_err());
+        assert!(Request::for_command(1, c(r#"{"cmd":"open","key":"k"}"#)).is_ok());
     }
 
     #[test]

@@ -12,7 +12,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,7 +24,7 @@ use super::AppState;
 use crate::apps::admin::is_valid_package;
 use crate::helper;
 use crate::notifications::{
-    Event, Request, dnd_arg, parse_notifications_muted, parse_zen_mode, summarize,
+    Command, Event, Request, dnd_arg, parse_notifications_muted, parse_zen_mode, summarize,
 };
 
 const SHELL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -39,6 +39,7 @@ static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/devices/{id}/notifications/stream", get(stream))
+        .route("/api/devices/{id}/notifications/command", post(command))
         .route("/api/notifications/summary", get(summary))
         .route("/api/devices/{id}/dnd", get(dnd_get).post(dnd_set))
         .route(
@@ -168,6 +169,71 @@ async fn run_stream(mut socket: WebSocket, state: Arc<AppState>, id: String) {
         }
     }
     debug!(device = %id, "notification manager disconnected");
+}
+
+// --- One command (from a browser notification) --------------------------------
+
+/// Longest wait for the helper's `result`.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Sends one command over a fresh helper connection and waits for its result.
+async fn run_command(state: &AppState, id: &str, req: &Request) -> Result<()> {
+    let dev = state.registry.resolve(id).await?;
+    let stream = state
+        .registry
+        .adb()
+        .open_device_service(&dev.serial, helper::NOTIFY_SOCKET)
+        .await?;
+    let (read, mut write) = stream.into_split();
+    write.write_all(req.to_line().as_bytes()).await?;
+    let mut lines = BufReader::new(read).lines();
+    let wait = async {
+        while let Some(line) = lines.next_line().await? {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if v["event"] != "result" || v["id"] != req.id {
+                continue;
+            }
+            if v["ok"].as_bool() == Some(true) {
+                return Ok(());
+            }
+            bail!("{}", v["error"].as_str().unwrap_or("the device refused"));
+        }
+        bail!("the helper closed the connection")
+    };
+    tokio::time::timeout(COMMAND_TIMEOUT, wait)
+        .await
+        .context("the device did not answer in time")?
+}
+
+/// Tap, dismiss, action or reply on a notification, as sent by the service
+/// worker of a browser notification. Behind the normal sign-in like every
+/// other API route (the worker's same-origin fetch carries the cookie).
+async fn command(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(cmd): Json<Command>,
+) -> Response {
+    if !cmd.allowed_from_push() {
+        return error(StatusCode::BAD_REQUEST, "command not allowed here");
+    }
+    let key = cmd.notification_key().unwrap_or_default().to_owned();
+    let req = match Request::for_command(1, cmd) {
+        Ok(r) => r,
+        Err(e) => return error(StatusCode::BAD_REQUEST, e),
+    };
+    // Mark first: the device's removal event can beat the command's result.
+    // The browser's copy is already gone, so no close push for this one.
+    let tag = format!("{id}/{key}");
+    state.push.mark_web_origin(&tag);
+    match run_command(&state, &id, &req).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => {
+            state.push.take_web_origin(&tag);
+            error(StatusCode::BAD_GATEWAY, format!("{e:#}"))
+        }
+    }
 }
 
 // --- Dashboard summary --------------------------------------------------------

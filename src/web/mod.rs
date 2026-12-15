@@ -47,33 +47,117 @@ const ICON_512_PNG: &[u8] = include_bytes!("../../assets/icon-512.png");
 const ICON_MASKABLE_PNG: &[u8] = include_bytes!("../../assets/icon-maskable-512.png");
 
 /// Service worker of the hub and of every remote app PWA: shows forwarded
-/// notifications and opens (or focuses) the right page when one is tapped.
+/// notifications and keeps them in sync with the device. A tap sends the
+/// notification's tap intent to the device and opens (or focuses) the right
+/// page; action buttons run the Android action; closing the notification
+/// dismisses it on the device; a `close` push (the notification went away on
+/// the device) closes it here. The device calls go through the signed-in
+/// API (same-origin fetch, cookie).
 const SERVICE_WORKER_JS: &str = r#"self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', () => {});
+
+const deviceCommand = (device, body) =>
+  fetch('/api/devices/' + encodeURIComponent(device) + '/notifications/command', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }).then(async (r) => {
+    if (!r.ok) {
+      let msg = 'HTTP ' + r.status;
+      try { msg = (await r.json()).error || msg; } catch (_) {}
+      throw new Error(msg);
+    }
+  });
+
+const isChromium = () => /Chrome\//.test(self.navigator.userAgent);
+
+// Chrome insists that every push shows a notification and otherwise shows a
+// generic "updated in the background" one. A close push has nothing to show,
+// so Chrome gets a silent placeholder that goes away at once.
+async function placeholder() {
+  await self.registration.showNotification('adbhub', { tag: 'adbhub-sync', silent: true });
+  const shown = await self.registration.getNotifications({ tag: 'adbhub-sync' });
+  shown.forEach((n) => n.close());
+}
+
+async function closeFor(d) {
+  const tag = d.tag || (d.device + '/' + d.key);
+  (await self.registration.getNotifications({ tag })).forEach((n) => n.close());
+  if (isChromium()) await placeholder();
+}
+
 self.addEventListener('push', (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch (_) { d = { body: e.data ? e.data.text() : '' }; }
+  if (d.type === 'close') {
+    e.waitUntil(closeFor(d));
+    return;
+  }
   e.waitUntil(self.registration.showNotification(d.title || 'adbhub', {
     body: d.body || '',
     tag: d.tag,
     icon: d.icon,
-    data: { url: d.url || self.registration.scope },
+    actions: d.actions || [],
+    data: {
+      url: d.url || self.registration.scope,
+      device: d.device, key: d.key, actions: d.actions || [],
+      hasIntent: !!d.has_intent, clearable: d.clearable !== false,
+    },
   }));
 });
+
+async function openPage(data) {
+  const url = new URL(data.url || self.registration.scope, self.location.origin).href;
+  const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  for (const c of wins) {
+    if (!c.url.startsWith(self.registration.scope)) continue;
+    const focused = await c.focus();
+    if (c.url !== url && 'navigate' in focused) await focused.navigate(url);
+    return;
+  }
+  await self.clients.openWindow(url);
+}
+
+async function fail(what, err) {
+  await self.registration.showNotification('adbhub: ' + what + ' failed', {
+    body: String(err && err.message || err),
+    tag: 'adbhub-error',
+  });
+}
+
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
-  const url = new URL(e.notification.data && e.notification.data.url || self.registration.scope, self.location.origin).href;
+  const data = e.notification.data || {};
   e.waitUntil((async () => {
-    const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    for (const c of wins) {
-      if (!c.url.startsWith(self.registration.scope)) continue;
-      const focused = await c.focus();
-      if (c.url !== url && 'navigate' in focused) await focused.navigate(url);
+    const m = /^a(\d+)$/.exec(e.action || '');
+    if (m && data.device && data.key) {
+      const index = Number(m[1]);
+      const def = (data.actions || []).find((x) => x.action === e.action);
+      // An inline reply needs a browser that returns the typed text; without
+      // it the reply button just opens the page.
+      let action = { cmd: 'action', key: data.key, index };
+      if (typeof e.reply === 'string' && e.reply !== '') {
+        action = { cmd: 'reply', key: data.key, index, text: e.reply };
+      } else if (def && def.type === 'text') {
+        await openPage(data);
+        return;
+      }
+      try { await deviceCommand(data.device, action); } catch (err) { await fail('action', err); }
       return;
     }
-    await self.clients.openWindow(url);
+    if (data.device && data.key && data.hasIntent) {
+      deviceCommand(data.device, { cmd: 'open', key: data.key }).catch((err) => fail('opening it on the device', err));
+    }
+    await openPage(data);
   })());
+});
+
+// Only user dismissals fire this (close() from code does not), so there is no echo.
+self.addEventListener('notificationclose', (e) => {
+  const data = e.notification.data || {};
+  if (!data.device || !data.key || !data.clearable) return;
+  e.waitUntil(deviceCommand(data.device, { cmd: 'dismiss', key: data.key }).catch(() => {}));
 });
 "#;
 

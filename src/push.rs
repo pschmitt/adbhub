@@ -8,9 +8,10 @@
 //! The VAPID key is created on first start and kept in the cache dir, like
 //! the subscriptions; nothing needs provisioning.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use base64::Engine;
@@ -68,7 +69,13 @@ pub struct Message {
     pub hub_payload: serde_json::Value,
 }
 
+/// How long a dismissal, tap or action from a browser keeps the matching
+/// device-side removal from being echoed back as a close push.
+const WEB_ORIGIN_TTL: Duration = Duration::from_secs(60);
+
 pub struct Push {
+    /// Notification tag -> when a browser acted on it (see `mark_web_origin`).
+    web_origin: std::sync::Mutex<HashMap<String, Instant>>,
     vapid: ES256KeyPair,
     public_key: String,
     store: PathBuf,
@@ -111,12 +118,30 @@ impl Push {
             .build()
             .context("building the push HTTP client")?;
         Ok(Arc::new(Self {
+            web_origin: std::sync::Mutex::new(HashMap::new()),
             vapid,
             public_key,
             store,
             subs: RwLock::new(subs),
             http,
         }))
+    }
+
+    /// Remembers that a browser dismissed, opened or acted on the
+    /// notification `tag`: the device then removes it, and that removal must
+    /// not be pushed back as a close (it would only flash a notification on
+    /// Chrome).
+    pub fn mark_web_origin(&self, tag: &str) {
+        let mut m = self.web_origin.lock().unwrap_or_else(|e| e.into_inner());
+        m.retain(|_, at| at.elapsed() < WEB_ORIGIN_TTL);
+        m.insert(tag.to_owned(), Instant::now());
+    }
+
+    /// Whether `tag` was marked by `mark_web_origin` (and still is fresh); clears the mark.
+    pub fn take_web_origin(&self, tag: &str) -> bool {
+        let mut m = self.web_origin.lock().unwrap_or_else(|e| e.into_inner());
+        m.remove(tag)
+            .is_some_and(|at| at.elapsed() < WEB_ORIGIN_TTL)
     }
 
     /// The VAPID public key (uncompressed point, base64url) for `applicationServerKey`.
@@ -246,7 +271,7 @@ fn decode_keys(sub: &Subscription) -> Result<(PublicKey, Auth)> {
 
 #[cfg(test)]
 mod tests {
-    use super::Subscription;
+    use super::{Push, Subscription};
 
     fn sub(app: Option<&str>, all: bool, packages: &[&str]) -> Subscription {
         Subscription {
@@ -270,5 +295,17 @@ mod tests {
         assert!(sub(None, false, &["b"]).matches("b"));
         assert!(!sub(None, false, &["b"]).matches("c"));
         assert!(!sub(None, false, &[]).matches("c"));
+    }
+
+    #[test]
+    fn web_origin_is_taken_once() {
+        let dir = std::env::temp_dir().join(format!("adbhub-push-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let push = Push::load(&dir).unwrap();
+        assert!(!push.take_web_origin("d/k"));
+        push.mark_web_origin("d/k");
+        assert!(push.take_web_origin("d/k"));
+        assert!(!push.take_web_origin("d/k"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
