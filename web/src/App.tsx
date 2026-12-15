@@ -467,9 +467,9 @@ function Switch({ on }: { on: boolean }) {
   );
 }
 
-function MenuIcon({ name }: { name: keyof typeof MENU_ICONS }) {
+function MenuIcon({ name, size = 16 }: { name: keyof typeof MENU_ICONS; size?: number }) {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       {MENU_ICONS[name]}
     </svg>
   );
@@ -1203,7 +1203,7 @@ export function App() {
                   {d.proxy_port && <span>:{d.proxy_port}</span>}
                   {d.server && (
                     <span class="meta-badge" title={`Connected to the ${d.server} cluster node`}>
-                      <MenuIcon name="plug" />
+                      <MenuIcon name="plug" size={12} />
                       <span>via {d.server}</span>
                     </span>
                   )}
@@ -1320,12 +1320,6 @@ export function App() {
                     if (t === "screen" || t === "shell") setActiveRemoteApp(null);
                   }}
                 />
-                {selected.server && (
-                  <span class="meta-badge via-badge" title={`Connected to the ${selected.server} cluster node`}>
-                    <MenuIcon name="plug" />
-                    <span>via {selected.server}</span>
-                  </span>
-                )}
               </div>
               <div class="topbar-right">
                 <button
@@ -1352,10 +1346,24 @@ export function App() {
                   {menuOpen && (
                     <div class="menu-dropdown">
                       {/* On phones the transport switch lives here, not in the toolbar. */}
+                      {selected.server && !(selected.online && selected.transports && selected.transports.length > 1) && (
+                        <div class="menu-row" title={`Connected to the ${selected.server} cluster node`}>
+                          <span class="menu-item-icon menu-row-title">
+                            <MenuIcon name="plug" />
+                            ADB <span class="via-badge">via {selected.server}</span>
+                          </span>
+                        </div>
+                      )}
                       {selected.online && selected.transports && selected.transports.length > 1 && (
                         <div class="menu-transport">
                           <div class="menu-row">
-                            <span class="menu-item-icon menu-row-title"><MenuIcon name="plug" />ADB transport</span>
+                            <span class="menu-item-icon menu-row-title">
+                              <MenuIcon name="plug" />
+                              ADB transport
+                              {selected.server && (
+                                <span class="via-badge" title={`Connected to the ${selected.server} cluster node`}>via {selected.server}</span>
+                              )}
+                            </span>
                             <div class="segmented menu-seg">
                               {selected.transports.map((t) => (
                                 <button

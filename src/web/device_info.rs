@@ -41,13 +41,15 @@ echo '@@ip'
 ip -o addr 2>/dev/null
 echo '@@wifi'
 dumpsys wifi 2>/dev/null | grep -E -m4 'mWifiInfo|[Ff]actory'
-for a in "1 s16 com.android.shell" "1" "3 i32 0 s16 com.android.shell" "3 i32 1 s16 com.android.shell"; do echo '@@call'; service call iphonesubinfo $a 2>/dev/null; done
+for a in "1 s16 com.android.shell" "1" "3 i32 0 s16 com.android.shell" "3 i32 1 s16 com.android.shell" "4 i32 0 s16 com.android.shell" "4 i32 1 s16 com.android.shell"; do echo '@@call'; service call iphonesubinfo $a 2>/dev/null; done
+echo '@@call'
+service call econtroller 4 i32 0 s16 com.android.shell 2>/dev/null
 "#;
 
 /// The IMEI getters again, as root: only run when the shell user got no
 /// IMEI, the device has a mobile radio and an `su` binary.
 const SU_IMEI_SCRIPT: &str = r#"
-for a in "1 s16 com.android.shell" "1" "3 i32 0 s16 com.android.shell" "3 i32 1 s16 com.android.shell"; do echo '@@call'; su -c "service call iphonesubinfo $a" 2>/dev/null </dev/null; done
+for a in "1 s16 com.android.shell" "1" "3 i32 0 s16 com.android.shell" "3 i32 1 s16 com.android.shell" "4 i32 0 s16 com.android.shell" "4 i32 1 s16 com.android.shell"; do echo '@@call'; su -c "service call iphonesubinfo $a" 2>/dev/null </dev/null; done
 "#;
 
 const SU_TIMEOUT: Duration = Duration::from_secs(8);
@@ -234,6 +236,11 @@ fn call_strings(secs: &[(&str, String)]) -> Vec<String> {
     found
 }
 
+/// An eUICC id: 32 digits, starting with 89 (ITU-T E.118).
+fn is_eid(s: &str) -> bool {
+    s.len() == 32 && s.starts_with("89") && s.bytes().all(|b| b.is_ascii_digit())
+}
+
 fn is_imei(s: &str) -> bool {
     s.len() == 15 && s.bytes().all(|b| b.is_ascii_digit())
 }
@@ -416,6 +423,10 @@ fn parse_info(out: &str) -> Vec<InfoSection> {
         .filter(|s| s.len() == 14 && s.bytes().all(|b| b.is_ascii_hexdigit()))
     {
         ids.add("meid", "MEID", Some(meid.clone()));
+    }
+    // eSIM: IEuiccController.getEid(cardId 0) answers the shell user.
+    for eid in found.iter().filter(|s| is_eid(s)) {
+        ids.add("eid", "EID", Some(eid.clone()));
     }
 
     vec![device, net, ids]
@@ -745,5 +756,12 @@ mod tests {
         );
         // Root output appended after the shell's: the IMEI is found.
         assert_eq!(note_of(&format!("{rooted}{NO_IMEI}{AN_IMEI}")), None);
+    }
+
+    #[test]
+    fn eid_shape() {
+        assert!(is_eid("89049032000000000000000000000001"));
+        assert!(!is_eid("12049032000000000000000000000001"));
+        assert!(!is_eid("490154203237518"));
     }
 }
