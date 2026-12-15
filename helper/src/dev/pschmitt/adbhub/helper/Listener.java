@@ -30,6 +30,8 @@ import org.json.JSONObject;
 public final class Listener extends NotificationListenerService {
   private static final String TAG = "adbhub";
   private static final String SOCKET = "adbhub-notify";
+  private static final String APPS_SOCKET = "adbhub-apps";
+  private static final int ICON_SIZE = 192;
   private static final int MAX_TEXT = 2000;
 
   private final List<OutputStream> clients = new CopyOnWriteArrayList<>();
@@ -37,6 +39,7 @@ public final class Listener extends NotificationListenerService {
   private final ExecutorService writer = Executors.newSingleThreadExecutor();
 
   private LocalServerSocket server;
+  private LocalServerSocket appsServer;
   private Thread acceptor;
 
   @Override
@@ -87,6 +90,59 @@ public final class Listener extends NotificationListenerService {
     acceptor = new Thread(() -> acceptLoop(s), "adbhub-notify-accept");
     acceptor.setDaemon(true);
     acceptor.start();
+    startAppsServer();
+  }
+
+  /**
+   * {@code adbhub-apps}: on connect, writes the launchable apps with icons
+   * (see {@link AppList}) and closes. Unlike app_process as the shell user,
+   * the service has a real package identity, so icon loading works unrooted.
+   */
+  private void startAppsServer() {
+    try {
+      appsServer = new LocalServerSocket(APPS_SOCKET);
+    } catch (IOException e) {
+      Log.w(TAG, "cannot listen on @" + APPS_SOCKET, e);
+      return;
+    }
+    final LocalServerSocket s = appsServer;
+    Thread t = new Thread(() -> appsLoop(s), "adbhub-apps-accept");
+    t.setDaemon(true);
+    t.start();
+  }
+
+  private void appsLoop(LocalServerSocket s) {
+    while (true) {
+      final LocalSocket sock;
+      try {
+        sock = s.accept();
+      } catch (IOException e) {
+        return; // closed
+      }
+      Thread t = new Thread(() -> serveApps(sock), "adbhub-apps-serve");
+      t.setDaemon(true);
+      t.start();
+    }
+  }
+
+  private void serveApps(LocalSocket sock) {
+    try {
+      int uid = sock.getPeerCredentials().getUid();
+      if (uid != 0 && uid != 2000) {
+        Log.w(TAG, "refusing peer uid " + uid);
+        return;
+      }
+      OutputStream out = new java.io.BufferedOutputStream(sock.getOutputStream());
+      AppList.write(this, ICON_SIZE, out);
+      out.flush();
+    } catch (Exception e) {
+      Log.w(TAG, "apps", e);
+    } finally {
+      try {
+        sock.close();
+      } catch (IOException ignored) {
+      }
+    }
   }
 
   private synchronized void stopServer() {
@@ -96,6 +152,13 @@ public final class Listener extends NotificationListenerService {
     } catch (IOException ignored) {
     }
     server = null;
+    if (appsServer != null) {
+      try {
+        appsServer.close();
+      } catch (IOException ignored) {
+      }
+      appsServer = null;
+    }
     for (OutputStream out : clients) closeQuietly(out);
     clients.clear();
   }

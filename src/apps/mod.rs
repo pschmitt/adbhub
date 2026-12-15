@@ -1,13 +1,15 @@
 use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use base64::Engine;
 use image::{ImageFormat, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tracing::{debug, warn};
+use tokio::io::AsyncReadExt;
+use tracing::{debug, info, warn};
 
 use crate::adb::AdbClient;
 use crate::helper;
@@ -27,6 +29,8 @@ struct HelperAppLine {
     activity: Option<String>,
     label: String,
     icon: Option<String>,
+    #[serde(rename = "iconError")]
+    icon_error: Option<String>,
 }
 
 pub struct AppCatalog {
@@ -79,27 +83,69 @@ impl AppCatalog {
         }
         tokio::fs::create_dir_all(dir.join("icons")).await?;
 
-        let apps = if let Some(scrcpy) = &self.scrcpy_jar
-            && scrcpy.exists()
-        {
-            match self.fetch_via_helper(adb, serial, scrcpy, &dir).await {
-                Ok(list) if !list.is_empty() => list,
-                Ok(_) => self.fetch_via_pm(adb, serial).await?,
-                Err(err) => {
-                    warn!(%device_id, "helper app listing failed ({err}); falling back to pm");
-                    self.fetch_via_pm(adb, serial).await?
-                }
-            }
-        } else {
-            self.fetch_via_pm(adb, serial).await?
-        };
+        let apps = self.fetch(adb, device_id, serial, &dir).await?;
 
         let json = serde_json::to_string_pretty(&apps)?;
         tokio::fs::write(&index_path, json).await?;
         Ok(apps)
     }
 
-    async fn fetch_via_helper(
+    /// Lists the apps, best source first: the installed helper's service
+    /// (icons on every device), then `app_process` (icons only on rooted
+    /// devices), then `pm` (labels guessed from package names, no icons).
+    async fn fetch(
+        &self,
+        adb: &AdbClient,
+        device_id: &str,
+        serial: &str,
+        dir: &Path,
+    ) -> Result<Vec<RemoteApp>> {
+        match self.fetch_via_service(adb, serial, dir).await {
+            Ok(list) if !list.is_empty() => return Ok(list),
+            Ok(_) => warn!(%device_id, "helper service returned no apps"),
+            Err(err) => warn!(%device_id, "helper service app listing failed ({err:#})"),
+        }
+        if let Some(scrcpy) = &self.scrcpy_jar
+            && scrcpy.exists()
+        {
+            match self.fetch_via_app_process(adb, serial, scrcpy, dir).await {
+                Ok(list) if !list.is_empty() => return Ok(list),
+                Ok(_) => {}
+                Err(err) => {
+                    warn!(%device_id, "app_process app listing failed ({err:#}); falling back to pm");
+                }
+            }
+        }
+        self.fetch_via_pm(adb, serial).await
+    }
+
+    /// Reads the list from the helper's `adbhub-apps` socket. The helper is
+    /// installed and granted first; its service may need a moment to start.
+    async fn fetch_via_service(
+        &self,
+        adb: &AdbClient,
+        serial: &str,
+        dir: &Path,
+    ) -> Result<Vec<RemoteApp>> {
+        helper::ensure_installed(adb, serial).await?;
+        let mut last = None;
+        for attempt in 0..8 {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_millis(750)).await;
+            }
+            match read_apps_socket(adb, serial).await {
+                Ok(out) => {
+                    let (apps, with_icon) = parse_helper_output(&out, &dir.join("icons")).await;
+                    info!(%serial, apps = apps.len(), with_icon, "listed apps via the helper service");
+                    return Ok(apps);
+                }
+                Err(err) => last = Some(err),
+            }
+        }
+        Err(last.expect("at least one attempt"))
+    }
+
+    async fn fetch_via_app_process(
         &self,
         adb: &AdbClient,
         serial: &str,
@@ -118,34 +164,10 @@ impl AppCatalog {
             helper::APPS_CLASS
         );
         let out = adb.shell(serial, &cmd).await?;
-        let icons_dir = dir.join("icons");
-        let mut apps = Vec::new();
-        for line in out.lines() {
-            let trimmed = line.trim();
-            if !trimmed.starts_with('{') {
-                continue;
-            }
-            let Ok(entry) = serde_json::from_str::<HelperAppLine>(trimmed) else {
-                debug!("skipping unparseable helper line");
-                continue;
-            };
-            let mut has_icon = false;
-            if let Some(b64) = &entry.icon
-                && let Ok(png) = base64::engine::general_purpose::STANDARD.decode(b64)
-            {
-                let icon_path = icons_dir.join(format!("{}.png", entry.package));
-                if tokio::fs::write(&icon_path, &png).await.is_ok() {
-                    has_icon = true;
-                }
-            }
-            apps.push(RemoteApp {
-                package: entry.package,
-                activity: entry.activity,
-                label: entry.label,
-                has_icon,
-            });
+        let (apps, with_icon) = parse_helper_output(&out, &dir.join("icons")).await;
+        if !apps.is_empty() && with_icon == 0 {
+            warn!(%serial, "app_process listing produced no icons");
         }
-        apps.sort_by_key(|a| a.label.to_lowercase());
         Ok(apps)
     }
 
@@ -215,6 +237,53 @@ impl AppCatalog {
         }
         Ok((out, real))
     }
+}
+
+async fn read_apps_socket(adb: &AdbClient, serial: &str) -> Result<String> {
+    let mut stream = adb.open_device_service(serial, helper::APPS_SOCKET).await?;
+    let mut out = String::new();
+    tokio::time::timeout(Duration::from_secs(60), stream.read_to_string(&mut out))
+        .await
+        .context("timed out reading the app list")??;
+    Ok(out)
+}
+
+/// Parses the helper's JSON lines, stores the icons under `icons_dir` and
+/// returns the apps (sorted by label) with the number that got an icon.
+async fn parse_helper_output(out: &str, icons_dir: &Path) -> (Vec<RemoteApp>, usize) {
+    let mut apps = Vec::new();
+    let mut with_icon = 0;
+    for line in out.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<HelperAppLine>(trimmed) else {
+            debug!("skipping unparseable helper line");
+            continue;
+        };
+        if let Some(err) = &entry.icon_error {
+            debug!(package = %entry.package, "no icon: {err}");
+        }
+        let mut has_icon = false;
+        if let Some(b64) = &entry.icon
+            && let Ok(png) = base64::engine::general_purpose::STANDARD.decode(b64)
+            && tokio::fs::write(icons_dir.join(format!("{}.png", entry.package)), &png)
+                .await
+                .is_ok()
+        {
+            has_icon = true;
+            with_icon += 1;
+        }
+        apps.push(RemoteApp {
+            package: entry.package,
+            activity: entry.activity,
+            label: entry.label,
+            has_icon,
+        });
+    }
+    apps.sort_by_key(|a| a.label.to_lowercase());
+    (apps, with_icon)
 }
 
 pub fn parse_pm_activities(raw: &str) -> Vec<RemoteApp> {
@@ -340,6 +409,24 @@ priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true
         assert_eq!(apps.len(), 2);
         assert_eq!(apps[0].package, "org.thoughtcrime.securesms");
         assert_eq!(apps[0].label, "Securesms");
+    }
+
+    #[tokio::test]
+    async fn parses_helper_lines_with_and_without_icons() {
+        let dir = std::env::temp_dir().join(format!("adbhub-test-{}", std::process::id()));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let out = "\
+{\"package\":\"b.app\",\"activity\":\".Main\",\"label\":\"Beta\",\"icon\":\"iVBORw0KGgo=\"}
+{\"package\":\"a.app\",\"activity\":\".Main\",\"label\":\"Alpha\",\"iconError\":\"boom\"}
+junk
+";
+        let (apps, with_icon) = parse_helper_output(out, &dir).await;
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        assert_eq!(with_icon, 1);
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[0].label, "Alpha");
+        assert!(!apps[0].has_icon);
+        assert!(apps[1].has_icon);
     }
 
     #[test]

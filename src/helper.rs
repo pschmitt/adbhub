@@ -1,6 +1,6 @@
 //! The on-device helper (helper/): one APK that adbhub both runs with
 //! `app_process` (the `Apps` lister) and installs as an app (the
-//! notification listener). Installing and granting work over adb without
+//! notification listener, which also serves the app list with icons). Installing and granting work over adb without
 //! root: the shell user may `pm install` and `cmd notification allow_listener`.
 
 use anyhow::{Result, bail};
@@ -19,6 +19,8 @@ pub const REMOTE_APK: &str = "/data/local/tmp/adbhub-helper.apk";
 const LISTENER: &str = "dev.pschmitt.adbhub.helper/dev.pschmitt.adbhub.helper.Listener";
 /// Abstract socket the listener streams events on.
 pub const NOTIFY_SOCKET: &str = "localabstract:adbhub-notify";
+/// Abstract socket the listener serves the app list (with icons) on.
+pub const APPS_SOCKET: &str = "localabstract:adbhub-apps";
 
 fn helper_sha256() -> String {
     Sha256::digest(HELPER_APK)

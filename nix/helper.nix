@@ -30,12 +30,13 @@ let
 in
 stdenvNoCC.mkDerivation {
   pname = "adbhub-helper";
-  version = "1";
+  version = "2";
 
   src = lib.fileset.toSource {
     root = ../helper;
     fileset = lib.fileset.unions [
       ../helper/AndroidManifest.xml
+      ../helper/res
       ../helper/src
     ];
   };
@@ -52,8 +53,10 @@ stdenvNoCC.mkDerivation {
       -classpath ${androidJar} -d classes $(find src -name '*.java' | sort)
     ${buildTools}/d8 --release --min-api 26 --lib ${androidJar} \
       --output dex $(find classes -name '*.class' | sort)
+    ${buildTools}/aapt2 compile --dir res -o res.zip
     ${buildTools}/aapt2 link -o unsigned.apk \
-      --manifest AndroidManifest.xml -I ${androidJar}
+      --manifest AndroidManifest.xml -I ${androidJar} \
+      -R res.zip --auto-add-overlay
     (cd dex && zip -X -q ../unsigned.apk classes.dex)
     ${buildTools}/zipalign -p -f 4 unsigned.apk aligned.apk
     keytool -genkeypair -keystore key.jks -storepass adbhub -keypass adbhub \

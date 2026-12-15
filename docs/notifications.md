@@ -33,8 +33,11 @@ is created on first start in `<cache_dir>/vapid.key`. Browsers subscribe from
 the service worker of the hub or of the remote app, so a remote app's WebAPK
 receives the notifications itself.
 
-The same APK carries the `Apps` class adbhub runs with `app_process` for app
-labels and icons.
+The listener service also serves the app list on the abstract socket
+`adbhub-apps` (same peer check): labels and icons rendered with the helper's
+own identity, so icons work on unrooted devices. That needs
+`QUERY_ALL_PACKAGES`. The same APK carries the `Apps` class adbhub runs with
+`app_process` as a fallback (icons only on rooted devices).
 
 ## Building the helper
 

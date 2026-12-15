@@ -3,18 +3,32 @@
   adbhub helper. adbhub installs it over adb and grants the listener access
   with `cmd notification allow_listener`; no root needed. The Apps class is
   also run directly with app_process (CLASSPATH=<apk>) to list launchable
-  apps with labels and icons.
+  apps with labels and icons; the listener service serves the same list on
+  the abstract socket adbhub-apps, with icons on unrooted devices too.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.pschmitt.adbhub.helper"
-    android:versionCode="1"
-    android:versionName="1">
+    android:versionCode="2"
+    android:versionName="2">
 
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
+  <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+
   <application
       android:allowBackup="false"
+      android:icon="@mipmap/ic_launcher"
+      android:roundIcon="@mipmap/ic_launcher_round"
       android:label="adbhub helper">
+    <activity
+        android:name=".MainActivity"
+        android:exported="true"
+        android:label="adbhub helper">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity>
     <service
         android:name=".Listener"
         android:exported="true"
