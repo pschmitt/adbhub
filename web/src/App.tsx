@@ -1358,6 +1358,9 @@ export function App() {
       icon: icon("dashboard"),
       run: showDashboard,
     });
+    // Stream-only entries (settings, Lite mode, stream actions) are offered on
+    // the Screen tab and remote-app pages only, like the overflow menu.
+    if (streamView) {
     out.push({
       id: "settings:stream",
       section: "Settings",
@@ -1387,6 +1390,7 @@ export function App() {
       icon: icon("leaf"),
       run: () => openLiteSettings(),
     });
+    }
     out.push({
       id: "go:files",
       section: "Go to",
@@ -1417,6 +1421,7 @@ export function App() {
     if (dev?.online) {
       const a = (id: string, label: string, ic: keyof typeof MENU_ICONS, run: () => void, hint?: string, keywords?: string) =>
         out.push({ id: `act:${id}`, section: `Actions · ${dev.label}`, label, icon: icon(ic), run, hint, keywords });
+      if (streamView) {
       a("rotate", "Rotate screen", "rotate", () => viewerActionsRef.current?.rotate(), undefined, "orientation landscape portrait");
       for (const o of ORIENTATIONS) {
         a(`orient:${o.id}`, o.id === "auto" ? "Orientation: follow the device" : `Orientation: fixed at ${o.label}`, "rotate", () => setOrientation(o.id), orientation === o.id ? "current" : undefined, "portrait landscape upside down rotate");
@@ -1441,6 +1446,7 @@ export function App() {
         setActiveRemoteApp(null);
         setScreenVirtual((v) => !v);
       }, screenVirtual ? "Virtual" : "Physical");
+      }
       a("refresh-apps", "Refresh app list", "refresh", () => {
         setTab("apps");
         void loadApps(dev.id, true);
@@ -1488,7 +1494,7 @@ export function App() {
       out.push({ id: "general:install", section: "General", label: "Install adbhub as an app", icon: icon("install"), keywords: "pwa home screen desktop", run: () => void promptInstall() });
     }
     if (dev?.online) {
-      for (const p of ["phone", "tablet", "window", "device"] as const) {
+      for (const p of streamView ? (["phone", "tablet", "window", "device"] as const) : []) {
         out.push({
           id: `preset:${p}`,
           section: "Display size for apps",
