@@ -144,8 +144,9 @@ pub fn ago(now: u64, then: u64) -> String {
 /// The color and icon of a scan result's state.
 pub fn scan_state_look(state: ScanState) -> (Paint, Glyph) {
     match state {
-        ScanState::Connectable => (Paint::Green, Glyph::Wifi),
         ScanState::Authorized => (Paint::Green, Glyph::Authorized),
+        ScanState::Open => (Paint::Yellow, Glyph::Wifi),
+        ScanState::Advertised | ScanState::WirelessDebugging => (Paint::Dim, Glyph::Wifi),
         ScanState::NeedsPairing => (Paint::Yellow, Glyph::Pair),
         ScanState::NeedsAuthorization => (Paint::Yellow, Glyph::Auth),
     }
@@ -384,6 +385,7 @@ pub(crate) mod tests {
             device: device.map(str::to_owned),
             device_label: device.map(|_| "Pixel 4a".to_owned()),
             device_kind: device.map(|_| "phone".to_owned()),
+            connected: false,
         }
     }
 
@@ -408,7 +410,7 @@ pub(crate) mod tests {
     #[test]
     fn scan_table_shows_target_state_and_status() {
         let rows = vec![
-            scan_row("192.168.1.9", ScanState::Connectable, Status::New, None),
+            scan_row("192.168.1.9", ScanState::Open, Status::New, None),
             scan_row(
                 "192.168.1.10",
                 ScanState::NeedsAuthorization,
@@ -427,7 +429,7 @@ pub(crate) mod tests {
         assert!(lines[0].starts_with("TARGET"), "{out}");
         assert!(
             lines[1].contains("192.168.1.9:5555")
-                && lines[1].contains("connectable")
+                && lines[1].contains("open, no auth")
                 && lines[1].contains("new")
         );
         assert!(lines[2].contains("needs authorization") && lines[2].contains("known: zf10"));

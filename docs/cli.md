@@ -24,9 +24,9 @@ adbhub declaroid diff <device>                # show declaroid drift for a devic
 adbhub declaroid apply <device> [--enforce]   # apply declaroid config to a device
 adbhub tui                                    # interactive ratatui dashboard
 adbhub connect <device>                       # put the device on this host's adb server, print its serial
-adbhub scrcpy <device> [--notify] [-- ARGS]   # focus/run a reconnecting scrcpy window
+adbhub scrcpy <device> [--notify] [--audio] [-- ARGS]  # focus/run a reconnecting scrcpy window (audio off by default)
 adbhub shell <device> [-- CMD...]             # adb shell, exit code passed through
-adbhub scan [--node N] [--subnet CIDR] [--port N] [--cached] [--json]  # find devices on the network
+adbhub scan [--node N] [--subnet CIDR] [--port N] [--cached] [--show-connected] [--json]  # find devices on the network
 adbhub scan dismiss <ip:port> [--undo]        # hide a scan result
 adbhub scan connect <ip:port>                 # adb connect a scan result
 adbhub screenshot [device] [-o FILE|-] [-s|--screencap] [--copy] [--open]  # smart screenshot
@@ -35,7 +35,7 @@ adbhub desktop-entries [--dir DIR]            # one scrcpy launcher per configur
 ```
 
 `scan` is described in [Network scan](scan.md), `screenshot` in [Screenshots](screenshot.md),
-`logcat` in [Logcat](logcat.md).
+`logcat` in [Logcat](logcat.md), device audio (`scrcpy --audio`) in [Device audio](audio.md).
 
 `connect`, `scrcpy`, `shell`, `screenshot` and `logcat` are meant for [cluster nodes](cluster.md#the-cli-on-a-node).
 
@@ -100,7 +100,7 @@ In the list:
   devices found by background scans). There: `←` `→` pick the host, `enter` or `s`
   scans, `c` connects, `p` pairs the selected result (asks for the code), `m` types a
   host:port to connect to (`enter`) or, after `tab`, a pairing code to pair with,
-  `d` dismisses, `u` restores, `a` shows dismissed results, `y`
+  `d` dismisses, `u` restores, `a` shows dismissed results, `o` shows connected devices (hidden by default), `?` lists the states, `y`
   copies the `devices.<id>.connect` Nix snippet (OSC 52), `r` reloads, `esc` goes back
 - `P`: a [screenshot](screenshot.md) of the selected device, saved to
   `$XDG_PICTURES_DIR/adbhub/` (else `~/Pictures/adbhub/`); the notice shows the path
@@ -144,7 +144,8 @@ The layout follows the real terminal size, so a phone or a small tmux pane works
   The pane's session has its own id, so a web UI stream of the same device is not
   affected. The scrcpy-server jar and version are the ones of the `scrcpy` in use
   (`--scrcpy`, `ADBHUB_SCRCPY`, `SCRCPY_SERVER_PATH`), as for screenshots. The
-  video is stopped when the tab is not on show.
+  video is stopped when the tab is not on show. The pane has no audio (a terminal
+  cannot play it, see [Device audio](audio.md)): use `adbhub scrcpy <device> --audio`.
   - Keys go to the device as typed (text, Enter, Backspace, arrows, Tab, function
     keys; `Esc` is Back, see the double `Esc` above). `Alt-H` Home, `Alt-B` Back, `Alt-S` app switcher, `Alt-P`
     power, `Alt-M` menu, `Alt-Up` / `Alt-Down` volume, `Alt-N` notifications

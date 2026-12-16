@@ -70,6 +70,25 @@ pub struct Row {
     /// The known device's form factor (`phone`, `tablet`, `tv`).
     #[serde(default)]
     pub device_kind: Option<String>,
+    /// The known device is online in adbhub right now (a known but offline device
+    /// is not connected: it may be worth reconnecting).
+    #[serde(default)]
+    pub connected: bool,
+}
+
+/// The rows to show: all of them, or without the connected ones; and how many of
+/// the connected ones were left out.
+pub fn visible_rows(rows: &[Row], show_connected: bool) -> (Vec<&Row>, usize) {
+    let hidden = if show_connected {
+        0
+    } else {
+        rows.iter().filter(|r| r.connected).count()
+    };
+    let shown = rows
+        .iter()
+        .filter(|r| show_connected || !r.connected)
+        .collect();
+    (shown, hidden)
 }
 
 impl Row {
@@ -179,6 +198,7 @@ impl ScanStore {
                     status,
                     device_label: known.map(|d| d.label.clone()),
                     device_kind: known.map(|d| d.form_factor.clone()),
+                    connected: known.is_some_and(|d| d.online),
                     device,
                 }
             })
@@ -226,12 +246,7 @@ mod tests {
     use crate::scan::model::{ScanState, Source};
 
     fn found(ip: &str, port: u16) -> Found {
-        Found::new(
-            ip.parse().unwrap(),
-            port,
-            Source::Probe,
-            ScanState::Connectable,
-        )
+        Found::new(ip.parse().unwrap(), port, Source::Probe, ScanState::Open)
     }
 
     #[test]
@@ -347,6 +362,7 @@ mod tests {
             device: Some("zf10".into()),
             device_label: Some("Living room".into()),
             device_kind: Some("tv".into()),
+            connected: false,
         };
         let json = serde_json::to_value(&row).unwrap();
         assert_eq!(json["device"], "flame");
@@ -391,5 +407,42 @@ mod tests {
         assert_eq!(json["status"], "known");
         assert_eq!(json["device_id"], "zf10");
         assert_eq!(json["first_seen"], 1);
+    }
+
+    #[test]
+    fn connected_rows_are_known_and_online_and_can_be_hidden() {
+        let mut store = ScanStore::default();
+        store.update_host(
+            "fnuc",
+            vec![
+                found("10.0.0.2", 5555),
+                found("10.0.0.3", 5555),
+                found("10.0.0.4", 5555),
+            ],
+            1,
+        );
+        let mut on = view("on", "device", Some("tcp"), None);
+        on.serial = Some("10.0.0.2:5555".into());
+        on.online = true;
+        let mut off = view("off", "offline", Some("tcp"), None);
+        off.serial = Some("10.0.0.3:5555".into());
+        off.online = false;
+        let rows = store.rows("fnuc", &[on, off]);
+        assert_eq!(
+            rows.iter().map(|r| r.connected).collect::<Vec<_>>(),
+            [true, false, false]
+        );
+        assert_eq!(rows[1].status, Status::Known);
+        let (shown, hidden) = visible_rows(&rows, false);
+        assert_eq!(shown.len(), 2);
+        assert_eq!(hidden, 1);
+        let (shown, hidden) = visible_rows(&rows, true);
+        assert_eq!((shown.len(), hidden), (3, 0));
+        // The badge counts new results only, whatever is hidden.
+        assert_eq!(rows.iter().filter(|r| r.status == Status::New).count(), 1);
+        // Rows from before the field existed read as not connected.
+        let mut json = serde_json::to_value(&rows[0]).unwrap();
+        json.as_object_mut().unwrap().remove("connected");
+        assert!(!serde_json::from_value::<Row>(json).unwrap().connected);
     }
 }

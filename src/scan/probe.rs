@@ -79,11 +79,11 @@ pub fn found_from_reply(ip: Ipv4Addr, port: u16, reply: Reply) -> Found {
         f
     };
     match reply {
-        Reply::Banner(b) => with_banner(ScanState::Connectable, b),
+        Reply::Banner(b) => with_banner(ScanState::Open, b),
         Reply::Authorized(b) => with_banner(ScanState::Authorized, b),
         Reply::Auth => Found::new(ip, port, Source::Probe, ScanState::NeedsAuthorization),
         Reply::Tls => {
-            let mut f = Found::new(ip, port, Source::Probe, ScanState::Connectable);
+            let mut f = Found::new(ip, port, Source::Probe, ScanState::WirelessDebugging);
             f.tls = true;
             f
         }
@@ -157,7 +157,7 @@ mod tests {
         .await;
         let reply = handshake(addr, T, T, &[]).await.unwrap();
         let f = found_from_reply(Ipv4Addr::LOCALHOST, addr.port(), reply);
-        assert_eq!(f.state, ScanState::Connectable);
+        assert_eq!(f.state, ScanState::Open);
         assert_eq!(f.model.as_deref(), Some("Pixel 4a"));
         assert_eq!(f.product.as_deref(), Some("sunfish"));
         assert_eq!(f.sources, [Source::Probe]);
@@ -272,7 +272,7 @@ mod tests {
         let reply = handshake(addr, T, T, &[]).await.unwrap();
         let f = found_from_reply(Ipv4Addr::LOCALHOST, addr.port(), reply);
         assert!(f.tls);
-        assert_eq!(f.state, ScanState::Connectable);
+        assert_eq!(f.state, ScanState::WirelessDebugging);
     }
 
     #[tokio::test]

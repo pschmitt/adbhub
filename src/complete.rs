@@ -416,7 +416,7 @@ mod tests {
                 host(
                     "fnuc",
                     vec![
-                        scan_row("10.0.0.2", ScanState::Connectable, Status::New, None),
+                        scan_row("10.0.0.2", ScanState::Open, Status::New, None),
                         scan_row(
                             "10.0.0.3",
                             ScanState::NeedsPairing,
@@ -427,12 +427,7 @@ mod tests {
                 ),
                 host(
                     "gk4",
-                    vec![scan_row(
-                        "10.0.0.2",
-                        ScanState::Connectable,
-                        Status::New,
-                        None,
-                    )],
+                    vec![scan_row("10.0.0.2", ScanState::Open, Status::New, None)],
                 ),
             ],
             new: 2,
@@ -480,7 +475,14 @@ mod tests {
             "{subs:?}"
         );
         let flags = complete(&["adbhub", "scan", "--"]);
-        for want in ["--node", "--subnet", "--port", "--cached", "--json"] {
+        for want in [
+            "--node",
+            "--subnet",
+            "--port",
+            "--cached",
+            "--show-connected",
+            "--json",
+        ] {
             assert!(flags.iter().any(|s| s == want), "{want} in {flags:?}");
         }
         let after = complete(&["adbhub", "scan", "dismiss", "--"]);
@@ -579,5 +581,31 @@ mod tests {
         // The device is optional; the two methods exclude each other.
         assert!(crate::Cli::try_parse_from(["adbhub", "screenshot"]).is_ok());
         assert!(crate::Cli::try_parse_from(["adbhub", "screenshot", "-s", "--screencap"]).is_err());
+    }
+
+    #[test]
+    fn scrcpy_completes_its_audio_flag_and_defaults_to_off() {
+        use clap::{CommandFactory, Parser};
+        let mut cmd = crate::Cli::command();
+        let args: Vec<std::ffi::OsString> = ["adbhub", "scrcpy", "--"]
+            .iter()
+            .map(Into::into)
+            .collect();
+        let got: Vec<String> = clap_complete::engine::complete(&mut cmd, args, 2, None)
+            .unwrap()
+            .iter()
+            .map(|c| c.get_value().to_string_lossy().into_owned())
+            .collect();
+        for want in ["--audio", "--notify", "--yes"] {
+            assert!(got.iter().any(|s| s == want), "{want} in {got:?}");
+        }
+        let audio_of = |args: &[&str]| match crate::Cli::try_parse_from(args).unwrap().command {
+            crate::Commands::Scrcpy { audio, args, .. } => (audio, args),
+            _ => panic!("not the scrcpy command"),
+        };
+        assert!(!audio_of(&["adbhub", "scrcpy", "p11"]).0);
+        let (audio, rest) = audio_of(&["adbhub", "scrcpy", "p11", "--audio", "--", "--max-size", "800"]);
+        assert!(audio);
+        assert_eq!(rest, ["--max-size", "800"]);
     }
 }

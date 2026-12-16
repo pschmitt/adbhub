@@ -4,11 +4,19 @@ import { currentSubscription, ensureSubscription, pushCall, pushSupported, saveS
 import { ConnectForm } from "./ConnectForm";
 import "./AddDevice.css";
 
+export type ScanState =
+  | "authorized"
+  | "open"
+  | "advertised"
+  | "wireless_debugging"
+  | "needs_pairing"
+  | "needs_authorization";
+
 export interface ScanFound {
   ip: string;
   port: number;
   sources: string[];
-  state: "connectable" | "authorized" | "needs_pairing" | "needs_authorization";
+  state: ScanState;
   name?: string | null;
   model?: string | null;
   device?: string | null;
@@ -30,6 +38,8 @@ export interface ScanFound {
   /** The known device's label and form factor (phone, tablet, tv). */
   device_label?: string | null;
   device_kind?: string | null;
+  /** The known device is online in adbhub right now. */
+  connected?: boolean;
 }
 
 export interface ScanHost {
@@ -131,12 +141,43 @@ function Icon({ name, size = 15 }: { name: keyof typeof ICONS; size?: number }) 
   );
 }
 
-const STATE_TEXT: Record<ScanFound["state"], string> = {
-  connectable: "connectable",
+const STATE_TEXT: Record<ScanState, string> = {
   authorized: "authorized",
+  open: "open, no auth",
+  advertised: "advertised",
+  wireless_debugging: "wireless debugging",
   needs_pairing: "needs pairing",
   needs_authorization: "needs authorization",
 };
+
+/** What each state means (mirrors `ScanState::explain` on the server). */
+export const STATE_HINT: Record<ScanState, string> = {
+  authorized: "adbd accepted this host's key: connects without a prompt",
+  open: "adbd answered without asking for a key: it accepts anyone (insecure)",
+  advertised: "seen via mDNS only, not probed",
+  wireless_debugging: "TLS wireless debugging: connects only if this host was paired before",
+  needs_pairing: "the pairing dialog is open: pair with the code first",
+  needs_authorization: "adbd asked for a key and does not trust this host's: accept the prompt on the device",
+};
+
+const HIDE_CONNECTED_KEY = "adbhub.scanHideConnected";
+
+/** The results to list: dismissed ones only when asked for, connected ones unless shown;
+ * and how many connected ones that leaves out. */
+export function visibleRows(
+  results: ScanFound[],
+  showDismissed: boolean,
+  hideConnected: boolean,
+): { rows: ScanFound[]; hidden: number } {
+  const base = results.filter((r) => showDismissed || r.status !== "dismissed");
+  const rows = hideConnected ? base.filter((r) => !r.connected) : base;
+  return { rows, hidden: base.length - rows.length };
+}
+
+/** A wireless-debugging row of a host that has a probed classic row too: the same device. */
+export const isSecondary = (r: ScanFound, all: ScanFound[]) =>
+  r.state === "wireless_debugging" &&
+  all.some((o) => o.ip === r.ip && o.port !== r.port && o.sources.includes("probe") && o.state !== "wireless_debugging");
 
 const SOURCE_TEXT: Record<string, string> = {
   mdns_connect: "mDNS",
@@ -231,6 +272,8 @@ export function AddDevice({ onClose, onOverview, onOpen }: Props) {
   const [host, setHost] = useState<string | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [showDismissed, setShowDismissed] = useState(false);
+  const [hideConnected, setHideConnected] = useState(() => localStorage.getItem(HIDE_CONNECTED_KEY) !== "false");
+  const [legend, setLegend] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
   const scanHeading = useRef<HTMLHeadingElement>(null);
@@ -275,7 +318,7 @@ export function AddDevice({ onClose, onOverview, onOpen }: Props) {
 
   const current = overview?.hosts.find((h) => h.host === host) ?? null;
   const hostArg = current && !current.local ? current.host : null;
-  const rows = (current?.results ?? []).filter((r) => showDismissed || r.status !== "dismissed");
+  const { rows, hidden } = visibleRows(current?.results ?? [], showDismissed, hideConnected);
 
   const scan = async () => {
     if (!current || progress) return;
@@ -478,17 +521,38 @@ export function AddDevice({ onClose, onOverview, onOpen }: Props) {
               </span>
             </label>
 
+            <label class="scan-switch-row">
+              <span>Hide connected devices</span>
+              <span class="switch">
+                <input
+                  type="checkbox"
+                  checked={hideConnected}
+                  onChange={(e) => {
+                    const on = e.currentTarget.checked;
+                    localStorage.setItem(HIDE_CONNECTED_KEY, on ? "true" : "false");
+                    setHideConnected(on);
+                  }}
+                />
+                <span class="switch-track" />
+              </span>
+            </label>
+
             {current && !progress && (
               <div class="scan-meta">
                 {current.scanned_at ? `Scanned ${ago(current.scanned_at)}` : "Not scanned yet"} · {current.results.length}{" "}
                 results
+                {hidden > 0 && ` · ${hidden} connected hidden`}
               </div>
             )}
 
             {rows.length === 0 ? (
               <div class="scan-empty">
                 <strong>No ADB devices found</strong>
-                <span>Press Scan to look on {current?.host ?? "this host"}'s networks.</span>
+                <span>
+                  {hidden > 0
+                    ? `${hidden} connected hidden: turn off "Hide connected devices" to list them.`
+                    : `Press Scan to look on ${current?.host ?? "this host"}'s networks.`}
+                </span>
               </div>
             ) : (
               <div class="scan-list" role="table" aria-label="Scan results">
@@ -496,15 +560,40 @@ export function AddDevice({ onClose, onOverview, onOpen }: Props) {
                   <span role="columnheader">Address</span>
                   <span role="columnheader">Device</span>
                   <span role="columnheader">Source</span>
-                  <span role="columnheader">State</span>
+                  <span role="columnheader" class="scan-statehead">
+                    State
+                    <button
+                      class={legend ? "scan-info active" : "scan-info"}
+                      aria-label="What the states mean"
+                      aria-expanded={legend}
+                      title={(Object.keys(STATE_TEXT) as ScanState[]).map((k) => `${STATE_TEXT[k]}: ${STATE_HINT[k]}`).join("\n")}
+                      onClick={() => setLegend(!legend)}
+                    >
+                      i
+                    </button>
+                  </span>
                   <span role="columnheader" />
                 </div>
+                {legend && (
+                  <dl class="scan-legend">
+                    {(Object.keys(STATE_TEXT) as ScanState[]).map((k) => (
+                      <div key={k}>
+                        <dt>
+                          <span class={`scan-state ${k}`}>{STATE_TEXT[k]}</span>
+                        </dt>
+                        <dd>{STATE_HINT[k]}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                )}
                 <div class="scan-body">
                   {rows.map((r) => {
                     const ident = identity(r);
-                    const connectable = r.state === "connectable" || r.state === "authorized";
+                    const connectable = r.state !== "needs_pairing";
+                    const primary = r.state === "authorized" || r.state === "open";
+                    const secondary = isSecondary(r, current?.results ?? []);
                     return (
-                      <div key={target(r)} class={`scan-row ${r.status}`} role="row">
+                      <div key={target(r)} class={`scan-row ${r.status}${secondary ? " secondary" : ""}`} role="row">
                         <span class="scan-addr" role="cell">
                           {target(r)}
                         </span>
@@ -541,16 +630,20 @@ export function AddDevice({ onClose, onOverview, onOpen }: Props) {
                           ))}
                         </span>
                         <span class="scan-statecell" role="cell">
-                          <span class={`scan-state ${r.state}`}>{STATE_TEXT[r.state]}</span>
+                          <span class={`scan-state ${r.state}`} title={STATE_HINT[r.state]}>
+                            {STATE_TEXT[r.state]}
+                          </span>
                         </span>
                         <span class="scan-actions" role="cell">
                           {connectable && (
                             <button
-                              class={r.state === "authorized" ? "btn primary scan-act" : "btn scan-act"}
+                              class={primary ? "btn primary scan-act" : "btn scan-act"}
                               title={
                                 r.state === "authorized"
                                   ? "adb connect: this host's key is accepted, no prompt"
-                                  : "adb connect"
+                                  : r.state === "needs_authorization"
+                                    ? "adb connect: the device asks you to accept this host's key"
+                                    : STATE_HINT[r.state]
                               }
                               disabled={busy === target(r)}
                               onClick={() => void act(r, "connect")}

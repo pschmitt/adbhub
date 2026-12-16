@@ -158,7 +158,7 @@ mod tests {
             "10.0.0.2".parse().unwrap(),
             5555,
             crate::scan::model::Source::Probe,
-            crate::scan::model::ScanState::Connectable,
+            crate::scan::model::ScanState::Open,
         );
         assert_eq!(svc.record("gk4", vec![f]).len(), 1);
         let again = ScanService::new(&cfg).unwrap();

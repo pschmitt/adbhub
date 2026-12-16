@@ -257,7 +257,7 @@ IP address       HW type     Flags       HW address            Mask     Device
                 "192.0.2.7".parse().unwrap(),
                 5555,
                 Source::Probe,
-                ScanState::Connectable,
+                ScanState::Open,
             )
         };
         let mut f = new();

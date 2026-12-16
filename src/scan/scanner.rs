@@ -66,7 +66,8 @@ pub struct Progress {
 pub fn found_from_mdns(source: Source, services: &[Service]) -> Vec<Found> {
     let state = match source {
         Source::MdnsPairing => ScanState::NeedsPairing,
-        _ => ScanState::Connectable,
+        Source::MdnsAdb | Source::Probe => ScanState::Advertised,
+        Source::MdnsConnect => ScanState::WirelessDebugging,
     };
     services
         .iter()
@@ -80,6 +81,41 @@ pub fn found_from_mdns(source: Source, services: &[Service]) -> Vec<Found> {
             Some(f)
         })
         .collect()
+}
+
+/// The classic adb-over-TCP port, probed on every host mDNS found.
+pub const CLASSIC_PORT: u16 = 5555;
+
+/// What to probe in addition to the sweep, learned from mDNS: the address and port of
+/// every plain `_adb._tcp` service, and the classic port on every host mDNS found at
+/// all. Targets the sweep already covers (`swept` hosts with `ports`) and this host's
+/// own addresses are left out. The pairing and TLS ports are not probed: a plain
+/// handshake cannot verify them.
+pub fn extra_targets(
+    mdns: &[Found],
+    swept: &std::collections::HashSet<Ipv4Addr>,
+    ports: &[u16],
+    own: &[Ipv4Addr],
+) -> Vec<(Ipv4Addr, u16)> {
+    let mut out = std::collections::BTreeSet::new();
+    for f in mdns {
+        let Ok(ip) = f.ip.parse::<Ipv4Addr>() else {
+            continue;
+        };
+        if own.contains(&ip) {
+            continue;
+        }
+        let mut wanted = vec![CLASSIC_PORT];
+        if f.sources.contains(&Source::MdnsAdb) {
+            wanted.push(f.port);
+        }
+        for port in wanted {
+            if !(swept.contains(&ip) && ports.contains(&port)) {
+                out.insert((ip, port));
+            }
+        }
+    }
+    out.into_iter().collect()
 }
 
 /// The IPv4 addresses of this host (`ip -4 -o addr show`).
@@ -211,7 +247,19 @@ impl Scanner {
             found
         };
         let (mdns_found, probed) = tokio::join!(browse, sweep);
-        let mut found = merge([mdns_found, probed]);
+        // Devices mDNS found outside the swept subnets still get a real handshake.
+        let swept: std::collections::HashSet<Ipv4Addr> = hosts.iter().copied().collect();
+        let extra = extra_targets(&mdns_found, &swept, &ports, &own);
+        let targeted: Vec<Found> = futures_util::stream::iter(extra)
+            .map(|(ip, port)| {
+                let keys = keys.clone();
+                async move { probe::probe(ip, port, &keys).await }
+            })
+            .buffer_unordered(concurrency.max(1))
+            .filter_map(|hit| async move { hit })
+            .collect()
+            .await;
+        let mut found = merge([mdns_found, probed, targeted]);
         // MAC, vendor and reverse-DNS name, from this host's own view of the network.
         identify::enrich(&mut found).await;
         found_count.store(found.len(), std::sync::atomic::Ordering::Relaxed);
@@ -249,10 +297,62 @@ mod tests {
         assert_eq!(found[0].target(), "192.168.1.9:37123");
         assert_eq!(found[0].serial.as_deref(), Some("R5CT"));
         assert!(found[0].tls);
+        assert_eq!(found[0].state, ScanState::WirelessDebugging);
         let pairing = found_from_mdns(Source::MdnsPairing, &services);
         assert_eq!(pairing[0].state, ScanState::NeedsPairing);
         let plain = found_from_mdns(Source::MdnsAdb, &services);
         assert!(!plain[0].tls);
+        assert_eq!(plain[0].state, ScanState::Advertised);
+    }
+
+    #[test]
+    fn mdns_finds_are_probed_even_outside_the_swept_subnets() {
+        let mk =
+            |ip: &str, port, source, state| Found::new(ip.parse().unwrap(), port, source, state);
+        let mdns = vec![
+            // plain adb on a random port, host outside the sweep
+            mk("198.51.100.7", 6000, Source::MdnsAdb, ScanState::Advertised),
+            // TLS endpoint on the same host: only the classic port is tried
+            mk(
+                "198.51.100.7",
+                40001,
+                Source::MdnsConnect,
+                ScanState::WirelessDebugging,
+            ),
+            // pairing port: never probed, host gets the classic port
+            mk(
+                "198.51.100.8",
+                41000,
+                Source::MdnsPairing,
+                ScanState::NeedsPairing,
+            ),
+            // inside the sweep with the classic port: already covered
+            mk("192.0.2.5", 5555, Source::MdnsAdb, ScanState::Advertised),
+            // this host
+            mk("192.0.2.1", 5555, Source::MdnsAdb, ScanState::Advertised),
+        ];
+        let swept: std::collections::HashSet<Ipv4Addr> =
+            ["192.0.2.5".parse().unwrap()].into_iter().collect();
+        let own: Vec<Ipv4Addr> = vec!["192.0.2.1".parse().unwrap()];
+        let got = extra_targets(&mdns, &swept, &[5555], &own);
+        let text: Vec<String> = got.iter().map(|(ip, p)| format!("{ip}:{p}")).collect();
+        assert_eq!(
+            text,
+            [
+                "198.51.100.7:5555",
+                "198.51.100.7:6000",
+                "198.51.100.8:5555"
+            ]
+        );
+        // A swept host whose mDNS port is not among the swept ports is probed too.
+        let odd = vec![mk(
+            "192.0.2.5",
+            6001,
+            Source::MdnsAdb,
+            ScanState::Advertised,
+        )];
+        let got = extra_targets(&odd, &swept, &[5555], &own);
+        assert_eq!(got, [("192.0.2.5".parse().unwrap(), 6001)]);
     }
 
     #[test]

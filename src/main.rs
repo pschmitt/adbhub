@@ -169,6 +169,10 @@ enum Commands {
         /// Answer confirmation questions (`confirm.connect`) with yes.
         #[arg(short, long)]
         yes: bool,
+        /// Forward the device's audio (Android 11+). Off by default: scrcpy runs
+        /// with `--no-audio`.
+        #[arg(long)]
+        audio: bool,
         /// Arguments for scrcpy, after `--`.
         #[arg(last = true)]
         args: Vec<String>,
@@ -286,6 +290,10 @@ struct ScanArgs {
     /// Show the results of the last scan instead of scanning (all hosts without `--node`).
     #[arg(long)]
     cached: bool,
+    /// List devices that are connected already too (hidden from the table by default;
+    /// `--json` always lists everything, each result has a `connected` field).
+    #[arg(long)]
+    show_connected: bool,
     #[arg(long)]
     json: bool,
     #[command(subcommand)]
@@ -499,13 +507,14 @@ async fn run() -> Result<()> {
             device,
             notify,
             yes,
+            audio,
             args,
         } => {
             let session =
                 connect::Session::new(HubClient::new(&url, &cli.token_file), tools.clone(), yes)
                     .await?;
             let device = pick(&session.client, device, cli.strict, &tools).await?;
-            let code = session.scrcpy(&device, &args, notify).await?;
+            let code = session.scrcpy(&device, &args, notify, audio).await?;
             std::process::exit(code);
         }
         Commands::Shell {
@@ -689,7 +698,14 @@ async fn scan_command(client: &HubClient, args: ScanArgs, out: &style::Style) ->
                 ),
                 out.paint(style::Paint::Dim, &when)
             );
-            print_scan_rows(&host.results, out);
+            let hidden = print_scan_rows(&host.results, args.show_connected, out);
+            if hidden > 0 {
+                let note = hidden_note(hidden);
+                println!(
+                    "{}",
+                    out.paint(style::Paint::Dim, note.trim_start_matches(" · "))
+                );
+            }
         }
         return Ok(());
     }
@@ -734,28 +750,43 @@ async fn scan_command(client: &HubClient, args: ScanArgs, out: &style::Style) ->
         println!("No ADB devices found on {}.", outcome.host);
         return Ok(());
     }
-    print_scan_rows(&outcome.results, out);
+    let hidden = print_scan_rows(&outcome.results, args.show_connected, out);
     println!(
         "{}",
         out.paint(
             style::Paint::Dim,
             &format!(
-                "{} on {} · {} new",
-                outcome.results.len(),
+                "{} on {} · {} new{}",
+                outcome.results.len() - hidden,
                 outcome.host,
-                outcome.new
+                outcome.new,
+                hidden_note(hidden)
             )
         )
     );
     Ok(())
 }
 
-fn print_scan_rows(rows: &[scan::store::Row], out: &style::Style) {
-    if rows.is_empty() {
+/// ` · 4 connected hidden (--show-connected)`, or nothing.
+fn hidden_note(hidden: usize) -> String {
+    if hidden == 0 {
+        String::new()
+    } else {
+        format!(" · {hidden} connected hidden (--show-connected)")
+    }
+}
+
+/// Print the table without the connected devices (unless asked for); returns how many
+/// were left out.
+fn print_scan_rows(rows: &[scan::store::Row], show_connected: bool, out: &style::Style) -> usize {
+    let (shown, hidden) = scan::store::visible_rows(rows, show_connected);
+    if shown.is_empty() {
         println!("{}", out.paint(style::Paint::Dim, "no ADB devices found"));
     } else {
-        print!("{}", render::scan_table(rows, out));
+        let shown: Vec<scan::store::Row> = shown.into_iter().cloned().collect();
+        print!("{}", render::scan_table(&shown, out));
     }
+    hidden
 }
 
 /// Hand a screenshot to where the options say: stdout, a file, the clipboard,

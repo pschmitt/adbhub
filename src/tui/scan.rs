@@ -65,6 +65,10 @@ pub struct ScanView {
     /// Position among the visible results.
     pub selected: usize,
     pub show_dismissed: bool,
+    /// Also list the results of devices that are connected already (hidden by default).
+    pub show_connected: bool,
+    /// The legend of the states is open.
+    pub help: bool,
     /// Set while a scan runs.
     pub progress: Option<Progress>,
     /// The manual connect / pair entry being typed.
@@ -92,7 +96,21 @@ impl ScanView {
             h.results
                 .iter()
                 .filter(|r| self.show_dismissed || r.status != Status::Dismissed)
+                .filter(|r| self.show_connected || !r.connected)
                 .collect()
+        })
+    }
+
+    /// How many results the connected filter hides (dismissed ones do not count).
+    pub fn hidden_connected(&self) -> usize {
+        if self.show_connected {
+            return 0;
+        }
+        self.host_view().map_or(0, |h| {
+            h.results
+                .iter()
+                .filter(|r| r.connected && (self.show_dismissed || r.status != Status::Dismissed))
+                .count()
         })
     }
 
@@ -198,9 +216,22 @@ impl ScanView {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return Act::Close;
         }
+        if self.help {
+            self.help = false;
+            return Act::None;
+        }
         let n = self.visible().len();
         match key.code {
             KeyCode::Esc | KeyCode::Char('q' | 'n') => Act::Close,
+            KeyCode::Char('?') => {
+                self.help = true;
+                Act::None
+            }
+            KeyCode::Char('o') => {
+                self.show_connected = !self.show_connected;
+                self.clamp();
+                Act::None
+            }
             KeyCode::Down | KeyCode::Char('j') => {
                 if n > 0 {
                     self.selected = (self.selected + 1) % n;
@@ -519,8 +550,14 @@ pub fn draw(f: &mut Frame<'_>, v: &ScanView, notice: Option<&Notice>, th: &Theme
             format!("scanned {}", ago(crate::scan::service::unix_now(), t))
         });
         let new = h.results.iter().filter(|r| r.status == Status::New).count();
+        let hidden = v.hidden_connected();
+        let hidden = if hidden > 0 {
+            format!(" · {hidden} connected hidden")
+        } else {
+            String::new()
+        };
         Line::styled(
-            format!("{when} · {} results · {new} new", h.results.len()),
+            format!("{when} · {} results · {new} new{hidden}", h.results.len()),
             th.dim(),
         )
     } else {
@@ -558,13 +595,27 @@ pub fn draw(f: &mut Frame<'_>, v: &ScanView, notice: Option<&Notice>, th: &Theme
             ),
         ];
         f.render_widget(centered(lines, body), body);
+    } else if v.help {
+        let mut lines = vec![Line::styled("States (any key closes)", th.bold())];
+        for state in crate::scan::model::ScanState::ALL {
+            lines.push(Line::from(vec![
+                Span::styled(format!("{:<20}", state.label()), th.bold()),
+                Span::styled(state.explain(), th.dim()),
+            ]));
+        }
+        f.render_widget(centered(lines, body), body);
     } else {
         let rows = v.visible();
         if rows.is_empty() {
+            let hidden = v.hidden_connected();
             let lines = vec![
                 Line::styled("No ADB devices found", th.bold()),
                 Line::styled(
-                    "⏎ scans from the selected host, m connects or pairs by address.",
+                    if hidden > 0 {
+                        format!("{hidden} connected hidden (o shows them).")
+                    } else {
+                        "⏎ scans from the selected host, m connects or pairs by address.".to_owned()
+                    },
                     th.dim(),
                 ),
             ];
@@ -672,6 +723,8 @@ pub fn draw(f: &mut Frame<'_>, v: &ScanView, notice: Option<&Notice>, th: &Theme
                 ("d", "dismiss", 4),
                 ("u", "restore", 5),
                 ("a", "dismissed", 5),
+                ("o", "connected", 7),
+                ("?", "states", 8),
                 ("y", "nix snippet", 6),
                 ("r", "reload", 6),
                 ("esc", "back", 0),
@@ -713,7 +766,7 @@ mod tests {
                     true,
                     true,
                     vec![
-                        scan_row("10.0.0.2", ScanState::Connectable, Status::New, None),
+                        scan_row("10.0.0.2", ScanState::Open, Status::New, None),
                         scan_row(
                             "10.0.0.3",
                             ScanState::NeedsPairing,
@@ -842,9 +895,48 @@ mod tests {
     }
 
     #[test]
+    fn connected_devices_are_hidden_by_default_and_toggle_with_o() {
+        let mut v = ScanView::default();
+        let mut o = overview();
+        o.hosts[0].results[1].connected = true;
+        v.set_overview(o);
+        assert!(!v.show_connected);
+        assert_eq!(v.visible().len(), 1);
+        assert_eq!(v.hidden_connected(), 1);
+        let out = render(&v, Style::plain());
+        assert!(out.contains("1 connected hidden"), "{out}");
+        assert!(
+            out.contains("connected") && !out.contains("10.0.0.3"),
+            "{out}"
+        );
+        v.handle_key(key(KeyCode::Char('o')));
+        assert_eq!(v.visible().len(), 2);
+        assert_eq!(v.hidden_connected(), 0);
+        v.handle_key(key(KeyCode::Char('o')));
+        assert_eq!(v.visible().len(), 1);
+    }
+
+    #[test]
+    fn the_legend_lists_every_state() {
+        let mut v = view();
+        assert_eq!(v.handle_key(key(KeyCode::Char('?'))), Act::None);
+        let out = render(&v, Style::plain());
+        for state in crate::scan::model::ScanState::ALL {
+            assert!(
+                out.contains(state.label()),
+                "{} missing\n{out}",
+                state.label()
+            );
+        }
+        // Any key closes it without acting.
+        assert_eq!(v.handle_key(key(KeyCode::Char('d'))), Act::None);
+        assert!(!v.help);
+    }
+
+    #[test]
     fn keys_pick_hosts_and_actions() {
         let mut v = view();
-        // The first result is new and connectable.
+        // The first result is new and open.
         assert_eq!(v.handle_key(key(KeyCode::Char('c'))), Act::Connect);
         assert_eq!(v.handle_key(key(KeyCode::Char('d'))), Act::Dismiss(false));
         assert_eq!(v.handle_key(key(KeyCode::Char('y'))), Act::Copy);
@@ -953,7 +1045,7 @@ mod tests {
             "gk4 (offline)",
             "10.0.0.2:5555",
             "Pixel 4a",
-            "connectable",
+            "open, no auth",
             "needs pairing",
             "known: zf10",
             "1 new",

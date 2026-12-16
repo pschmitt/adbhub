@@ -137,7 +137,7 @@
   /* Fixed widths only: the head and each row are separate grids, so an `auto`
      column (the actions, empty in the head) would size differently in each and
      shift the head off its columns. */
-  grid-template-columns: 11.5rem minmax(0, 1fr) 8.5rem 9.5rem 11.5rem;
+  grid-template-columns: 11.5rem minmax(0, 1fr) 8rem 11.5rem 11.5rem;
   align-items: center;
   gap: 12px;
   padding: 8px 12px;
@@ -249,10 +249,71 @@
   white-space: nowrap;
 }
 
-.scan-state.connectable {
-  color: var(--live);
-  background: var(--live-soft);
+.scan-state.open {
+  color: var(--warn, #fbbf24);
+  background: rgba(251, 191, 36, 0.12);
+  border-color: var(--warn, #fbbf24);
+}
+
+.scan-state.advertised,
+.scan-state.wireless_debugging {
+  color: var(--muted);
+  background: var(--surface-2);
   border-color: transparent;
+}
+
+.scan-row.secondary {
+  opacity: 0.7;
+}
+
+.scan-statehead {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.scan-info {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: none;
+  color: var(--muted);
+  font: italic 600 0.68rem/1 serif;
+  cursor: pointer;
+}
+
+.scan-info.active,
+.scan-info:hover {
+  color: var(--text, inherit);
+  border-color: var(--muted);
+}
+
+.scan-legend {
+  display: grid;
+  gap: 6px;
+  margin: 4px 0 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  font-size: 0.78rem;
+}
+
+.scan-legend > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.scan-legend dt {
+  min-width: 10.5rem;
+}
+
+.scan-legend dd {
+  margin: 0;
+  color: var(--muted);
 }
 
 .scan-state.authorized {

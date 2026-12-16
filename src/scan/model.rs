@@ -32,15 +32,20 @@ impl Source {
     }
 }
 
-/// What can be done with a result.
+/// What a result means. Each state says one thing, see `docs/scan.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanState {
-    /// `adb connect` should work.
-    Connectable,
-    /// The device asked for a key and accepted the one of the user running adbhub
-    /// (its CNXN banner is in the result): `adb connect` works without a prompt.
+    /// The handshake was signed with the key of the user running adbhub and
+    /// accepted (its CNXN banner is in the result): `adb connect` works without a prompt.
     Authorized,
+    /// adbd answered the handshake without asking for a key: it accepts anyone.
+    Open,
+    /// Seen via mDNS only (`_adb._tcp`), not verified with a handshake.
+    Advertised,
+    /// A TLS wireless-debugging endpoint (`_adb-tls-connect._tcp`): `adb connect`
+    /// works only when this host was paired with the device before.
+    WirelessDebugging,
     /// The pairing dialog is open: pair with the code first.
     NeedsPairing,
     /// The device asked for a key: authorize this host on the device.
@@ -50,16 +55,129 @@ pub enum ScanState {
 impl ScanState {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Connectable => "connectable",
             Self::Authorized => "authorized",
+            Self::Open => "open, no auth",
+            Self::Advertised => "advertised",
+            Self::WirelessDebugging => "wireless debugging",
             Self::NeedsPairing => "needs pairing",
             Self::NeedsAuthorization => "needs authorization",
+        }
+    }
+
+    /// One sentence for tooltips, help and docs.
+    pub fn explain(self) -> &'static str {
+        match self {
+            Self::Authorized => "adbd accepted this host's key: connects without a prompt",
+            Self::Open => "adbd answered without asking for a key: it accepts anyone (insecure)",
+            Self::Advertised => "seen via mDNS only, not probed",
+            Self::WirelessDebugging => {
+                "TLS wireless debugging: connects only if this host was paired before"
+            }
+            Self::NeedsPairing => "the pairing dialog is open: pair with the code first",
+            Self::NeedsAuthorization => {
+                "adbd asked for a key and does not trust this host's: accept the prompt on the device"
+            }
+        }
+    }
+
+    /// Every state, for help texts and completions.
+    pub const ALL: [Self; 6] = [
+        Self::Authorized,
+        Self::Open,
+        Self::Advertised,
+        Self::WirelessDebugging,
+        Self::NeedsPairing,
+        Self::NeedsAuthorization,
+    ];
+
+    /// The state of an older result that said `connectable` (it meant either "no auth
+    /// asked" or "only seen via mDNS"): by what is known about it.
+    fn from_legacy_connectable(tls: bool, sources: &[Source]) -> Self {
+        if tls || sources.contains(&Source::MdnsConnect) {
+            Self::WirelessDebugging
+        } else if sources.contains(&Source::Probe) {
+            Self::Open
+        } else {
+            Self::Advertised
+        }
+    }
+}
+
+/// The state as older versions serialized it (`connectable` has no counterpart).
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum WireState {
+    Connectable,
+    Authorized,
+    Open,
+    Advertised,
+    WirelessDebugging,
+    NeedsPairing,
+    NeedsAuthorization,
+}
+
+/// `Found` as it is read: the state is resolved once the sources are known.
+#[derive(Deserialize)]
+struct FoundWire {
+    ip: String,
+    port: u16,
+    sources: Vec<Source>,
+    state: WireState,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    device: Option<String>,
+    #[serde(default)]
+    product: Option<String>,
+    #[serde(default)]
+    serial: Option<String>,
+    #[serde(default)]
+    tls: bool,
+    #[serde(default)]
+    mac: Option<String>,
+    #[serde(default)]
+    vendor: Option<String>,
+    #[serde(default)]
+    mac_random: bool,
+    #[serde(default)]
+    hostname: Option<String>,
+}
+
+impl From<FoundWire> for Found {
+    fn from(w: FoundWire) -> Self {
+        let state = match w.state {
+            WireState::Connectable => ScanState::from_legacy_connectable(w.tls, &w.sources),
+            WireState::Authorized => ScanState::Authorized,
+            WireState::Open => ScanState::Open,
+            WireState::Advertised => ScanState::Advertised,
+            WireState::WirelessDebugging => ScanState::WirelessDebugging,
+            WireState::NeedsPairing => ScanState::NeedsPairing,
+            WireState::NeedsAuthorization => ScanState::NeedsAuthorization,
+        };
+        Self {
+            ip: w.ip,
+            port: w.port,
+            sources: w.sources,
+            state,
+            name: w.name,
+            model: w.model,
+            device: w.device,
+            product: w.product,
+            serial: w.serial,
+            tls: w.tls,
+            mac: w.mac,
+            vendor: w.vendor,
+            mac_random: w.mac_random,
+            hostname: w.hostname,
         }
     }
 }
 
 /// One `ip:port` that looks like an ADB device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "FoundWire")]
 pub struct Found {
     pub ip: String,
     pub port: u16,
@@ -274,7 +392,7 @@ mod tests {
 
     #[test]
     fn merge_dedupes_by_ip_and_port_and_fills_details() {
-        let mut mdns = found("192.168.1.9", 5555, Source::MdnsAdb, ScanState::Connectable);
+        let mut mdns = found("192.168.1.9", 5555, Source::MdnsAdb, ScanState::Advertised);
         mdns.name = Some("adb-ABC-xyz".into());
         let mut probe = found(
             "192.168.1.9",
@@ -283,12 +401,12 @@ mod tests {
             ScanState::NeedsAuthorization,
         );
         probe.model = Some("Pixel".into());
-        let other = found("192.168.1.10", 5555, Source::Probe, ScanState::Connectable);
+        let other = found("192.168.1.10", 5555, Source::Probe, ScanState::Open);
         let tls = found(
             "192.168.1.9",
             40001,
             Source::MdnsConnect,
-            ScanState::Connectable,
+            ScanState::WirelessDebugging,
         );
         let merged = merge([vec![mdns, tls], vec![other, probe]]);
         let targets: Vec<String> = merged.iter().map(Found::target).collect();
@@ -326,7 +444,7 @@ mod tests {
 
     #[test]
     fn merge_keeps_mac_vendor_and_hostname_from_any_source() {
-        let mut a = found("192.0.2.9", 5555, Source::MdnsAdb, ScanState::Connectable);
+        let mut a = found("192.0.2.9", 5555, Source::MdnsAdb, ScanState::Advertised);
         a.hostname = Some("tv.lan".into());
         let mut b = found("192.0.2.9", 5555, Source::Probe, ScanState::Authorized);
         b.mac = Some("02:00:5e:00:00:01".into());
@@ -353,7 +471,7 @@ mod tests {
             Source::MdnsPairing,
             ScanState::NeedsPairing,
         );
-        let probe = found("10.0.0.2", 37000, Source::Probe, ScanState::Connectable);
+        let probe = found("10.0.0.2", 37000, Source::Probe, ScanState::Open);
         for lists in [
             vec![vec![pair.clone()], vec![probe.clone()]],
             vec![vec![probe], vec![pair]],
@@ -365,8 +483,8 @@ mod tests {
     #[test]
     fn addresses_sort_numerically() {
         let merged = merge([vec![
-            found("10.0.0.100", 5555, Source::Probe, ScanState::Connectable),
-            found("10.0.0.20", 5555, Source::Probe, ScanState::Connectable),
+            found("10.0.0.100", 5555, Source::Probe, ScanState::Open),
+            found("10.0.0.20", 5555, Source::Probe, ScanState::Open),
         ]]);
         assert_eq!(merged[0].ip, "10.0.0.20");
     }
@@ -383,7 +501,7 @@ mod tests {
         px5.serial = Some("SER555".into());
         let devices = [zf10, p11, mp4, px5];
 
-        let probe = |ip: &str, port| found(ip, port, Source::Probe, ScanState::Connectable);
+        let probe = |ip: &str, port| found(ip, port, Source::Probe, ScanState::Open);
         assert_eq!(
             known_device(&probe("192.168.1.50", 5555), &devices).as_deref(),
             Some("zf10")
@@ -427,5 +545,55 @@ mod tests {
         assert_eq!(probe("192.0.2.20").as_deref(), Some("px5"));
         assert_eq!(probe("192.0.2.30").as_deref(), Some("usb"));
         assert_eq!(probe("192.0.2.99"), None);
+    }
+
+    #[test]
+    fn a_probed_row_is_not_downgraded_by_mdns_in_either_order() {
+        let probed = || found("192.0.2.9", 5555, Source::Probe, ScanState::Authorized);
+        let mdns = || found("192.0.2.9", 5555, Source::MdnsAdb, ScanState::Advertised);
+        for lists in [
+            vec![vec![probed()], vec![mdns()]],
+            vec![vec![mdns()], vec![probed()]],
+        ] {
+            let m = &merge(lists)[0];
+            assert_eq!(m.state, ScanState::Authorized);
+            assert_eq!(m.sources, [Source::MdnsAdb, Source::Probe]);
+        }
+        let open = found("192.0.2.9", 5555, Source::Probe, ScanState::Open);
+        assert_eq!(merge([vec![mdns()], vec![open]])[0].state, ScanState::Open);
+    }
+
+    #[test]
+    fn old_connectable_maps_by_what_is_known() {
+        let read = |sources: &str, extra: &str| -> ScanState {
+            let json = format!(
+                r#"{{"ip":"192.0.2.9","port":5555,"sources":{sources},"state":"connectable"{extra}}}"#
+            );
+            serde_json::from_str::<Found>(&json).unwrap().state
+        };
+        assert_eq!(read(r#"["probe"]"#, ""), ScanState::Open);
+        assert_eq!(read(r#"["mdns_adb"]"#, ""), ScanState::Advertised);
+        assert_eq!(
+            read(r#"["mdns_connect"]"#, ""),
+            ScanState::WirelessDebugging
+        );
+        assert_eq!(
+            read(r#"["probe"]"#, r#","tls":true"#),
+            ScanState::WirelessDebugging
+        );
+        assert_eq!(read(r#"["mdns_adb","probe"]"#, ""), ScanState::Open);
+    }
+
+    #[test]
+    fn states_round_trip_and_stay_distinct() {
+        for state in ScanState::ALL {
+            let f = found("192.0.2.9", 5555, Source::Probe, state);
+            let back: Found = serde_json::from_str(&serde_json::to_string(&f).unwrap()).unwrap();
+            assert_eq!(back.state, state);
+            assert!(!state.explain().is_empty());
+        }
+        let labels: std::collections::HashSet<_> =
+            ScanState::ALL.iter().map(|s| s.label()).collect();
+        assert_eq!(labels.len(), ScanState::ALL.len());
     }
 }
