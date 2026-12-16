@@ -29,14 +29,14 @@ pub enum Action {
 
 /// The hub devices to reach over a relay: configured, online, and not attached to
 /// the local adb server (a device plugged into this host is used where it is).
-/// Devices with `confirm.connect` are never connected behind the user's back.
+/// Devices with `confirm.connect` are included: the confirmation guards adbhub's own
+/// streams and unlocks, while plain `adb` on a node is trusted like the hub's.
 pub fn remote_candidates<'a>(devices: &'a [DeviceView], locals: &[AdbDevice]) -> Vec<&'a str> {
     devices
         .iter()
         .filter(|d| {
             d.configured
                 && d.online
-                && !d.confirm.connect
                 && local_serial(d, devices, locals).is_none()
         })
         .map(|d| d.id.as_str())
@@ -190,25 +190,14 @@ mod tests {
     }
 
     #[test]
-    fn confirm_devices_are_not_connected_automatically() {
+    fn confirm_devices_and_tvs_are_connected_too() {
         let mut p11 = view("p11", "P1", true, true);
         p11.confirm.connect = true;
-        assert!(remote_candidates(&[p11], &[]).is_empty());
-    }
-
-    #[test]
-    fn tvs_are_not_connected_automatically() {
         let mut tv = view("tv", "TV1", true, true);
         tv.form_factor = "tv".into();
         tv.confirm = crate::config::ConfirmSetting::default().resolve("tv");
-        assert!(remote_candidates(&[tv.clone()], &[]).is_empty());
-        // An explicit `confirm.connect = false` opts out.
-        tv.confirm = crate::config::ConfirmSetting {
-            connect: Some(false),
-            unlock: None,
-        }
-        .resolve("tv");
-        assert_eq!(remote_candidates(&[tv], &[]), vec!["tv"]);
+        assert!(tv.confirm.connect);
+        assert_eq!(remote_candidates(&[p11, tv], &[]), vec!["p11", "tv"]);
     }
 
     #[test]

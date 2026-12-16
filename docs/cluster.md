@@ -174,9 +174,10 @@ away, or gets plugged into this host (then it is used as attached), is
 `adb disconnect`-ed; a transport that died with the hub link is connected
 again. An unreachable hub changes nothing. The hub keeps ignoring these
 connections: the node announces its relay ports (`LOCALPROXY`), including the
-stable ones. A node does this for the devices `cluster.node_devices` allows it, except
-devices with `confirm.connect` (they are only connected by `adbhub connect`,
-which asks), which includes TVs unless they opt out.
+stable ones. A node does this for every device `cluster.node_devices` allows it,
+`confirm.connect` devices and TVs included: their confirmation guards adbhub's own
+streams and unlocks, not plain `adb` on a node (anyone who may use the node's adb
+server can already reach every allowed device).
 The hub side has no counterpart (its proxy ports and `adb connect` to them
 already do the job there).
 

@@ -683,7 +683,9 @@ in
           description = ''
             Node side: keep every hub device this node may reach (`cluster.nodeDevices` on the
             hub) that is online and not attached to this host's own adb server `adb connect`-ed
-            on the local adb server, so plain `adb` sees it: `adb -s 127.0.0.1:15555 shell`. A
+            on the local adb server, so plain `adb` sees it: `adb -s 127.0.0.1:55555 shell`.
+            `confirm.connect` devices and TVs are included (the confirmation guards adbhub's own
+            streams and unlocks). A
             device that goes away, or is plugged into this host, is disconnected again.
           '';
         };

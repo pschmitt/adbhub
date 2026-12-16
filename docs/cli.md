@@ -186,8 +186,10 @@ off, except for a **TV** (form factor `tv`, configured or not): turning one on i
 more invasive than waking a phone, so both confirmations are on for it, and an
 explicit `confirm.connect = false` / `unlock = false` turns them off again. A TV
 that is asleep is also never captured (the dashboard shows "Screen off", a
-screenshot answers `409`: the capture could wake it), and a node's auto-connect
-skips it like any `confirm.connect` device:
+screenshot answers `409`: the capture could wake it). The confirmations guard
+adbhub's own actions (streams, scrcpy, unlocks, CLI `connect`); a node still puts
+every device, TVs and `confirm.connect` devices included, on its local adb server,
+where plain `adb` is trusted like the hub's own:
 
 - `connect`: the web UI shows "Connect to <label>?" (Connect / Cancel) before it
   starts a screen or remote-app stream, once per device and page session
