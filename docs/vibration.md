@@ -28,8 +28,10 @@ it. The delay is about 15 ms on the device plus the network.
 
 ## Web UI
 
-Switch **Vibration** on in the Screen view's menu (the `...` menu, or "Device
-vibration" in the command palette). It is remembered per device in the browser
+Switch **Vibration** on in the Screen view's **Stream settings** dialog (overflow
+menu, "Settings...", `Alt+Shift+O`, group "Sound & haptics"; or "Device vibration"
+in the command palette). [Lite mode](lite-mode.md) does not turn it off: it is a few
+bytes. It is remembered per device in the browser
 (`localStorage`, `adbhub.vibration.<device>`) and takes effect at once: unlike
 Audio it does not restart the stream.
 

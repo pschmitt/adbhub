@@ -50,6 +50,8 @@ export interface ViewerActions {
   resizeToViewport: () => void;
   /** Make this window the one that plays the device's audio. */
   takeAudio: () => void;
+  /** Set this browser's playback volume (0 to 1) for the device. */
+  setVolume: (volume: number) => void;
 }
 
 /**
@@ -84,6 +86,11 @@ interface Props {
   audio?: boolean;
   /** Forward the device's vibrations to this browser (no restart; needs a Vibration API). */
   vibration?: boolean;
+  /**
+   * Request audio even while lite mode is on (this session only). Without it
+   * lite mode never asks the device for audio, whatever `audio` says.
+   */
+  audioInLite?: boolean;
   /** Reports whether this window plays the stream's audio (null: not known yet). */
   onAudioRole?: (role: AudioRole | null) => void;
   /** The stream's current size (shown in the page menu). */
@@ -139,9 +146,10 @@ function CtxIcon({ name }: { name: keyof typeof CTX_ICONS }) {
 }
 
 /** Status texts that mean "working on it" (shown with a spinner). */
-function audioChipTitle(s: AudioStatus): string {
+function audioChipTitle(s: AudioStatus, liteMuted = false): string {
   if (s.state === "unavailable") return `Audio unavailable: ${s.reason ?? "unknown reason"}`;
   if (s.state === "blocked") return "Click to start the audio";
+  if (s.muted && liteMuted) return "Muted by lite mode. Click to unmute";
   return s.muted ? "Unmute audio" : "Mute audio";
 }
 
@@ -173,6 +181,7 @@ export function ScrcpyViewer({
   onAudioRole,
   audio = false,
   vibration = false,
+  audioInLite = false,
   tv = false,
 }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -390,6 +399,7 @@ export function ScrcpyViewer({
       resize: resizeVirtualDisplay,
       resizeToViewport,
       takeAudio,
+      setVolume: setLocalVolume,
     };
     return () => {
       actionsRef.current = null;
@@ -426,7 +436,19 @@ export function ScrcpyViewer({
   // An app on its own (virtual) display runs while the phone is locked: the
   // lock screen only matters when mirroring the physical screen.
   const virtualDisplay = Boolean(startApp) || displayPreset !== "device";
-  const lockEvery = policy(useLite()).every.lock;
+  const lite = useLite();
+  const lockEvery = policy(lite).every.lock;
+  // Lite mode asked the running audio to stop: the stream itself reconnects
+  // without audio at its next (re)connect, the playback is muted at once.
+  const [audioBlockedByLite, setAudioBlockedByLite] = useState(false);
+  const [liteMuted, setLiteMuted] = useState(false);
+  useEffect(() => {
+    const player = audioRef.current;
+    if (!lite || audioInLite || !player || player.isMuted()) return;
+    player.setMuted(true);
+    setLiteMuted(true);
+    toast("Lite mode: audio muted (the stream drops it when it reconnects)", "info", "screen");
+  }, [lite, audioInLite]);
 
   useEffect(() => {
     autoAttemptedRef.current = false;
@@ -456,8 +478,13 @@ export function ScrcpyViewer({
     setEncoder(null);
     // Sound is opt-in: without it no audio socket is opened on the device and
     // the stream's binary messages stay plain video frames.
-    const audioProblem = audio ? audioUnsupported() : null;
-    const wantAudio = audio && !audioProblem;
+    // Lite mode never requests audio (unless overridden for this session); it
+    // is decided now, so a change applies from the next connection.
+    const liteNoAudio = audio && isLite() && !audioInLite;
+    setAudioBlockedByLite(liteNoAudio);
+    setLiteMuted(false);
+    const audioProblem = audio && !liteNoAudio ? audioUnsupported() : null;
+    const wantAudio = audio && !liteNoAudio && !audioProblem;
     let player: AudioPlayer | null = null;
     const startPlayer = () => {
       try {
@@ -469,6 +496,8 @@ export function ScrcpyViewer({
     };
     if (wantAudio) {
       startPlayer();
+    } else if (liteNoAudio) {
+      setAudioStatus({ state: "unavailable", muted: false, reason: "off in lite mode (Settings: use audio anyway)" });
     } else if (audioProblem) {
       setAudioStatus({ state: "unavailable", muted: false, reason: audioProblem });
       toast(`Audio unavailable: ${audioProblem}`, "err", "screen");
@@ -485,7 +514,7 @@ export function ScrcpyViewer({
     setAudioRole(null);
     onAudioRoleRef.current?.(null);
     setViewers(1);
-    const settingsKey = JSON.stringify([deviceId, startApp, displayPreset, standalone, stayAwake, orientation, floating, audio]);
+    const settingsKey = JSON.stringify([deviceId, startApp, displayPreset, standalone, stayAwake, orientation, floating, wantAudio]);
     const settingsChanged = lastSettingsRef.current !== null && lastSettingsRef.current !== settingsKey;
     lastSettingsRef.current = settingsKey;
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -764,7 +793,7 @@ export function ScrcpyViewer({
       if (decoderRef.current === decoder) decoderRef.current = null;
       wsRef.current = null;
     };
-  }, [deviceId, startApp, displayPreset, standalone, stayAwake, orientation, attempt, floating, gate, audio]);
+  }, [deviceId, startApp, displayPreset, standalone, stayAwake, orientation, attempt, floating, gate, audio, audioInLite]);
 
   // "Take over audio": this window plays the device's sound from now on.
   // Called from a click, which lets the browser start the audio context.
@@ -1300,7 +1329,7 @@ export function ScrcpyViewer({
           <span>Take over audio</span>
         </button>
       )}
-      {audioRole === "off" && audio && !audioUnsupported() && audioStatus?.state !== "unavailable" && (
+      {audioRole === "off" && audio && !audioBlockedByLite && !audioUnsupported() && audioStatus?.state !== "unavailable" && (
         <button
           class="audio-chip take"
           title="This stream runs without audio. Click to restart it with audio."
@@ -1325,9 +1354,9 @@ export function ScrcpyViewer({
         >
           <button
             class={`audio-chip ${audioStatus.state}${audioStatus.muted ? " muted" : ""}`}
-            aria-label={audioChipTitle(audioStatus)}
+            aria-label={audioChipTitle(audioStatus, liteMuted)}
             aria-haspopup="true"
-            title={audioChipTitle(audioStatus)}
+            title={audioChipTitle(audioStatus, liteMuted)}
             onClick={() => {
               const player = audioRef.current;
               if (audioStatus.state === "unavailable") {
@@ -1336,6 +1365,7 @@ export function ScrcpyViewer({
                 void player?.resume();
               } else if (player) {
                 player.setMuted(!player.isMuted());
+                setLiteMuted(false);
               }
             }}
           >

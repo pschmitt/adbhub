@@ -66,6 +66,7 @@ microphone key (`KEYCODE_MUTE`, 91).
   | `Alt+↑` / `Alt+↓` | Device volume up / down |
   | `Shift+Alt+↑` / `Shift+Alt+↓` | This browser's playback volume (with [audio](audio.md) on) |
   | `Alt+Shift+S` | Screenshot (the page's, also with the stream focused) |
+  | `Alt+Shift+O` | Stream settings dialog (picture, sound, device, lite mode) |
   | middle click | Home |
   | mouse "back" / "forward" button | Back / Recent apps |
 

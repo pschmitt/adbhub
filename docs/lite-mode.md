@@ -9,8 +9,11 @@ browser-side polling do not exist, so there is nothing to lighten.
 ## Turning it on
 
 Setting: **Auto** (default), **On** or **Off**, kept per browser (`adbhub.liteMode` in
-localStorage). It is in the overflow menu (`⋮`, "Lite mode"), in the command palette
-(`Ctrl+K`, "Lite mode: ...") and in the dialog behind the leaf badge. While lite mode is
+localStorage). The overflow menu (`⋮`) has a "Lite mode" row that shows the current
+state ("Auto · on: cellular") and cycles Auto, On, Off on a click. The same choice is in
+the **Stream settings** dialog (group "Connection", with the reason and a button for the
+live signals), in the command palette (`Ctrl+K`, "Lite mode: ...") and in the dialog
+behind the leaf badge. While lite mode is
 active the header shows a leaf badge with a tooltip naming the reason ("Lite mode:
 cellular"); clicking it opens the dialog with the mode and the live signals.
 
@@ -48,8 +51,13 @@ All of it is mapped in one place, `policy()` in `connection.ts`, and `web/src/li
   shadows.
 - **Screen stream:** requested with `max_size` 1024, 2 Mbit/s and 30 fps instead of
   1920 / 8 Mbit/s / 60. This applies when a stream connects; a mode change does not
-  restart a running stream. Stats for nerds shows a "Lite mode" row. Audio is never
-  switched on by lite mode (it stays opt-in per device).
+  restart a running stream. Stats for nerds shows a "Lite mode" row.
+- **Audio is off:** while lite mode is on the stream is never asked for audio, whatever
+  the per-device Audio switch says (the Stream settings dialog shows "Off in lite mode").
+  **Use audio anyway in lite mode** there overrides it for the page session. Turning lite
+  mode on during a stream with audio mutes the browser playback at once and drops the
+  audio at the next (re)connect, like the other stream settings; see
+  [audio](audio.md#lite-mode-keeps-audio-off). Vibration is not affected (tiny data).
 - **Dashboard:** device thumbnails are 240 px JPEGs (see below) refreshed every 60 s
   (10 s normally); battery and screen state every 2 min (30 s); the notification card
   every 2 min (30 s).

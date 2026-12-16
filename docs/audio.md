@@ -6,11 +6,29 @@ It is **off by default**: with it off, adbhub starts the scrcpy-server with
 
 ## Web UI
 
-Switch **Audio** on in the Screen view's menu (the `...` overflow menu, or
-"Device audio" in the command palette). The choice is remembered per device in
-the browser (`localStorage`, `adbhub.audio.<device>`) and applies to the Screen
-view and to remote apps. Toggling restarts the stream, because the audio socket
-is opened when the scrcpy-server starts.
+Switch **Audio** on in the Screen view's **Stream settings** dialog (overflow
+menu, "Settings...", `Alt+Shift+O`, group "Sound & haptics"; or "Device audio" in
+the command palette). The choice is remembered per device in the browser
+(`localStorage`, `adbhub.audio.<device>`) and applies to the Screen view and to
+remote apps. Changing it restarts the stream, because the audio socket is opened
+when the scrcpy-server starts; the dialog stages such changes and applies them
+together with one restart ("Apply and restart"). The same group has the playback
+volume of this browser.
+
+### Lite mode keeps audio off
+
+While [lite mode](lite-mode.md) is on (by choice or by Auto), adbhub never asks
+the device for audio, even when the per-device Audio switch is on: the dialog's
+Audio row then says "Off in lite mode" and the speaker button in the stream shows
+"Audio unavailable: off in lite mode". A second switch, **Use audio anyway in lite
+mode**, overrides this for the current page session only (not remembered; it
+restarts the stream like Audio does).
+
+When lite mode turns on while audio is playing, the stream is not restarted: the
+browser playback is muted at once (with a toast, and the speaker button reads
+"Muted by lite mode"; unmuting it is allowed) and the next (re)connect of the
+stream runs without audio. Vibration (where offered) stays allowed in lite mode: it
+is a few bytes.
 
 While audio is on, a speaker button in the top-left corner of the stream mutes
 and unmutes (muting only silences the page; the stream keeps running). It shows:
@@ -70,7 +88,7 @@ other windows show "Opened in another window" (Reconnect takes it back).
   and a keyframe (the hub asks the device for one) and shows the picture within
   a moment. It runs with the settings of the running session.
 - **Changing a setting** in a window (audio, orientation, keep awake, display
-  size) restarts the shared session with the new settings for everybody; the
+  size; all in the Stream settings dialog) restarts the shared session with the new settings for everybody; the
   other windows toast "settings changed by another viewer" and pick the
   stream up again by themselves. A plain reconnect or a page reload is not a
   change: it joins.
@@ -85,7 +103,7 @@ audio to that window only (no bandwidth for the others):
   audio on (the Audio switch restarts the session with audio, see above). A
   window that joins never takes the audio away.
 - Every other window shows a **Take over audio** button (speaker icon and
-  label, top left of the stream; also in the `...` menu and the command
+  label, top left of the stream; also in the overflow menu and the command
   palette). A click makes that window the owner: it starts playing, the previous
   owner is told and shows "Audio playing in another window" with its own
   button.
@@ -150,7 +168,7 @@ Vibrations follow the audio owner too, see [Device vibration](vibration.md#who-g
 
 ## Keep awake
 
-The Screen view's "Keep screen awake" switch keeps the device on while a
+The Screen view's "Keep screen awake" switch (Stream settings, group "Device") keeps the device on while a
 stream runs. adbhub owns this, not scrcpy (it always starts the server with
 `stay_awake=false`): scrcpy restores "the original" `stay_on_while_plugged_in`
 on exit, but a server that starts while another session's value is still in

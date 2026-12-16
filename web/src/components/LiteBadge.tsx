@@ -59,7 +59,7 @@ export function LiteDialog() {
         <p class="modal-msg">
           {decision.active ? `On: ${decision.reason}.` : "Off."} Lite mode turns off animations and blur, asks the screen
           stream for {(p.stream.bitrate / 1e6).toFixed(0)} Mbit/s, {p.stream.fps} fps and up to {p.stream.maxSize}px, and
-          refreshes the dashboard less often. Audio stays off until you turn it on.
+          refreshes the dashboard less often. The stream is not asked for audio (Stream settings can override that).
         </p>
         <div class="segmented lite-modes" role="group" aria-label="Lite mode">
           {LITE_MODES.map((m) => (
