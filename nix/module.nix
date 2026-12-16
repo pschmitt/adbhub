@@ -139,6 +139,16 @@ let
           '';
         };
 
+        unmuteForAudio = mkOption {
+          type = types.bool;
+          default = true;
+          description = ''
+            While a stream with audio runs, unmute the device's media stream and put the mute
+            back when the last such stream ends (a muted device forwards silence). Only the mute
+            flag is touched, never the volume level. Turn it off to leave the device's mute alone.
+          '';
+        };
+
         confirm = {
           connect = mkOption {
             type = types.nullOr types.bool;
@@ -311,6 +321,7 @@ let
         }
         // lib.optionalAttrs (d.relayPort != null) { relay_port = d.relayPort; }
         // lib.optionalAttrs d.autoStream { auto_stream = true; }
+        // lib.optionalAttrs (!d.unmuteForAudio) { unmute_for_audio = false; }
         // lib.optionalAttrs (d.confirm.connect != null || d.confirm.unlock != null) {
           confirm = lib.filterAttrs (_: v: v != null) { inherit (d.confirm) connect unlock; };
         }

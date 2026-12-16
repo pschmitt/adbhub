@@ -79,6 +79,20 @@ pub fn key(current: &OsStr) -> Vec<CompletionCandidate> {
     key_candidates(&current.to_string_lossy())
 }
 
+/// The values of `adbhub volume` starting with `prefix`.
+pub fn volume_candidates(prefix: &str) -> Vec<CompletionCandidate> {
+    crate::volume::VALUES
+        .iter()
+        .filter(|(v, _)| v.starts_with(prefix))
+        .map(|(v, help)| CompletionCandidate::new(*v).help(Some((*help).into())))
+        .collect()
+}
+
+/// Completer of the VALUE argument of `adbhub volume`.
+pub fn volume(current: &OsStr) -> Vec<CompletionCandidate> {
+    volume_candidates(&current.to_string_lossy())
+}
+
 /// Cluster node names starting with `prefix`, described by their state.
 pub fn node_candidates(nodes: &[NodeName], prefix: &str) -> Vec<CompletionCandidate> {
     nodes
@@ -264,6 +278,15 @@ pub fn app(current: &OsStr) -> Vec<CompletionCandidate> {
 mod tests {
     use super::*;
     use crate::render::tests::view;
+
+    #[test]
+    fn volume_values_complete() {
+        let names: Vec<String> = volume_candidates("m")
+            .iter()
+            .map(|c| c.get_value().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["mute"]);
+    }
 
     #[test]
     fn candidates_come_from_the_device_list_with_descriptions() {
@@ -526,6 +549,7 @@ mod tests {
             "tui",
             "completions",
             "screenshot",
+            "volume",
         ] {
             assert!(subs.iter().any(|s| s == want), "{want} in {subs:?}");
         }

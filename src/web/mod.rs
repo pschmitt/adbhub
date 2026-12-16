@@ -215,6 +215,8 @@ pub struct AppState {
     pub streams: std::sync::Mutex<HashMap<String, Arc<StreamSlot>>>,
     /// Who keeps which device awake, and the settings to restore.
     pub keep_awake: Arc<crate::keepawake::KeepAwake>,
+    /// Unmutes the device for streams with audio and puts the mute back.
+    pub unmute: Arc<crate::unmute::Unmute>,
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -262,6 +264,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/devices/{id}/lock-state", get(device_lock_state))
         .route("/api/devices/{id}/unlock", post(unlock_device))
         .route("/api/devices/{id}/key", post(press_keys))
+        .route("/api/devices/{id}/volume", get(get_volume).post(set_volume))
         .route("/api/devices/{id}/apps", get(list_apps))
         .route(
             "/api/devices/{id}/apps/actions",
@@ -673,6 +676,70 @@ async fn press_keys(
         Err(err) => (
             StatusCode::BAD_GATEWAY,
             Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// The device's media volume: level, range and mute state.
+async fn get_volume(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    volume_reply(&state, &id, None).await
+}
+
+#[derive(Deserialize)]
+struct VolumeRequest {
+    /// A new level (clamped to the device's range).
+    level: Option<u32>,
+    /// Mute or unmute.
+    muted: Option<bool>,
+}
+
+/// Sets the media level and/or the mute state; answers with the new volume.
+async fn set_volume(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<VolumeRequest>,
+) -> Response {
+    volume_reply(&state, &id, Some(req)).await
+}
+
+async fn volume_reply(state: &Arc<AppState>, id: &str, req: Option<VolumeRequest>) -> Response {
+    let dev = match state.registry.resolve(id).await {
+        Ok(d) => d,
+        Err(err) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let adb = state.registry.adb_for(&dev);
+    let result = async {
+        let mut volume = crate::volume::get(adb, &dev.serial).await?;
+        if let Some(req) = req {
+            if let Some(level) = req.level {
+                volume = crate::volume::set_level(adb, &dev.serial, level).await?;
+            }
+            if let Some(muted) = req.muted {
+                volume = crate::volume::set_muted(adb, &dev.serial, muted).await?;
+            }
+        }
+        anyhow::Ok(volume)
+    }
+    .await;
+    match result {
+        Ok(v) => Json(json!({
+            "ok": true,
+            "level": v.level,
+            "max": v.max,
+            "muted": v.muted,
+            "percent": v.percent(),
+        }))
+        .into_response(),
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": format!("{err:#}") })),
         )
             .into_response(),
     }
@@ -1875,6 +1942,7 @@ mod confirm_tests {
             qr_sessions: Default::default(),
             streams: Default::default(),
             keep_awake: crate::keepawake::KeepAwake::load(&dir),
+            unmute: crate::unmute::Unmute::load(&dir),
             registry,
             config: cfg,
         });

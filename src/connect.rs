@@ -497,6 +497,19 @@ impl Session {
         Ok(())
     }
 
+    /// The media volume of `name`, after applying `change` when given.
+    pub async fn volume(
+        &self,
+        name: &str,
+        change: Option<crate::volume::Change>,
+    ) -> Result<crate::volume::Volume> {
+        let serial = self.connect(name).await?;
+        match change {
+            Some(c) => crate::volume::apply(&self.adb, &serial, c).await,
+            None => crate::volume::get(&self.adb, &serial).await,
+        }
+    }
+
     /// `adb -s <serial> shell [cmd...]`, replacing this process.
     pub async fn shell(&self, name: &str, cmd: &[String]) -> Result<std::convert::Infallible> {
         use std::os::unix::process::CommandExt;

@@ -25,8 +25,10 @@ mod screenshot;
 mod style;
 mod taskwatch;
 mod tui;
+mod unmute;
 mod usbheal;
 mod vibration;
+mod volume;
 mod web;
 
 use std::path::PathBuf;
@@ -204,6 +206,17 @@ enum Commands {
         /// The keys, pressed in order; see `adbhub key --help` for the names.
         #[arg(required = true, num_args = 1.., add = ArgValueCompleter::new(complete::key))]
         keys: Vec<String>,
+        /// Answer confirmation questions (`confirm.connect`) with yes.
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Show or change a device's media volume (level, range, mute).
+    Volume {
+        #[arg(add = ArgValueCompleter::new(complete::device))]
+        device: String,
+        /// N (a level), N%, +N / -N (steps), mute or unmute; none: show it.
+        #[arg(allow_hyphen_values = true, add = ArgValueCompleter::new(complete::volume))]
+        change: Option<volume::Change>,
         /// Answer confirmation questions (`confirm.connect`) with yes.
         #[arg(short, long)]
         yes: bool,
@@ -624,6 +637,20 @@ async fn run() -> Result<()> {
                 yes,
             )
             .await
+        }
+        Commands::Volume {
+            device,
+            change,
+            yes,
+        } => {
+            let session =
+                connect::Session::new(HubClient::new(&url, &cli.token_file), tools.clone(), yes)
+                    .await?;
+            let id = pick(&session.client, Some(device), cli.strict, &tools).await?;
+            let v = session.volume(&id, change).await?;
+            let state = if v.muted { ", muted" } else { "" };
+            println!("{}/{} ({}%){state}", v.level, v.max, v.percent());
+            Ok(())
         }
         Commands::Screen { device, state, yes } => {
             let name = match state {
@@ -1060,8 +1087,10 @@ async fn run_server(cfg: Config) -> Result<()> {
         scan,
         streams: Default::default(),
         keep_awake: keepawake::KeepAwake::load(&cfg.cache_dir),
+        unmute: unmute::Unmute::load(&cfg.cache_dir),
     });
     keepawake::spawn_recovery(state.clone());
+    unmute::spawn_recovery(state.clone());
     notify::spawn(state.clone());
     if let Some(scan) = &state.scan {
         if let Some(ctx) = &hub_ctx {

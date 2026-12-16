@@ -364,6 +364,24 @@ impl App {
     }
 
     /// Start (or keep) the log stream of `name`, with the view's filters.
+    /// " 7/15 (47%), muted" for the notice after a volume key; empty when the
+    /// volume cannot be read.
+    async fn volume_text(&self, name: &str) -> String {
+        let Ok(session) = Session::new(self.client.clone(), self.tools.clone(), true).await else {
+            return String::new();
+        };
+        match session.volume(name, None).await {
+            Ok(v) => format!(
+                " {}/{} ({}%){}",
+                v.level,
+                v.max,
+                v.percent(),
+                if v.muted { ", muted" } else { "" }
+            ),
+            Err(_) => String::new(),
+        }
+    }
+
     async fn ensure_logcat(&mut self, name: &str) -> Result<()> {
         let running = self.ui.logs.get(name).is_some_and(|v| v.running());
         if running {
@@ -483,8 +501,26 @@ impl App {
                     Err(err) => Err(err),
                 };
                 match result {
-                    Ok(()) => self.m.notify(Level::Ok, format!("{}: {label}", key.help)),
+                    Ok(()) => {
+                        // The volume keys say where the volume stands now.
+                        let now = if matches!(key.code, 24 | 25 | 164) {
+                            self.volume_text(&name).await
+                        } else {
+                            String::new()
+                        };
+                        self.m
+                            .notify(Level::Ok, format!("{}: {label}{now}", key.help));
+                    }
                     Err(err) => self.m.notify(Level::Err, format!("{err:#}")),
+                }
+            }
+            Action::ShowVolume => {
+                let text = self.volume_text(&name).await;
+                if text.is_empty() {
+                    self.m
+                        .notify(Level::Err, format!("{label}: cannot read the volume"));
+                } else {
+                    self.m.notify(Level::Info, format!("{label}: volume{text}"));
                 }
             }
             Action::Unlock => {

@@ -295,6 +295,9 @@ pub struct DeviceConfig {
     /// still picture with a Start button first (starting wakes the device and keeps it
     /// awake). A browser can override it per device.
     pub auto_stream: bool,
+    /// Unmute the device's media stream while a stream with audio runs and put
+    /// the mute back afterwards (a muted device forwards silence).
+    pub unmute_for_audio: bool,
 }
 
 /// Per-device confirmations the user wants before something happens on their own.
@@ -368,6 +371,7 @@ impl Default for DeviceConfig {
             confirm: ConfirmSetting::default(),
             relay_port: None,
             auto_stream: false,
+            unmute_for_audio: true,
         }
     }
 }
@@ -491,6 +495,22 @@ mod tests {
             dev.proxy.as_ref().unwrap().listen_specs(None),
             vec!["0.0.0.0:15555"]
         );
+    }
+
+    #[test]
+    fn unmute_for_audio_defaults_to_on() {
+        let cfg: Config = toml::from_str(
+            r#"
+            [devices.a]
+            match = "a"
+            [devices.b]
+            match = "b"
+            unmute_for_audio = false
+            "#,
+        )
+        .unwrap();
+        assert!(cfg.devices["a"].unmute_for_audio);
+        assert!(!cfg.devices["b"].unmute_for_audio);
     }
 
     #[test]

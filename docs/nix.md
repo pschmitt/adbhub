@@ -105,6 +105,7 @@ services.nginx.virtualHosts."adb.example.com" = {
 
 ```nix
 services.adbhub.devices.zf10.autoStream = true;  # default false
+services.adbhub.devices.zf10.unmuteForAudio = false;  # default true, see docs/audio.md
 ```
 
 The web UI's Screen tab then starts the stream without the Start button, see

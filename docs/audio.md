@@ -48,11 +48,42 @@ Hover or focus the speaker for the **volume popover**, with two separate rows:
 
 Further states of the speaker:
 
+- a **red muted speaker with a dot**, "Device is muted" (or "Device volume is 0"):
+  the device's media stream is silent, so the browser gets silence too. The popover
+  says so above the Device row and offers **Unmute**. See
+  [Device volume and mute](#device-volume-and-mute).
+
 - a pulsing speaker, "Click to start the audio": the browser keeps the audio
   context paused until the page got a click or key press (after a reload with
   audio remembered as on). Click the button, or the picture, once.
 - a crossed speaker, "Audio unavailable: ...", with the reason (also shown as a
   notice): the video keeps working.
+
+## Device volume and mute
+
+The popover's Device group shows the device's real media volume (`STREAM_MUSIC`):
+the **Device level** slider (draggable, `7/15` or "muted"), `-`, `+` and a
+Mute / Unmute button that follows the state. It is read while the speaker is
+shown (every 8 s, every 2 s while the popover is open) and right after a volume key.
+The hub reads it with `cmd media_session volume --stream 3 --get` and the mute flag
+from `dumpsys audio`, sets the level with `cmd media_session volume --set` (and
+mutes with the mute key, which only toggles), through `GET` / `POST
+/api/devices/<id>/volume` (`{"level":N}` and/or `{"muted":bool}`). While audio is
+forwarded Android reports the level of the capture route, which is what the browser hears.
+
+On the CLI: `adbhub volume <device>` prints `7/15 (47%)` (and `, muted`);
+`adbhub volume <device> 7`, `50%`, `+2`, `-1`, `mute` or `unmute` changes it. The TUI's
+action menu has **Show volume** (`v`), and the volume and mute keys report the new level.
+
+**Unmute for audio.** A muted device forwards silence, so when a stream starts with
+audio (or audio is switched on) and the media stream is muted, adbhub unmutes it and
+puts the mute back when the last audio stream of the device ends (like
+keep-awake: the record is in `unmute.json` in the cache directory, a record left by a crash
+is restored once the device is online). It never changes the level (a level of 0 stays;
+the speaker shows the warning). The hub logs "unmuted media for audio streaming" and
+"restored mute after audio streaming" at info. Turn it off per device with
+`devices.<id>.unmute_for_audio = false` (NixOS:
+`services.adbhub.devices.<id>.unmuteForAudio = false`, default on).
 
 ## Requirements and limits
 

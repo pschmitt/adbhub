@@ -61,6 +61,13 @@ export interface ViewerActions {
  * Where the device's audio stands for this viewer: "off" the shared session
  * has none, "owner" this window plays it, "other" another window does.
  */
+/** The device's media volume, as the hub reports it. */
+interface DeviceVolume {
+  level: number;
+  max: number;
+  muted: boolean;
+}
+
 export type AudioRole = "off" | "owner" | "other";
 
 interface Props {
@@ -151,6 +158,10 @@ function CtxIcon({ name }: { name: keyof typeof CTX_ICONS }) {
 }
 
 /** Status texts that mean "working on it" (shown with a spinner). */
+function deviceSilentTitle(v: DeviceVolume | null): string {
+  return v?.muted ? "Device is muted" : "Device volume is 0";
+}
+
 function audioChipTitle(s: AudioStatus, liteMuted = false): string {
   if (s.state === "unavailable") return `Audio unavailable: ${s.reason ?? "unknown reason"}`;
   if (s.state === "blocked") return "Click to start the audio";
@@ -998,9 +1009,53 @@ export function ScrcpyViewer({
     else toast("No audio plays in this window", "info", "screen");
   };
 
+  // The device's media volume (level, range, mute): read while the speaker
+  // button is shown, faster while its popover is open, and right after a
+  // volume key. `null` until the first answer.
+  const [devVol, setDevVol] = useState<DeviceVolume | null>(null);
+  const [popOpen, setPopOpen] = useState(false);
+  const volumeUrl = `/api/devices/${encodeURIComponent(deviceId)}/volume`;
+  const refreshVolume = async () => {
+    try {
+      const r = await fetch(volumeUrl);
+      const v = await r.json();
+      if (v.ok) setDevVol({ level: v.level, max: v.max, muted: v.muted });
+    } catch {
+      /* the next poll tries again */
+    }
+  };
+  const changeVolume = async (body: { level?: number; muted?: boolean }) => {
+    try {
+      const r = await fetch(volumeUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const v = await r.json();
+      if (v.ok) setDevVol({ level: v.level, max: v.max, muted: v.muted });
+      else toast(`Device volume: ${v.error ?? "failed"}`, "err", "screen");
+    } catch (err) {
+      toast(`Device volume: ${err}`, "err", "screen");
+    }
+  };
+  const refreshVolumeRef = useRef(refreshVolume);
+  refreshVolumeRef.current = refreshVolume;
+  const audioShown = !!audioStatus && audioStatus.state !== "unavailable" && (audioRole === "owner" || audioRole === null);
+  useEffect(() => {
+    if (!audioShown) return;
+    void refreshVolumeRef.current();
+    const timer = window.setInterval(() => void refreshVolumeRef.current(), popOpen ? 2000 : 8000);
+    return () => window.clearInterval(timer);
+  }, [audioShown, popOpen, deviceId]);
+  const deviceSilent = audioShown && devVol !== null && (devVol.muted || devVol.level === 0);
+
   const sendKey = (keycode: number, metastate = 0) => {
     sendControl({ type: "key", action: 0, keycode, metastate });
     sendControl({ type: "key", action: 1, keycode, metastate });
+    // The volume keys change what the popover shows.
+    if (keycode === 24 || keycode === 25 || keycode === 164) {
+      window.setTimeout(() => void refreshVolumeRef.current(), 350);
+    }
   };
   // Android's native Back in an installed app goes to the device, not out of the PWA.
   const [backToDevice] = useBackToDevice();
@@ -1236,7 +1291,10 @@ export function ScrcpyViewer({
           </div>
         </div>
       )}
-      {(gate === "ok" || gate === "checking") && status && (
+      {/* A string operand renders "" as an empty text node; Preact then matched the
+          overlay div to the old stage div (it took the canvas along and the picture went
+          black after "Restarting..."). Keep every condition a boolean. */}
+      {(gate === "ok" || gate === "checking") && status !== "" && (
         // A loading screen over the stream: connecting and recovering get a
         // spinner, a lost stream a Reconnect button (and pull down to retry,
         // like pull-to-refresh).
@@ -1293,7 +1351,7 @@ export function ScrcpyViewer({
           </div>
         </div>
       )}
-      {appExited && startApp && (
+      {appExited && !!startApp && (
         <div class="app-snackbar" role="status" aria-live="polite">
           <span class="app-snackbar-text">
             {appLabel || startApp} closed
@@ -1403,6 +1461,10 @@ export function ScrcpyViewer({
       {audioStatus && (audioStatus.state === "unavailable" || audioRole === "owner" || audioRole === null) && (
         <div
           class="audio-wrap"
+          onMouseEnter={() => setPopOpen(true)}
+          onMouseLeave={() => setPopOpen(false)}
+          onFocusIn={() => setPopOpen(true)}
+          onFocusOut={() => setPopOpen(false)}
           onWheel={(e: WheelEvent) => {
             if (audioStatus.state === "unavailable") return;
             e.preventDefault();
@@ -1410,10 +1472,10 @@ export function ScrcpyViewer({
           }}
         >
           <button
-            class={`audio-chip ${audioStatus.state}${audioStatus.muted ? " muted" : ""}`}
-            aria-label={audioChipTitle(audioStatus, liteMuted)}
+            class={`audio-chip ${audioStatus.state}${audioStatus.muted ? " muted" : ""}${deviceSilent ? " devmuted" : ""}`}
+            aria-label={deviceSilent ? deviceSilentTitle(devVol) : audioChipTitle(audioStatus, liteMuted)}
             aria-haspopup="true"
-            title={audioChipTitle(audioStatus, liteMuted)}
+            title={deviceSilent ? deviceSilentTitle(devVol) : audioChipTitle(audioStatus, liteMuted)}
             onClick={() => {
               const player = audioRef.current;
               if (audioStatus.state === "unavailable") {
@@ -1428,12 +1490,13 @@ export function ScrcpyViewer({
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M11 5 6 9H2v6h4l5 4z" />
-              {audioStatus.state === "unavailable" || audioStatus.muted ? (
+              {audioStatus.state === "unavailable" || audioStatus.muted || deviceSilent ? (
                 <path d="M22 9l-6 6 M16 9l6 6" />
               ) : (
                 <path d="M15.5 8.5a5 5 0 0 1 0 7 M19 5a10 10 0 0 1 0 14" />
               )}
             </svg>
+            {deviceSilent && <span class="audio-badge" aria-hidden="true" />}
           </button>
           {audioStatus.state !== "unavailable" && (
             <div class="audio-pop" role="group" aria-label="Volume">
@@ -1451,6 +1514,16 @@ export function ScrcpyViewer({
                 />
                 <span class="audio-pop-val">{Math.round((audioStatus.muted ? 0 : (audioStatus.volume ?? 1)) * 100)}%</span>
               </div>
+              {deviceSilent && devVol && (
+                <div class="audio-pop-row audio-pop-warn" role="alert">
+                  <span>{deviceSilentTitle(devVol)}: you hear nothing.</span>
+                  {devVol.muted && (
+                    <button class="btn" onClick={() => void changeVolume({ muted: false })}>
+                      Unmute
+                    </button>
+                  )}
+                </div>
+              )}
               <div class="audio-pop-row">
                 <span class="audio-pop-title">Device</span>
                 <button class="btn icon-only" title="Device volume down (Alt+↓)" aria-label="Device volume down" onClick={() => sendKey(25)}>
@@ -1460,9 +1533,28 @@ export function ScrcpyViewer({
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14" /></svg>
                 </button>
                 <button class="btn" title="Mute or unmute the device (Alt+M)" onClick={() => sendKey(164)}>
-                  Mute
+                  {devVol?.muted ? "Unmute" : "Mute"}
                 </button>
               </div>
+              {devVol && (
+                <div class="audio-pop-row">
+                  <span class="audio-pop-title">Device level</span>
+                  <input
+                    type="range"
+                    class="audio-slider"
+                    min="0"
+                    max={devVol.max}
+                    step="1"
+                    aria-label="Device media volume"
+                    value={devVol.level}
+                    onInput={(e) => setDevVol({ ...devVol, level: Number((e.target as HTMLInputElement).value) })}
+                    onChange={(e) => void changeVolume({ level: Number((e.target as HTMLInputElement).value) })}
+                  />
+                  <span class="audio-pop-val">
+                    {devVol.muted ? "muted" : `${devVol.level}/${devVol.max}`}
+                  </span>
+                </div>
+              )}
             </div>
           )}
         </div>

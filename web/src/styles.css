@@ -2507,6 +2507,30 @@ html {
   color: var(--muted);
 }
 
+.audio-chip.devmuted {
+  color: var(--danger);
+  opacity: 1;
+}
+
+.audio-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+  border: 1px solid var(--surface);
+}
+
+.audio-pop-warn {
+  justify-content: space-between;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  font-size: 0.72rem;
+  color: var(--danger);
+}
+
 .audio-chip.blocked {
   opacity: 1;
   animation: audio-chip-pulse 1.6s ease-in-out infinite;

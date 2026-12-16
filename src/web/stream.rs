@@ -273,6 +273,21 @@ impl StreamSlot {
         } else {
             None
         };
+        let unmute_wanted = state
+            .config
+            .devices
+            .get(id)
+            .is_none_or(|d| d.unmute_for_audio);
+        let unmute = if opts.wants_audio() && unmute_wanted {
+            Some(
+                state
+                    .unmute
+                    .acquire(state.registry.adb_for(&dev), &dev.serial, id)
+                    .await,
+            )
+        } else {
+            None
+        };
         let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
         let ctl = Arc::new(Control::new(ctl_tx));
         let (stop_tx, stop_rx) = oneshot::channel();
@@ -285,6 +300,7 @@ impl StreamSlot {
                 fanout: self.fanout.clone(),
                 ctl: ctl.clone(),
                 _keep_awake: hold,
+                _unmute: unmute,
             },
             session,
             ctl_rx,
@@ -345,6 +361,8 @@ struct Runner {
     /// Keeps the device awake for as long as the session runs; dropping it
     /// (however the session ends) lets go.
     _keep_awake: Option<crate::keepawake::Hold>,
+    /// Keeps the device unmuted while the stream carries audio.
+    _unmute: Option<crate::unmute::Hold>,
 }
 
 /// Reads the session's sockets into the fan-out and writes the viewers'
@@ -363,6 +381,7 @@ async fn run_session(
         fanout,
         ctl,
         _keep_awake,
+        _unmute,
     } = r;
     let ScrcpySession {
         meta,

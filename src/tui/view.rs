@@ -36,6 +36,8 @@ pub enum Action {
     OpenLogcat,
     /// Press a device key (home, back, volume, ...).
     Press(Key),
+    /// Show the device's media volume (level, range, mute).
+    ShowVolume,
     /// Unlock with the PIN the hub has for the device.
     Unlock,
     /// Put the device id in the terminal's clipboard.
@@ -51,6 +53,7 @@ impl Action {
         match self {
             Action::Press(key) => key.wakes,
             Action::CopyId
+            | Action::ShowVolume
             | Action::Disconnect
             | Action::None
             | Action::Quit
@@ -95,6 +98,7 @@ pub fn menu_items(d: &DeviceView) -> Vec<MenuItem> {
         out.push(item('+', "Volume up", press("volume-up"), true));
         out.push(item('-', "Volume down", press("volume-down"), false));
         out.push(item('m', "Mute / unmute", press("mute"), false));
+        out.push(item('v', "Show volume", Action::ShowVolume, false));
         if d.can_unlock {
             out.push(item('u', "Unlock", Action::Unlock, true));
         }
@@ -1586,6 +1590,7 @@ mod tests {
             "Volume up",
             "Volume down",
             "Mute / unmute",
+            "Show volume",
             "Screenshot",
             "Connect",
         ] {

@@ -32,17 +32,18 @@ adbhub scan dismiss <ip:port> [--undo]        # hide a scan result
 adbhub scan connect <ip:port>                 # adb connect a scan result
 adbhub key <device> <key>...                  # press device keys: home, back, power, volume-up, mute, ...
 adbhub screen <device> on|off                 # wake the screen or turn it off
+adbhub volume <device> [N|N%|+N|-N|mute|unmute]  # show or change the media volume
 adbhub screenshot [device] [-o FILE|-] [-s|--screencap] [--copy] [--open]  # smart screenshot
 adbhub logcat <device> [FILTERS]              # the device log, filtered and colored (see logcat.md)
 adbhub vibrations <device> [--json]           # print when the device vibrates (see vibration.md)
 adbhub desktop-entries [--dir DIR]            # one scrcpy launcher per configured device
 ```
 
-`key` and `screen` are described in [Device actions](device-actions.md), which also lists
+`volume` is described in [Device audio](audio.md#device-volume-and-mute). `key` and `screen` are described in [Device actions](device-actions.md), which also lists
 the web menu and the shortcuts. `scan` is described in [Network scan](scan.md), `screenshot` in [Screenshots](screenshot.md),
 `logcat` in [Logcat](logcat.md), device audio (`scrcpy --audio`) in [Device audio](audio.md), `vibrations` in [Device vibration](vibration.md).
 
-`connect`, `scrcpy`, `shell`, `key`, `screen`, `screenshot`, `logcat` and `vibrations` are meant for [cluster nodes](cluster.md#the-cli-on-a-node).
+`connect`, `scrcpy`, `shell`, `key`, `screen`, `volume`, `screenshot`, `logcat` and `vibrations` are meant for [cluster nodes](cluster.md#the-cli-on-a-node).
 
 ## Naming a device
 
