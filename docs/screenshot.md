@@ -47,12 +47,15 @@ jar from `SCRCPY_SERVER_PATH` or next to the `scrcpy` binary).
 
 ## API
 
-`GET /api/devices/{id}/screenshot?mode=auto|screencap|scrcpy&full=1`
+`GET /api/devices/{id}/screenshot?mode=auto|screencap|scrcpy&full=1&max_side=N&format=png|jpeg`
 
 - `mode`: default `auto`.
 - `full=1`: the full-size PNG. Without it, a thumbnail (longest side 480 px) that is
   cached for a few seconds and answers `409` while the screen is off; the dashboard
   asks for `mode=screencap` so that polling never starts scrcpy.
+- `max_side`, `format`: thumbnails only. The longest side (96 to 480, default 480) and the
+  encoding (`png`, default, or `jpeg`); the dashboard asks for small JPEGs in
+  [lite mode](lite-mode.md).
 - Response headers: `X-Screenshot-Method` (`screencap` or `scrcpy`) and
   `X-Screenshot-Reason`.
 

@@ -1,3 +1,4 @@
+import { isLite, policy } from "../connection";
 import { createPortal } from "preact/compat";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
@@ -41,8 +42,7 @@ interface AppInfo {
 
 /** Row height of one text line, px (see `.lc-row` in Logcat.css). */
 const LH = 18;
-/** Entries kept in the browser; the oldest go first. */
-const MAX_ROWS = 20000;
+/** Entries dropped from the top when the browser holds too many (`logcatMaxRows` in connection.ts). */
 const TRIM_BY = 4000;
 
 const ICONS = {
@@ -237,9 +237,11 @@ export function Logcat({ deviceId, deviceLabel, online }: Props) {
             const batch = JSON.parse(ev.data) as LogEntry[];
             received.current += batch.length;
             appendRows(st, batch);
-            if (st.rows.length > MAX_ROWS) {
-              st.rows.splice(0, TRIM_BY);
-              if (pausedAt.current !== null) pausedAt.current = Math.max(0, pausedAt.current - TRIM_BY);
+            const maxRows = policy(isLite()).logcatMaxRows;
+            if (st.rows.length > maxRows) {
+              const trim = Math.min(TRIM_BY, maxRows >> 2);
+              st.rows.splice(0, trim);
+              if (pausedAt.current !== null) pausedAt.current = Math.max(0, pausedAt.current - trim);
               relayout(st);
             }
             bump((n) => n + 1);

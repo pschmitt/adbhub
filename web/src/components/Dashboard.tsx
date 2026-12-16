@@ -2,7 +2,9 @@ import type { ComponentChildren, JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AdbCommands } from "./AdbCommands";
 import { NotificationSummary } from "./NotificationSummary";
+import { policy, thumbQuery, useLite } from "../connection";
 import { useContextTrigger } from "./ContextMenu";
+import { LiteBadge } from "./LiteBadge";
 import "./Dashboard.css";
 
 /** The slice of a device the dashboard needs (see `DeviceView` in App.tsx). */
@@ -146,9 +148,6 @@ function Icon({ name, size = 15 }: { name: keyof typeof ICONS; size?: number }) 
   );
 }
 
-const GLANCE_EVERY = 30_000;
-const SHOT_EVERY = 10_000;
-
 const SHOT_CACHE = "adbhub-dash-shots";
 const shotKey = (id: string) => `/__dash-shot/${encodeURIComponent(id)}`;
 
@@ -266,6 +265,9 @@ function DeviceCard({
   const alive = useRef(true);
   const id = encodeURIComponent(device.id);
   const active = device.online && visible;
+  // Lite mode: smaller thumbnails, refreshed less often.
+  const lite = useLite();
+  const every = policy(lite).every;
 
   // Show the last picture right away (kept in Cache Storage across
   // visits) until a fresh one arrives.
@@ -301,7 +303,7 @@ function DeviceCard({
       const res = await fetch(`/api/devices/${id}/glance`);
       if (res.ok && alive.current) setGlance((await res.json()) as Glance);
     },
-    GLANCE_EVERY,
+    every.glance,
     index * 250,
     active,
   );
@@ -309,7 +311,7 @@ function DeviceCard({
   // Staggered, so the devices are not all captured in the same second.
   useLoop(
     async () => {
-      const res = await fetch(`/api/devices/${id}/screenshot?mode=screencap`);
+      const res = await fetch(`/api/devices/${id}/screenshot?mode=screencap${thumbQuery(lite)}`);
       if (!alive.current) return;
       if (res.status === 409) {
         setShot((s) => ({ ...s, off: true }));
@@ -328,7 +330,7 @@ function DeviceCard({
       setShot({ url, off: false });
       if (old) window.setTimeout(() => URL.revokeObjectURL(old), 1000);
     },
-    SHOT_EVERY,
+    every.shot,
     300 + index * 700,
     active,
   );
@@ -519,6 +521,7 @@ export function Dashboard({
           <h1 class="dash-heading">Dashboard</h1>
         </div>
         <div class="topbar-right">
+          <LiteBadge />
           <button class="btn icon-only" title="Search actions, apps and devices (Ctrl+K)" onClick={onSearch}>
             <Icon name="search" size={16} />
           </button>

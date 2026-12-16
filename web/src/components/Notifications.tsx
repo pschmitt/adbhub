@@ -14,6 +14,7 @@ import {
   timeAgo,
   useNotificationStream,
 } from "../notifications";
+import { policy, useLite } from "../connection";
 import { withToast } from "../toast";
 import { NotifySettings } from "./NotifySettings";
 import "./Notifications.css";
@@ -159,6 +160,7 @@ export function Notifications({ deviceId, deviceLabel, online }: Props) {
   }, [deviceId, online]);
 
   // Do not disturb can change on the device: re-read now and then.
+  const dndEvery = policy(useLite()).every.dnd;
   useEffect(() => {
     setDnd(null);
     if (!online) return;
@@ -169,12 +171,12 @@ export function Notifications({ deviceId, deviceLabel, online }: Props) {
         .then((s) => live && setDnd(s))
         .catch(() => {});
     void read();
-    const t = window.setInterval(read, 20_000);
+    const t = window.setInterval(read, dndEvery);
     return () => {
       live = false;
       window.clearInterval(t);
     };
-  }, [deviceId, online]);
+  }, [deviceId, online, dndEvery]);
 
   const label = (pkg: string) => labels.get(pkg) ?? packageLabel(pkg);
 

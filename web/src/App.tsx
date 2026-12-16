@@ -17,6 +17,8 @@ import { Logcat } from "./components/Logcat";
 import { Notifications } from "./components/Notifications";
 import { DeviceInfo } from "./components/DeviceInfo";
 import { DeclaroidPanel } from "./components/DeclaroidPanel";
+import { LITE_MODES, openLiteSettings, policy, setLiteMode, useConnection } from "./connection";
+import { LiteBadge } from "./components/LiteBadge";
 import { InstallSheet } from "./components/InstallSheet";
 import { AddDevice, type ScanOverview } from "./components/AddDevice";
 import { BellIcon } from "./components/NotifyToggle";
@@ -325,6 +327,12 @@ function Picker<T extends string>({
 }
 
 const MENU_ICONS: Record<string, JSX.Element> = {
+  leaf: (
+    <>
+      <path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z" />
+      <path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12" />
+    </>
+  ),
   scan: (
     <>
       <circle cx="12" cy="12" r="9" />
@@ -764,6 +772,9 @@ export function App() {
   const initialFiles = initialRoute ? null : parseFilesRoute();
   const [devices, setDevices] = useState<DeviceView[]>([]);
   const [cluster, setCluster] = useState<ClusterNode[]>([]);
+  const conn = useConnection();
+  const lite = conn.decision.active;
+  const clusterEvery = policy(lite).every.cluster;
   useEffect(() => {
     let stop = false;
     const load = () =>
@@ -774,12 +785,12 @@ export function App() {
         })
         .catch(() => {});
     load();
-    const timer = setInterval(load, 10000);
+    const timer = setInterval(load, clusterEvery);
     return () => {
       stop = true;
       clearInterval(timer);
     };
-  }, []);
+  }, [clusterEvery]);
   const [selectedId, setSelectedId] = useState<string | null>(initialRoute?.device ?? null);
   // The dashboard is the landing view unless the URL selects a device.
   const [dashboard, setDashboard] = useState(!initialRoute);
@@ -1253,6 +1264,26 @@ export function App() {
       icon: icon("dashboard"),
       run: showDashboard,
     });
+    for (const m of LITE_MODES) {
+      out.push({
+        id: `lite:${m.id}`,
+        section: "Settings",
+        label: `Lite mode: ${m.label}`,
+        keywords: "slow mobile cellular data saver animations bandwidth",
+        hint: conn.mode === m.id ? "current" : undefined,
+        icon: icon("leaf"),
+        run: () => setLiteMode(m.id),
+      });
+    }
+    out.push({
+      id: "lite:details",
+      section: "Settings",
+      label: "Lite mode: why, and the signals",
+      keywords: "connection network rtt cellular",
+      hint: conn.decision.active ? conn.decision.reason ?? undefined : "off",
+      icon: icon("leaf"),
+      run: () => openLiteSettings(),
+    });
     out.push({
       id: "go:files",
       section: "Go to",
@@ -1570,6 +1601,7 @@ export function App() {
                 />
               </div>
               <div class="topbar-right">
+                <LiteBadge />
                 <button
                   class="btn icon-only"
                   title="Search actions, apps and devices (Ctrl+K)"
@@ -1766,6 +1798,21 @@ export function App() {
                           <div class="menu-sep" />
                         </>
                       )}
+                      <div class="menu-row" title="Lite mode: no animations, a lighter stream and fewer refreshes on a slow or metered connection">
+                        <span class="menu-item-icon menu-row-title"><MenuIcon name="leaf" />Lite mode</span>
+                        <div class="segmented menu-seg">
+                          {LITE_MODES.map((m) => (
+                            <button
+                              key={m.id}
+                              class={conn.mode === m.id ? "seg-btn active" : "seg-btn"}
+                              title={m.title}
+                              onClick={() => setLiteMode(m.id)}
+                            >
+                              {m.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                       {selected.configured && (
                         <button
                           class="menu-item"

@@ -1,0 +1,89 @@
+/*
+ * Lite mode (see connection.ts): `html.lite` is set on a slow, metered or
+ * flaky connection, or by choice. It removes motion and blur and keeps the
+ * state-carrying spinners moving.
+ */
+html.lite *,
+html.lite *::before,
+html.lite *::after {
+  animation-duration: 0.01ms !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  transition-delay: 0s !important;
+  scroll-behavior: auto !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Spinners say "working": keep them turning. */
+html.lite .spin,
+html.lite .stream-spinner,
+html.lite .toast-spinner,
+html.lite .dp-spin {
+  animation-duration: 1s !important;
+  animation-iteration-count: infinite !important;
+}
+
+/* Pulses and shimmers become static. */
+html.lite .dash-shimmer {
+  display: none;
+}
+
+/* Translucent panels relied on the blur behind them: make them solid. */
+html.lite .float-nav-handle,
+html.lite .float-nav-panel,
+html.lite .stream-overlay,
+html.lite .stream-notice,
+html.lite .dash-info-btn.dash-badge-btn,
+html.lite .dash-info-btn.dash-menu-btn,
+html.lite .fx-nav {
+  background: var(--surface);
+}
+
+/* Big soft shadows are expensive to paint on a weak device. */
+html.lite {
+  --shadow: 0 0 0 1px var(--border-strong);
+}
+
+html.lite .float-nav-handle,
+html.lite .float-nav-panel {
+  box-shadow: none;
+}
+
+/* The lite badge and its dialog */
+.lite-badge {
+  gap: 6px;
+  color: var(--live);
+}
+
+.lite-badge .lite-badge-text {
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.lite-signals {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 14px;
+  margin: 10px 0 0;
+  font-size: 0.82rem;
+}
+
+.lite-signals dt {
+  color: var(--muted);
+}
+
+.lite-signals dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.lite-modes {
+  margin-top: 12px;
+  display: flex;
+}
+
+.lite-modes .seg-btn {
+  flex: 1;
+}

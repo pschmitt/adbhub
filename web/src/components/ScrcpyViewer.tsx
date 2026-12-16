@@ -1,6 +1,7 @@
 import { createPortal } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AudioPlayer, AudioStatus, audioUnsupported, clampVolume, loadVolume, saveVolume } from "../audio";
+import { isLite, noteStreamStall, policy, useLite } from "../connection";
 import { createDecoder, VideoMeta, VideoSink } from "../scrcpy";
 import { done as toastDone, toast, ToastIcon, useToastSink } from "../toast";
 import { BarIcon, FloatIcon, FloatingNav, NavStyle, loadNavStyle, saveNavStyle } from "./FloatingNav";
@@ -8,7 +9,7 @@ import { NotifyToggle } from "./NotifyToggle";
 import { loadStatsForNerds, saveStatsForNerds, StatsForNerds } from "./StatsForNerds";
 import { portalRoot } from "../portal";
 
-/** What the stream is asked for (the "Stats for nerds" overlay shows both). */
+/** What the stream is asked for (the "Stats for nerds" overlay shows both); lite mode asks for less. */
 const REQUESTED_FPS = 60;
 const REQUESTED_BITRATE = 8_000_000;
 
@@ -176,6 +177,8 @@ export function ScrcpyViewer({
   useEffect(() => () => onSizeRef.current?.(null), []);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  /** The current connection was requested with lite mode's settings. */
+  const liteStreamRef = useRef(false);
   const [meta, setMeta] = useState<VideoMeta | null>(null);
   const [status, setStatus] = useState("Connecting...");
   // The stream ended (closed, or taken over by another window); bumping
@@ -410,15 +413,16 @@ export function ScrcpyViewer({
   // An app on its own (virtual) display runs while the phone is locked: the
   // lock screen only matters when mirroring the physical screen.
   const virtualDisplay = Boolean(startApp) || displayPreset !== "device";
+  const lockEvery = policy(useLite()).every.lock;
 
   useEffect(() => {
     autoAttemptedRef.current = false;
     setLocked(false);
     if (virtualDisplay || gate !== "ok") return;
     void checkLockState();
-    const timer = window.setInterval(() => void checkLockState(), 10000);
+    const timer = window.setInterval(() => void checkLockState(), lockEvery);
     return () => window.clearInterval(timer);
-  }, [deviceId, autoUnlock, virtualDisplay, gate]);
+  }, [deviceId, autoUnlock, virtualDisplay, gate, lockEvery]);
 
   useEffect(() => {
     const onPrompt = (e: Event) => {
@@ -474,9 +478,12 @@ export function ScrcpyViewer({
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const params = new URLSearchParams();
     if (sessionStorage.getItem(confirmKey) === "1") params.set("confirmed", "1");
-    params.set("max_size", "1920");
-    params.set("bitrate", String(REQUESTED_BITRATE));
-    params.set("fps", String(REQUESTED_FPS));
+    // Lite mode (decided now; a change applies from the next connection).
+    const wanted = policy(isLite()).stream;
+    liteStreamRef.current = isLite();
+    params.set("max_size", String(wanted.maxSize));
+    params.set("bitrate", String(wanted.bitrate));
+    params.set("fps", String(wanted.fps));
     if (player) params.set("audio", "true");
     // Binary messages carry a tag byte (video or audio): this page can be
     // given the audio later by a click on "Take over audio".
@@ -514,7 +521,7 @@ export function ScrcpyViewer({
       // full resolution (scrcpy still keeps within the encoder's limits).
       const dpr = window.devicePixelRatio || 1;
       const native = Math.round(Math.max(window.screen.width, window.screen.height) * dpr);
-      params.set("max_size", String(Math.min(4096, Math.max(1920, native))));
+      params.set("max_size", String(liteStreamRef.current ? wanted.maxSize : Math.min(4096, Math.max(wanted.maxSize, native))));
     }
 
     const url = `${proto}//${window.location.host}/api/ws/scrcpy/${encodeURIComponent(deviceId)}?${params.toString()}`;
@@ -545,6 +552,7 @@ export function ScrcpyViewer({
     // The page shows no picture although the stream is up: rebuild the
     // decoder and ask for a keyframe; twice in vain, reconnect.
     const recover = () => {
+      noteStreamStall();
       const now = performance.now();
       if (now - lastRecovery < 4000) return;
       lastRecovery = now;
@@ -1347,8 +1355,9 @@ export function ScrcpyViewer({
           encoder={encoder}
           virtual={virtualDisplay}
           transport={transport}
-          requestedFps={REQUESTED_FPS}
-          requestedBitrate={REQUESTED_BITRATE}
+          requestedFps={liteStreamRef.current ? policy(true).stream.fps : REQUESTED_FPS}
+          requestedBitrate={liteStreamRef.current ? policy(true).stream.bitrate : REQUESTED_BITRATE}
+          lite={liteStreamRef.current}
           startedAt={() => startedAtRef.current}
         />
       )}

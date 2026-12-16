@@ -1,5 +1,7 @@
 import { render } from "preact";
 import { App } from "./App";
+import { LiteDialog } from "./components/LiteBadge";
+import { startConnectionWatch } from "./connection";
 import { Toaster } from "./toast";
 import "./install";
 import "./styles.css";
@@ -42,10 +44,13 @@ async function checkForUpdate() {
 document.addEventListener("visibilitychange", () => void checkForUpdate());
 window.setInterval(() => void checkForUpdate(), 10 * 60_000);
 
+startConnectionWatch();
+
 render(
   <>
     <App />
     <Toaster />
+    <LiteDialog />
   </>,
   document.getElementById("app")!,
 );

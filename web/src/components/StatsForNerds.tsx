@@ -23,6 +23,8 @@ interface Props {
   transport?: string | null;
   requestedFps: number;
   requestedBitrate: number;
+  /** The stream was requested with lite mode's reduced settings. */
+  lite?: boolean;
   /** performance.now() when this connection started. */
   startedAt: () => number;
 }
@@ -86,6 +88,7 @@ export function StatsForNerds(props: Props) {
           p.virtual ? "virtual" : "physical"
         } display)`,
       ]);
+      if (p.lite) out.push(["Lite mode", "reduced size, bitrate and fps"]);
       out.push(["FPS", `${fps.toFixed(1)} / ${p.requestedFps} max`]);
       out.push([
         "Bitrate",

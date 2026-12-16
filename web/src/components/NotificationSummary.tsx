@@ -1,4 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
+import { policy, useLite } from "../connection";
 import { appIconUrl, packageLabel, timeAgo } from "../notifications";
 import "./NotificationSummary.css";
 
@@ -23,7 +24,6 @@ interface Props {
   onOpen: (device: string) => void;
 }
 
-const REFRESH_MS = 30_000;
 const SHOWN = 5;
 
 /**
@@ -34,6 +34,7 @@ const SHOWN = 5;
 export function NotificationSummary({ devices, visible, onOpen }: Props) {
   const [data, setData] = useState<DeviceSummary[] | null>(null);
   const [now, setNow] = useState(Date.now());
+  const refreshMs = policy(useLite()).every.summary;
   const onlineKey = devices
     .filter((d) => d.online)
     .map((d) => d.id)
@@ -54,12 +55,12 @@ export function NotificationSummary({ devices, visible, onOpen }: Props) {
         })
         .catch(() => {});
     void load();
-    const t = window.setInterval(load, REFRESH_MS);
+    const t = window.setInterval(load, refreshMs);
     return () => {
       live = false;
       window.clearInterval(t);
     };
-  }, [visible, onlineKey]);
+  }, [visible, onlineKey, refreshMs]);
 
   const label = (id: string) => devices.find((d) => d.id === id)?.label ?? id;
   const rows = (data ?? []).filter((d) => d.available && d.summary);

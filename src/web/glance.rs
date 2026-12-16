@@ -11,6 +11,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -25,6 +26,10 @@ const SHELL_TIMEOUT: Duration = Duration::from_secs(6);
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(40);
 /// Longest side of the thumbnail.
 const MAX_SIDE: u32 = 480;
+/// Smallest thumbnail a request may ask for.
+const MIN_SIDE: u32 = 96;
+/// JPEG quality of a thumbnail asked for as `format=jpeg`.
+const JPEG_QUALITY: u8 = 65;
 /// A capture this young is served again instead of asking the device.
 const CACHE_TTL: Duration = Duration::from_secs(4);
 
@@ -119,22 +124,42 @@ pub async fn device_glance(State(state): State<Arc<AppState>>, Path(id): Path<St
     }
 }
 
-/// Scale a PNG down so its longer side is at most `max_side` pixels.
-pub fn downscale_png(png: &[u8], max_side: u32) -> Result<Vec<u8>, image::ImageError> {
+/// Scale a PNG down so its longer side is at most `max_side` pixels,
+/// optionally encoding the result as JPEG (much smaller than a PNG, for the
+/// dashboard on a slow connection).
+pub fn downscale(png: &[u8], max_side: u32, jpeg: bool) -> Result<Vec<u8>, image::ImageError> {
     let img = image::load_from_memory_with_format(png, image::ImageFormat::Png)?;
     let img = if img.width().max(img.height()) > max_side {
         img.thumbnail(max_side, max_side)
     } else {
         img
     };
+    let img = image::DynamicImage::ImageRgb8(img.to_rgb8());
     let mut out = Vec::new();
-    let encoder = PngEncoder::new_with_quality(
-        Cursor::new(&mut out),
-        CompressionType::Fast,
-        FilterType::Sub,
-    );
-    image::DynamicImage::ImageRgb8(img.to_rgb8()).write_with_encoder(encoder)?;
+    if jpeg {
+        let encoder = JpegEncoder::new_with_quality(Cursor::new(&mut out), JPEG_QUALITY);
+        img.write_with_encoder(encoder)?;
+    } else {
+        let encoder = PngEncoder::new_with_quality(
+            Cursor::new(&mut out),
+            CompressionType::Fast,
+            FilterType::Sub,
+        );
+        img.write_with_encoder(encoder)?;
+    }
     Ok(out)
+}
+
+/// The thumbnail size and encoding a request asks for: `max_side` (clamped to
+/// [`MIN_SIDE`]..=[`MAX_SIDE`]) and `format` (`png`, the default, or `jpeg`).
+pub fn thumb_params(max_side: Option<u32>, format: Option<&str>) -> Result<(u32, bool), String> {
+    let jpeg = match format {
+        None | Some("png") => false,
+        Some("jpeg" | "jpg") => true,
+        Some(other) => return Err(format!("unknown format '{other}' (png or jpeg)")),
+    };
+    let side = max_side.map_or(MAX_SIDE, |s| s.clamp(MIN_SIDE, MAX_SIDE));
+    Ok((side, jpeg))
 }
 
 /// The newest capture of a device: served again for a few seconds, for the
@@ -143,6 +168,7 @@ struct Cached {
     at: Instant,
     mode: Mode,
     png: Arc<Vec<u8>>,
+    jpeg: bool,
     method: Method,
     reason: String,
 }
@@ -176,10 +202,19 @@ fn header_text(s: &str) -> String {
         .collect()
 }
 
-fn png_response(png: &Arc<Vec<u8>>, method: Method, reason: &str, cache: &'static str) -> Response {
+fn png_response(
+    png: &Arc<Vec<u8>>,
+    jpeg: bool,
+    method: Method,
+    reason: &str,
+    cache: &'static str,
+) -> Response {
     (
         [
-            (header::CONTENT_TYPE, "image/png".to_owned()),
+            (
+                header::CONTENT_TYPE,
+                if jpeg { "image/jpeg" } else { "image/png" }.to_owned(),
+            ),
             (header::CACHE_CONTROL, cache.to_owned()),
             (
                 header::HeaderName::from_static("x-screenshot-method"),
@@ -201,10 +236,15 @@ pub struct ShotQuery {
     mode: Option<String>,
     /// `1`: the full-size picture instead of a thumbnail.
     full: Option<String>,
+    /// Thumbnail only: longest side in pixels (96 to 480, default 480).
+    max_side: Option<u32>,
+    /// Thumbnail only: `png` (default) or `jpeg`.
+    format: Option<String>,
 }
 
 /// `GET /api/devices/{id}/screenshot?mode=auto|screencap|scrcpy&full=1`: a
-/// thumbnail of the screen, or with `full` the full-size PNG. The response
+/// thumbnail of the screen (`max_side` and `format=jpeg` make it smaller for
+/// slow connections), or with `full` the full-size PNG. The response
 /// names the method used in `X-Screenshot-Method` and why in
 /// `X-Screenshot-Reason`. A thumbnail answers 409 while the screen is off
 /// instead of capturing a black frame.
@@ -223,13 +263,17 @@ pub async fn device_screenshot(
         Ok(d) => d,
         Err(err) => return not_found(err),
     };
-    let slot = slot(&format!("{id}|{full}"));
+    let (side, jpeg) = match thumb_params(query.max_side, query.format.as_deref()) {
+        Ok(p) => p,
+        Err(err) => return fail(StatusCode::BAD_REQUEST, err),
+    };
+    let slot = slot(&format!("{id}|{full}|{side}|{jpeg}"));
     let mut cached = slot.lock().await;
     if let Some(c) = cached.as_ref()
         && c.mode == mode
         && c.at.elapsed() < CACHE_TTL
     {
-        return png_response(&c.png, c.method, &c.reason, "private, max-age=3");
+        return png_response(&c.png, c.jpeg, c.method, &c.reason, "private, max-age=3");
     }
     // A TV that is not known to be on is never captured, thumbnail or full: the
     // capture (scrcpy in particular) could turn it on.
@@ -269,18 +313,26 @@ pub async fn device_screenshot(
         }
     };
     if full {
-        return png_response(&Arc::new(shot.png), shot.method, &shot.reason, "no-store");
+        return png_response(
+            &Arc::new(shot.png),
+            false,
+            shot.method,
+            &shot.reason,
+            "no-store",
+        );
     }
     let raw = shot.png;
-    let scaled = tokio::task::spawn_blocking(move || downscale_png(&raw, MAX_SIDE)).await;
+    let scaled = tokio::task::spawn_blocking(move || downscale(&raw, side, jpeg)).await;
     match scaled {
         Ok(Ok(png)) => {
             let png = Arc::new(png);
-            let response = png_response(&png, shot.method, &shot.reason, "private, max-age=3");
+            let response =
+                png_response(&png, jpeg, shot.method, &shot.reason, "private, max-age=3");
             *cached = Some(Cached {
                 at: Instant::now(),
                 mode,
                 png,
+                jpeg,
                 method: shot.method,
                 reason: shot.reason,
             });
@@ -350,16 +402,45 @@ mod tests {
         image::DynamicImage::ImageRgba8(img)
             .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
-        let out = downscale_png(&png, 480).unwrap();
+        let out = downscale(&png, 480, false).unwrap();
         let small = image::load_from_memory(&out).unwrap();
         assert_eq!((small.width(), small.height()), (480, 240));
         // Already small enough: size is kept.
-        let same = image::load_from_memory(&downscale_png(&out, 480).unwrap()).unwrap();
+        let same = image::load_from_memory(&downscale(&out, 480, false).unwrap()).unwrap();
         assert_eq!((same.width(), same.height()), (480, 240));
     }
 
     #[test]
+    fn thumbnail_params_are_clamped_and_validated() {
+        assert_eq!(thumb_params(None, None), Ok((MAX_SIDE, false)));
+        assert_eq!(thumb_params(Some(10), Some("jpeg")), Ok((MIN_SIDE, true)));
+        assert_eq!(thumb_params(Some(9999), Some("png")), Ok((MAX_SIDE, false)));
+        assert_eq!(thumb_params(Some(200), Some("jpg")), Ok((200, true)));
+        assert!(thumb_params(None, Some("gif")).is_err());
+    }
+
+    #[test]
+    fn jpeg_thumbnail_is_smaller_than_png() {
+        let img = image::RgbaImage::from_fn(800, 600, |x, y| {
+            image::Rgba([(x % 251) as u8, (y % 241) as u8, ((x * y) % 239) as u8, 255])
+        });
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let big = downscale(&png, 480, false).unwrap();
+        let small = downscale(&png, 160, true).unwrap();
+        assert!(small.len() < big.len());
+        let decoded = image::load_from_memory(&small).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (160, 120));
+        assert_eq!(
+            image::guess_format(&small).unwrap(),
+            image::ImageFormat::Jpeg
+        );
+    }
+
+    #[test]
     fn rejects_garbage() {
-        assert!(downscale_png(b"not a png", 480).is_err());
+        assert!(downscale(b"not a png", 480, false).is_err());
     }
 }

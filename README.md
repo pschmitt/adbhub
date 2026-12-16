@@ -116,6 +116,7 @@ apps as PWAs.
 | [Notifications](docs/notifications.md) | Helper app, Web Push, per-app and per-device forwarding |
 | [Declaroid](docs/declaroid.md) | Declarative app provisioning integration and streaming logs |
 | [Settings](docs/settings.md) | Settings tab: quick settings, raw settings editor, HTTP endpoints |
+| [Lite mode](docs/lite-mode.md) | Web UI on a slow or mobile connection: detection, thresholds, what it trims |
 | [Network scan](docs/scan.md) | Finding devices on the network: mDNS, probe, nodes, periodic scans, API |
 | [Screenshots](docs/screenshot.md) | Smart screenshots (screencap, scrcpy for secure windows) in the web UI, TUI and CLI |
 | [Device audio](docs/audio.md) | Optional device audio in the web Screen view (Opus over WebCodecs), `adbhub scrcpy --audio` |
