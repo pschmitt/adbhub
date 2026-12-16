@@ -170,11 +170,24 @@ The layout follows the real terminal size, so a phone or a small tmux pane works
 - **Logcat**: the live device log with search and filters, see [Logcat](logcat.md#tui).
 - **Info**: the device's fields.
 
+## Form factor
+
+Every device has a `form_factor`: `phone`, `tablet` or `tv` (icons in the web UI, the
+TUI and the CLI listing; a TV's dashboard card is 16:9 and its placeholder is a drawn
+TV with a streaming puck). It is guessed from the model, product, device and id
+(`adb devices -l` carries no build characteristics): words like `tv`, `streamer`,
+`chromecast`, `shield` or `kirkwood` make a TV, `pad` or `tab` a tablet.
+
 ## Confirmations
 
 A device can ask before something happens on its own
-(`devices.<id>.confirm`, NixOS `confirm.connect` / `confirm.unlock`, default
-off):
+(`devices.<id>.confirm`, NixOS `confirm.connect` / `confirm.unlock`). The default is
+off, except for a **TV** (form factor `tv`, configured or not): turning one on is far
+more invasive than waking a phone, so both confirmations are on for it, and an
+explicit `confirm.connect = false` / `unlock = false` turns them off again. A TV
+that is asleep is also never captured (the dashboard shows "Screen off", a
+screenshot answers `409`: the capture could wake it), and a node's auto-connect
+skips it like any `confirm.connect` device:
 
 - `connect`: the web UI shows "Connect to <label>?" (Connect / Cancel) before it
   starts a screen or remote-app stream, once per device and page session
@@ -189,4 +202,8 @@ off):
   switch is ignored for it); when the screen is locked it says so and the
   "Unlock" button does the unlock. The manual Unlock action is unchanged.
 
-`/api/devices` shows both as `"confirm": {"connect": bool, "unlock": bool}`.
+`/api/devices` shows both, as resolved, as `"confirm": {"connect": bool, "unlock": bool}`.
+
+On a TV (`form_factor: "tv"`) the keyboard is the remote: the arrows are the d-pad,
+`Enter` the d-pad centre, `Esc` and `Backspace` Back, `Home` Home (the web UI shows
+the hint under the stream; the TUI's Screen pane maps the same keys).

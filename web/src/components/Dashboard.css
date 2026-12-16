@@ -113,6 +113,11 @@
   overflow: hidden;
 }
 
+/* A TV screen is landscape 16:9, not the 4:3 of the other cards. */
+.dash-card.tv .dash-shot {
+  aspect-ratio: 16 / 9;
+}
+
 .dash-shot:disabled {
   cursor: default;
 }
@@ -147,6 +152,15 @@
   object-fit: contain;
   opacity: 0.22;
   filter: grayscale(0.6);
+}
+
+/* The drawn TV (with its streaming puck) of a TV without a photo. */
+.dash-ph-art {
+  position: absolute;
+  height: 78%;
+  width: auto;
+  color: var(--muted);
+  opacity: 0.35;
 }
 
 .dash-ph-msg {

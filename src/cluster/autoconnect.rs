@@ -197,6 +197,21 @@ mod tests {
     }
 
     #[test]
+    fn tvs_are_not_connected_automatically() {
+        let mut tv = view("tv", "TV1", true, true);
+        tv.form_factor = "tv".into();
+        tv.confirm = crate::config::ConfirmSetting::default().resolve("tv");
+        assert!(remote_candidates(&[tv.clone()], &[]).is_empty());
+        // An explicit `confirm.connect = false` opts out.
+        tv.confirm = crate::config::ConfirmSetting {
+            connect: Some(false),
+            unlock: None,
+        }
+        .resolve("tv");
+        assert_eq!(remote_candidates(&[tv], &[]), vec!["tv"]);
+    }
+
+    #[test]
     fn reconcile_connects_missing_and_disconnects_gone() {
         let desired = map(&[("zf10", "127.0.0.1:55558"), ("px5", "127.0.0.1:55557")]);
         let managed = map(&[("px5", "127.0.0.1:55557"), ("p11", "127.0.0.1:55556")]);

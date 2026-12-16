@@ -43,7 +43,7 @@ use crate::screenshot::{self, Mode};
 use crate::style::Style;
 use panes::{ScreenView, Ui};
 use scan::{Act as ScanAct, ScanView};
-use screen::{Gesture, Input, coalesce, key_input};
+use screen::{Gesture, Input, coalesce, key_input, tv_key};
 use shell::{Shell, encode_key};
 use view::{Action, Ask, Focus, Level, Model, Tab, Theme};
 
@@ -652,13 +652,9 @@ impl App {
         let act = view.handle_key(key);
         let host = view.host_arg();
         let scanning = view.scanning();
-        let row = view.row().map(|r| {
-            (
-                r.entry.found.target(),
-                r.entry.found.title(),
-                r.device.clone(),
-            )
-        });
+        let row = view
+            .row()
+            .map(|r| (r.entry.found.target(), r.title(), r.device.clone()));
         match (act, row) {
             (ScanAct::None, _) => {}
             (ScanAct::Close, _) => self.m.scan = None,
@@ -755,7 +751,12 @@ impl App {
             self.want_shot = true;
             return Vec::new();
         }
+        let tv = self
+            .m
+            .selected_device()
+            .is_some_and(|d| d.form_factor == "tv");
         match self.m.tab {
+            Tab::Screen if tv && tv_key(key).is_some() => tv_key(key).into_iter().collect(),
             Tab::Screen => {
                 if let Some(viewer) = self.ui.screen.as_mut().and_then(|s| s.viewer.as_mut()) {
                     // The video: keys go to the device as they are, Ctrl+T aside.
@@ -807,7 +808,12 @@ impl App {
     /// The Esc the Screen or Shell pane held back, now for the device or the PTY.
     fn forward_esc(&mut self) -> Vec<Input> {
         let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        let tv = self
+            .m
+            .selected_device()
+            .is_some_and(|d| d.form_factor == "tv");
         match self.m.tab {
+            Tab::Screen if tv => tv_key(esc).into_iter().collect(),
             Tab::Screen => {
                 if let Some(viewer) = self.ui.screen.as_mut().and_then(|s| s.viewer.as_mut()) {
                     viewer.send_key(esc.code, esc.modifiers);

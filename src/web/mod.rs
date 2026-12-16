@@ -572,11 +572,7 @@ async fn device_lock_state(State(state): State<Arc<AppState>>, Path(id): Path<St
         .devices
         .get(&id)
         .is_some_and(|d| d.rbw_pin.is_some() || d.pin_command.is_some());
-    let confirm_unlock = state
-        .config
-        .devices
-        .get(&id)
-        .is_some_and(|d| d.confirm.unlock);
+    let confirm_unlock = confirm_of(&state, &id).await.unlock;
     match state.registry.adb_for(&dev).lock_state(&dev.serial).await {
         Ok((locked, screen_on)) => Json(json!({
             "locked": locked,
@@ -1309,6 +1305,25 @@ async fn handle_ws_events(mut socket: WebSocket, state: Arc<AppState>) {
     }
 }
 
+/// The confirmations in force for `id` (its config, else its form factor: a TV
+/// confirms by default, configured or not).
+async fn confirm_of(state: &AppState, id: &str) -> crate::config::ConfirmConfig {
+    view_of(state, id)
+        .await
+        .map(|d| d.confirm)
+        .unwrap_or_default()
+}
+
+/// The device list entry of `id`.
+async fn view_of(state: &AppState, id: &str) -> Option<crate::adb::DeviceView> {
+    state
+        .registry
+        .snapshot()
+        .await
+        .into_iter()
+        .find(|d| d.id == id)
+}
+
 #[derive(Debug, Default, serde::Deserialize)]
 struct ConfirmQuery {
     confirmed: Option<String>,
@@ -1316,8 +1331,7 @@ struct ConfirmQuery {
 
 /// A stream of a device with `confirm.connect` needs `confirmed=1`: the web UI sets it
 /// after the user said yes, so that an old or foreign client cannot connect silently.
-fn connect_gate(config: &Config, id: &str, confirmed: Option<&str>) -> Result<(), String> {
-    let needs = config.devices.get(id).is_some_and(|d| d.confirm.connect);
+fn connect_gate(needs: bool, id: &str, confirmed: Option<&str>) -> Result<(), String> {
     if needs && !matches!(confirmed, Some("1" | "true")) {
         return Err(format!(
             "connecting to {id} needs your confirmation (confirmed=1)"
@@ -1333,7 +1347,8 @@ async fn ws_scrcpy(
     Query(opts): Query<ScrcpyOptions>,
     Query(confirm): Query<ConfirmQuery>,
 ) -> Response {
-    if let Err(message) = connect_gate(&state.config, &id, confirm.confirmed.as_deref()) {
+    let needs = confirm_of(&state, &id).await.connect;
+    if let Err(message) = connect_gate(needs, &id, confirm.confirmed.as_deref()) {
         return (
             StatusCode::CONFLICT,
             Json(json!({ "error": message, "confirm": "connect" })),
@@ -1999,12 +2014,15 @@ mod confirm_tests {
 
     use super::*;
     use crate::adb::AdbClient;
-    use crate::config::{ConfirmConfig, DeviceConfig};
+    use crate::config::DeviceConfig;
 
     fn config() -> Config {
         let mut cfg = Config::default();
         let confirm = |connect, unlock| DeviceConfig {
-            confirm: ConfirmConfig { connect, unlock },
+            confirm: crate::config::ConfirmSetting {
+                connect: Some(connect),
+                unlock: Some(unlock),
+            },
             ..DeviceConfig::default()
         };
         cfg.devices.insert("p11".to_owned(), confirm(true, true));
@@ -2015,11 +2033,11 @@ mod confirm_tests {
     #[test]
     fn gate_only_blocks_devices_that_want_confirmation() {
         let cfg = config();
-        assert!(connect_gate(&cfg, "p11", None).is_err());
-        assert!(connect_gate(&cfg, "p11", Some("0")).is_err());
-        assert!(connect_gate(&cfg, "p11", Some("1")).is_ok());
-        assert!(connect_gate(&cfg, "zf10", None).is_ok());
-        assert!(connect_gate(&cfg, "unknown", None).is_ok());
+        assert!(connect_gate(true, "p11", None).is_err());
+        assert!(connect_gate(true, "p11", Some("0")).is_err());
+        assert!(connect_gate(true, "p11", Some("1")).is_ok());
+        assert!(connect_gate(false, "zf10", None).is_ok());
+        assert!(cfg.devices.contains_key("p11"));
     }
 
     /// The first line of the answer to a WebSocket upgrade request for `path`.

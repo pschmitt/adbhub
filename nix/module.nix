@@ -129,22 +129,25 @@ let
 
         confirm = {
           connect = mkOption {
-            type = types.bool;
-            default = false;
+            type = types.nullOr types.bool;
+            default = null;
             description = ''
               Ask before connecting to the device: the web UI shows a "Connect to <label>?" dialog
               before a screen or remote-app stream (once per page session), `adbhub scrcpy`,
               `connect` and `shell` ask on the terminal (or in a dialog; `--yes` answers), and the
-              stream endpoint refuses clients that did not confirm.
+              stream endpoint refuses clients that did not confirm. Null (the default): on for a
+              TV (turning one on is far more invasive than waking a phone), off for other devices.
+              An explicit value always wins.
             '';
           };
 
           unlock = mkOption {
-            type = types.bool;
-            default = false;
+            type = types.nullOr types.bool;
+            default = null;
             description = ''
               Never unlock the device automatically (the web UI's auto-unlock): a prompt with an
-              Unlock button is shown instead. The manual Unlock action still works.
+              Unlock button is shown instead. The manual Unlock action still works. Null (the
+              default): on for a TV, off for other devices.
             '';
           };
         };
@@ -282,8 +285,8 @@ let
           // lib.optionalAttrs (d.rbwPin.account != null) { inherit (d.rbwPin) account; };
         }
         // lib.optionalAttrs (d.relayPort != null) { relay_port = d.relayPort; }
-        // lib.optionalAttrs (d.confirm.connect || d.confirm.unlock) {
-          confirm = { inherit (d.confirm) connect unlock; };
+        // lib.optionalAttrs (d.confirm.connect != null || d.confirm.unlock != null) {
+          confirm = lib.filterAttrs (_: v: v != null) { inherit (d.confirm) connect unlock; };
         }
         // lib.optionalAttrs (d.commands != { }) {
           commands = lib.mapAttrs (_: c: {

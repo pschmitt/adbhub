@@ -881,7 +881,7 @@ impl DeviceRegistry {
                     state: dev.state.clone(),
                     transport: Some(dev.transport_kind().to_owned()),
                     transports,
-                    form_factor,
+                    form_factor: form_factor.clone(),
                     image_url: cfg.image_url.clone(),
                     model: dev.model.clone(),
                     product: dev.product.clone(),
@@ -893,7 +893,7 @@ impl DeviceRegistry {
                     can_unlock: cfg.rbw_pin.is_some() || cfg.pin_command.is_some(),
                     usb_stuck: crate::usbheal::is_usb_stuck(name),
                     server: dev.server.clone(),
-                    confirm: cfg.confirm,
+                    confirm: cfg.confirm.resolve(&form_factor),
                     relay_index: self.relay_index(name),
                     relay_port: cfg.relay_port,
                 });
@@ -908,7 +908,7 @@ impl DeviceRegistry {
                     state: "offline".to_owned(),
                     transport: None,
                     transports: Vec::new(),
-                    form_factor,
+                    form_factor: form_factor.clone(),
                     image_url: cfg.image_url.clone(),
                     model: None,
                     product: None,
@@ -920,7 +920,7 @@ impl DeviceRegistry {
                     can_unlock: cfg.rbw_pin.is_some() || cfg.pin_command.is_some(),
                     usb_stuck: crate::usbheal::is_usb_stuck(name),
                     server: cfg.server.clone(),
-                    confirm: cfg.confirm,
+                    confirm: cfg.confirm.resolve(&form_factor),
                     relay_index: self.relay_index(name),
                     relay_port: cfg.relay_port,
                 });
@@ -969,7 +969,7 @@ impl DeviceRegistry {
                 } else {
                     Vec::new()
                 },
-                form_factor,
+                form_factor: form_factor.clone(),
                 image_url: None,
                 model: dev.model.clone(),
                 product: dev.product.clone(),
@@ -981,7 +981,7 @@ impl DeviceRegistry {
                 can_unlock: false,
                 usb_stuck: false,
                 server: dev.server.clone(),
-                confirm: ConfirmConfig::default(),
+                confirm: crate::config::ConfirmSetting::default().resolve(&form_factor),
                 relay_index: None,
                 relay_port: None,
             });
@@ -991,7 +991,27 @@ impl DeviceRegistry {
     }
 }
 
-fn detect_form_factor(
+/// Words that mark a television box or stick in a model, product or device name.
+const TV_WORDS: &[&str] = &[
+    "tv",
+    "atv",
+    "androidtv",
+    "googletv",
+    "streamer",
+    "chromecast",
+    "shield",
+    "kirkwood",
+    "bravia",
+    "mibox",
+    "firetv",
+    "sabrina",
+    "boreal",
+];
+
+/// `phone`, `tablet` or `tv`, guessed from the names (`adb devices -l` gives no
+/// `ro.build.characteristics`, and reading properties off every device is not
+/// worth a shell round trip).
+pub fn detect_form_factor(
     name: &str,
     model: Option<&str>,
     product: Option<&str>,
@@ -1005,7 +1025,16 @@ fn detect_form_factor(
         device.unwrap_or("")
     )
     .to_lowercase();
-    if hay.contains("pad") || hay.contains("tab") || hay.contains("clover") || hay.contains("mp4") {
+    let is_tv = hay
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| TV_WORDS.contains(&w) || (w.ends_with("tv") && (3..=9).contains(&w.len())));
+    if is_tv {
+        "tv".to_owned()
+    } else if hay.contains("pad")
+        || hay.contains("tab")
+        || hay.contains("clover")
+        || hay.contains("mp4")
+    {
         "tablet".to_owned()
     } else {
         "phone".to_owned()
@@ -1015,6 +1044,19 @@ fn detect_form_factor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn form_factors_phone_tablet_tv() {
+        let ff = |n: &str, m: &str, p: &str| detect_form_factor(n, Some(m), Some(p), None);
+        assert_eq!(ff("x", "Google TV Streamer", "kirkwood"), "tv");
+        assert_eq!(ff("x", "Chromecast", "sabrina"), "tv");
+        assert_eq!(ff("x", "SHIELD Android TV", "mdarcy"), "tv");
+        assert_eq!(ff("x", "MI_PAD_4", "clover"), "tablet");
+        assert_eq!(ff("x", "Pixel 4a", "sunfish"), "phone");
+        assert_eq!(ff("livingroom-tv", "", ""), "tv");
+        // "tv" inside a longer word is no TV.
+        assert_eq!(ff("x", "Motorola Moto", "activity"), "phone");
+    }
 
     #[test]
     fn parses_devices_l_and_prefers_usb() {
@@ -1086,6 +1128,56 @@ ABC12345               device usb:1-2 product:clover model:MI_PAD_4 device:clove
         assert!(views.iter().all(|v| v.id != "gk4-R1" && v.id != "R1"));
         assert_eq!(by_id("gk4-R2").server.as_deref(), Some("gk4"));
         assert_eq!(views.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn tvs_confirm_by_default_configured_or_not() {
+        let mut configured = BTreeMap::new();
+        configured.insert(
+            "stream".to_owned(),
+            DeviceConfig {
+                match_str: "STREAMER".to_owned(),
+                ..DeviceConfig::default()
+            },
+        );
+        configured.insert(
+            "quiet".to_owned(),
+            DeviceConfig {
+                match_str: "CHROMECAST".to_owned(),
+                confirm: crate::config::ConfirmSetting {
+                    connect: Some(false),
+                    unlock: None,
+                },
+                ..DeviceConfig::default()
+            },
+        );
+        let reg = DeviceRegistry::new(
+            AdbClient::new("127.0.0.1:1"),
+            BTreeMap::new(),
+            configured,
+            Vec::new(),
+        );
+        reg.store(
+            None,
+            vec![
+                dev("S1", "STREAMER", false),
+                dev("C1", "CHROMECAST", false),
+                dev("U1", "SHIELD", false),
+                dev("P1", "PIXEL", false),
+            ],
+        )
+        .await;
+        let views = reg.snapshot().await;
+        let by_id = |id: &str| views.iter().find(|v| v.id == id).unwrap();
+        for id in ["stream", "quiet", "U1"] {
+            assert_eq!(by_id(id).form_factor, "tv", "{id}");
+        }
+        assert!(by_id("stream").confirm.connect && by_id("stream").confirm.unlock);
+        // The explicit setting wins; the unset one still follows the form factor.
+        assert!(!by_id("quiet").confirm.connect && by_id("quiet").confirm.unlock);
+        // An ad-hoc TV confirms too, a phone does not.
+        assert!(by_id("U1").confirm.connect);
+        assert!(!by_id("P1").confirm.connect);
     }
 
     #[tokio::test]

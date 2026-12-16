@@ -157,6 +157,13 @@ function DeviceAvatar({ device }: { device: DeviceView }) {
     <div class="device-avatar">
       {device.image_url ? (
         <img src={device.image_url} alt={device.label} />
+      ) : device.form_factor === "tv" ? (
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="3" width="20" height="11" rx="2" />
+          <path d="M12 14v2.5" />
+          <rect x="7" y="17" width="10" height="4" rx="1.6" />
+          <path d="M15 19h.01" />
+        </svg>
       ) : device.form_factor === "tablet" ? (
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <rect x="4" y="2" width="16" height="20" rx="2.5" />
@@ -389,6 +396,14 @@ const MENU_ICONS: Record<string, JSX.Element> = {
     <>
       <rect x="2" y="5" width="20" height="14" rx="2" />
       <path d="M18 12h.01" />
+    </>
+  ),
+  tv: (
+    <>
+      <rect x="2" y="3" width="20" height="11" rx="2" />
+      <path d="M12 14v2.5" />
+      <rect x="7" y="17" width="10" height="4" rx="1.6" />
+      <path d="M15 19h.01" />
     </>
   ),
   fit: (
@@ -1120,7 +1135,7 @@ export function App() {
         label: d.label,
         keywords: `${d.id} ${d.model ?? ""}`,
         hint: d.id === selectedId ? "current" : d.online ? "online" : "offline",
-        icon: icon(d.form_factor === "tablet" ? "tablet" : "phone"),
+        icon: icon(d.form_factor === "tv" ? "tv" : d.form_factor === "tablet" ? "tablet" : "phone"),
         run: () => selectDevice(d.id),
       });
     }
@@ -1681,6 +1696,7 @@ export function App() {
                   showTouches={showTouches}
                   statsForNerds={statsForNerds}
                   transport={selected.transport}
+                  tv={selected.form_factor === "tv"}
                   actionsRef={viewerActionsRef}
                   onScreenshot={() => openShot("auto")}
                   onSize={setStreamSize}
@@ -1701,6 +1717,7 @@ export function App() {
                   showTouches={showTouches}
                   statsForNerds={statsForNerds}
                   transport={selected.transport}
+                  tv={selected.form_factor === "tv"}
                   actionsRef={viewerActionsRef}
                   onScreenshot={() => openShot("auto")}
                   onSize={setStreamSize}
@@ -1927,7 +1944,14 @@ export function App() {
       </main>
       <MaybePortal target={fsEl}>
         <>
-          {showAdd && <AddDevice onClose={() => setShowAdd(false)} onOverview={(o) => setScanNew(o.new)} />}
+          {showAdd && <AddDevice
+              onClose={() => setShowAdd(false)}
+              onOverview={(o) => setScanNew(o.new)}
+              onOpen={(id) => {
+                setShowAdd(false);
+                selectDevice(id);
+              }}
+            />}
           {showPalette && (
             <CommandPalette entries={paletteEntries()} onClose={() => setShowPalette(false)} />
           )}

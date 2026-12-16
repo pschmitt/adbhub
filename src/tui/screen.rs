@@ -128,6 +128,22 @@ pub fn key_input(key: KeyEvent) -> Option<Input> {
     })
 }
 
+pub const KEY_DPAD_CENTER: u16 = 23;
+
+/// The keys of a TV's remote on a keyboard: Enter is the d-pad centre (select),
+/// Backspace and Esc are Back, Home is Home; the arrows already are the d-pad.
+pub fn tv_key(key: KeyEvent) -> Option<Input> {
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        return None;
+    }
+    Some(Input::Key(match key.code {
+        KeyCode::Enter => KEY_DPAD_CENTER,
+        KeyCode::Backspace | KeyCode::Esc => KEY_BACK,
+        KeyCode::Home => KEY_HOME,
+        _ => return None,
+    }))
+}
+
 /// Merge neighbouring `Text` inputs, so typing a word is one command.
 pub fn coalesce(inputs: Vec<Input>) -> Vec<Input> {
     let mut out: Vec<Input> = Vec::new();
@@ -201,6 +217,22 @@ mod tests {
             kind: KeyEventKind::Press,
             state: KeyEventState::NONE,
         }
+    }
+
+    #[test]
+    fn a_tv_keyboard_is_a_remote() {
+        let n = KeyModifiers::NONE;
+        assert_eq!(tv_key(key(KeyCode::Enter, n)), Some(Input::Key(23)));
+        assert_eq!(tv_key(key(KeyCode::Esc, n)), Some(Input::Key(KEY_BACK)));
+        assert_eq!(
+            tv_key(key(KeyCode::Backspace, n)),
+            Some(Input::Key(KEY_BACK))
+        );
+        assert_eq!(tv_key(key(KeyCode::Home, n)), Some(Input::Key(KEY_HOME)));
+        // The arrows and text are the usual ones.
+        assert_eq!(tv_key(key(KeyCode::Up, n)), None);
+        assert_eq!(key_input(key(KeyCode::Up, n)), Some(Input::Key(19)));
+        assert_eq!(tv_key(key(KeyCode::Enter, KeyModifiers::CONTROL)), None);
     }
 
     #[test]

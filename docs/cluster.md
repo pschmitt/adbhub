@@ -176,7 +176,7 @@ again. An unreachable hub changes nothing. The hub keeps ignoring these
 connections: the node announces its relay ports (`LOCALPROXY`), including the
 stable ones. A node does this for the devices `cluster.node_devices` allows it, except
 devices with `confirm.connect` (they are only connected by `adbhub connect`,
-which asks).
+which asks), which includes TVs unless they opt out.
 The hub side has no counterpart (its proxy ports and `adb connect` to them
 already do the job there).
 

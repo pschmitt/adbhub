@@ -106,6 +106,14 @@ const ICONS = {
       <path d="M12 18h.01" />
     </>
   ),
+  tv: (
+    <>
+      <rect x="2" y="3" width="20" height="11" rx="2" />
+      <path d="M12 14v2.5" />
+      <rect x="7" y="17" width="10" height="4" rx="1.6" />
+      <path d="M15 19h.01" />
+    </>
+  ),
   phone: (
     <>
       <rect x="6" y="2" width="12" height="20" rx="2.5" />
@@ -211,6 +219,11 @@ function Placeholder({ device, children }: { device: DashDevice; children?: Comp
   return (
     <div class="dash-ph">
       {device.image_url && <img class="dash-ph-photo" src={device.image_url} alt="" />}
+      {!device.image_url && device.form_factor === "tv" && (
+        <svg class="dash-ph-art" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="0.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          {ICONS.tv}
+        </svg>
+      )}
       <div class="dash-ph-msg">{children}</div>
     </div>
   );
@@ -314,10 +327,10 @@ function DeviceCard({
       : device.transport
         ? [device.transport]
         : [];
-  const kind = device.form_factor === "tablet" ? "tablet" : "phone";
+  const kind = device.form_factor === "tv" ? "tv" : device.form_factor === "tablet" ? "tablet" : "phone";
 
   return (
-    <article class={device.online ? "dash-card online" : "dash-card"}>
+    <article class={`${device.online ? "dash-card online" : "dash-card"}${kind === "tv" ? " tv" : ""}`}>
       <button
         class="dash-shot"
         disabled={!device.online}

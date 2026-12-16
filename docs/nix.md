@@ -107,7 +107,7 @@ services.adbhub.devices.p11 = {
   confirm = {
     connect = true;   # ask before streaming or opening a CLI session
     unlock = true;    # never unlock automatically
-  };
+  };  # unset: on for a TV, off for the rest
 };
 ```
 

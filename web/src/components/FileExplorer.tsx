@@ -117,6 +117,14 @@ const ICONS = {
       <path d="M18 12h.01" />
     </>
   ),
+  tv: (
+    <>
+      <rect x="2" y="3" width="20" height="11" rx="2" />
+      <path d="M12 14v2.5" />
+      <rect x="7" y="17" width="10" height="4" rx="1.6" />
+      <path d="M15 19h.01" />
+    </>
+  ),
   sd: <path d="M7 3h8l4 4v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM9 7v3M12 7v3M15 7v3" />,
   root: <path d="M5 9h14M5 15h14M10 3 8 21M16 3l-2 18" />,
   chev: <path d="m9 6 6 6-6 6" />,
@@ -800,7 +808,7 @@ function CopyDialog({
         <div class="fx-chips">
           {targets.map((d) => (
             <button key={d.id} class={to === d.id ? "fx-chip active" : "fx-chip"} onClick={() => setTo(d.id)}>
-              <FxIcon name={d.form_factor === "tablet" ? "tablet" : "phone"} />
+              <FxIcon name={d.form_factor === "tv" ? "tv" : d.form_factor === "tablet" ? "tablet" : "phone"} />
               {d.label}
               {d.id === from && " (this one)"}
             </button>
@@ -870,7 +878,7 @@ function DriveCard({ device, onOpen }: { device: ExplorerDevice; onOpen: () => v
         {device.image_url ? (
           <img src={device.image_url} alt="" />
         ) : (
-          <FxIcon name={device.form_factor === "tablet" ? "tablet" : "phone"} size={26} />
+          <FxIcon name={device.form_factor === "tv" ? "tv" : device.form_factor === "tablet" ? "tablet" : "phone"} size={26} />
         )}
       </span>
       <span class="fx-drive-body">

@@ -285,8 +285,9 @@ pub struct DeviceConfig {
     pub rbw_pin: Option<RbwPinRef>,
     /// Custom host commands exposed as buttons (and optional auto-run when selecting an offline device).
     pub commands: BTreeMap<String, CommandConfig>,
-    /// Confirmations before connecting and/or auto-unlocking this device.
-    pub confirm: ConfirmConfig,
+    /// Confirmations before connecting and/or auto-unlocking this device. Unset
+    /// values default to on for TVs and off for everything else.
+    pub confirm: ConfirmSetting,
     /// Pin the loopback port cluster nodes relay this device on (default: the node's
     /// `relay_port_base` plus this device's position among all configured device IDs).
     pub relay_port: Option<u16>,
@@ -300,6 +301,27 @@ pub struct ConfirmConfig {
     pub connect: bool,
     /// Never unlock the device automatically: the user has to ask for it.
     pub unlock: bool,
+}
+
+/// What `devices.<id>.confirm` says; unset values follow the device's form factor.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConfirmSetting {
+    pub connect: Option<bool>,
+    pub unlock: Option<bool>,
+}
+
+impl ConfirmSetting {
+    /// The confirmations in force for a device of `form_factor`: what the config
+    /// says, else on for a TV (turning one on is far more invasive than waking a
+    /// phone) and off for the rest.
+    pub fn resolve(self, form_factor: &str) -> ConfirmConfig {
+        let tv = form_factor == "tv";
+        ConfirmConfig {
+            connect: self.connect.unwrap_or(tv),
+            unlock: self.unlock.unwrap_or(tv),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -328,7 +350,7 @@ impl Default for DeviceConfig {
             pin_command: None,
             rbw_pin: None,
             commands: BTreeMap::new(),
-            confirm: ConfirmConfig::default(),
+            confirm: ConfirmSetting::default(),
             relay_port: None,
         }
     }
@@ -434,21 +456,57 @@ mod tests {
             [devices.px5]
         "#;
         let cfg: Config = toml::from_str(raw).unwrap();
+        let resolved = |id: &str, kind: &str| cfg.devices[id].confirm.resolve(kind);
         assert_eq!(
-            cfg.devices["p11"].confirm,
+            resolved("p11", "phone"),
             ConfirmConfig {
                 connect: true,
                 unlock: false
             }
         );
         assert_eq!(
-            cfg.devices["zf10"].confirm,
+            resolved("zf10", "phone"),
             ConfirmConfig {
                 connect: false,
                 unlock: true
             }
         );
-        assert_eq!(cfg.devices["px5"].confirm, ConfirmConfig::default());
+        assert_eq!(resolved("px5", "phone"), ConfirmConfig::default());
+    }
+
+    #[test]
+    fn tvs_confirm_by_default_unless_the_config_says_otherwise() {
+        let raw = r#"
+            [devices.tv]
+            [devices.tv2.confirm]
+            connect = false
+            [devices.tv3]
+            confirm = { unlock = false }
+        "#;
+        let cfg: Config = toml::from_str(raw).unwrap();
+        let on = ConfirmConfig {
+            connect: true,
+            unlock: true,
+        };
+        assert_eq!(cfg.devices["tv"].confirm.resolve("tv"), on);
+        assert_eq!(
+            cfg.devices["tv2"].confirm.resolve("tv"),
+            ConfirmConfig {
+                connect: false,
+                unlock: true
+            }
+        );
+        assert_eq!(
+            cfg.devices["tv3"].confirm.resolve("tv"),
+            ConfirmConfig {
+                connect: true,
+                unlock: false
+            }
+        );
+        assert_eq!(
+            cfg.devices["tv"].confirm.resolve("tablet"),
+            ConfirmConfig::default()
+        );
     }
 
     #[test]

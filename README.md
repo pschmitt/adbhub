@@ -14,7 +14,7 @@
 </p>
 
 `adbhub` connects to the host's existing `adb` server (`127.0.0.1:5037`) and
-exposes every attached phone or tablet through one daemon. Other machines can
+exposes every attached phone, tablet or TV through one daemon. Other machines can
 `adb connect` through its direct ADB protocol proxy, browsers can mirror
 screens and launch individual remote apps as installable PWAs (WebAPKs on
 Android), and `declaroid` plans and applies run from the same UI or CLI.

@@ -231,9 +231,14 @@ pub async fn device_screenshot(
     {
         return png_response(&c.png, c.method, &c.reason, "private, max-age=3");
     }
-    if !full {
+    // A TV that is not known to be on is never captured, thumbnail or full: the
+    // capture (scrcpy in particular) could turn it on.
+    let tv = super::view_of(&state, &id)
+        .await
+        .is_some_and(|d| d.form_factor == "tv");
+    if !full || tv {
         let awake = shell_glance(&state, &dev).await.and_then(|g| g.screen_on);
-        if awake == Some(false) {
+        if awake == Some(false) || (tv && awake.is_none()) {
             return (
                 StatusCode::CONFLICT,
                 Json(json!({ "error": "screen is off", "screen_on": false })),

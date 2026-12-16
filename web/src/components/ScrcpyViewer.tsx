@@ -56,6 +56,8 @@ interface Props {
   onExitRemoteApp?: () => void;
   /** Take a screenshot (the right-click menu offers it when set). */
   onScreenshot?: () => void;
+  /** A TV: Enter is the d-pad centre, Backspace is Back, Home is Home (arrows already move). */
+  tv?: boolean;
   /** The stream's current size (shown in the page menu). */
   onSize?: (size: { width: number; height: number } | null) => void;
 }
@@ -111,6 +113,7 @@ export function ScrcpyViewer({
   onExitRemoteApp,
   onScreenshot,
   onSize,
+  tv = false,
 }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const onSizeRef = useRef(onSize);
@@ -761,6 +764,13 @@ export function ScrcpyViewer({
       PageDown: 93,
     };
 
+    if (tv) {
+      // The d-pad of a remote: arrows move, Enter selects (DPAD_CENTER), Back and Home.
+      specialKeys.Enter = 23;
+      specialKeys.Backspace = 4;
+      specialKeys.Home = 3;
+    }
+
     if (e.key in specialKeys) {
       e.preventDefault();
       let meta = 0;
@@ -993,6 +1003,11 @@ export function ScrcpyViewer({
           }}
         />
       </div>
+      {tv && !status && (
+        <div class="tv-hint" aria-hidden="true" title="Keys on the TV screen">
+          Arrows move · Enter select · Esc/Backspace back · Home home
+        </div>
+      )}
       {showTouches && <div class="touch-layer" ref={touchLayerRef} aria-hidden="true" />}
       {statsForNerds && (
         <StatsForNerds

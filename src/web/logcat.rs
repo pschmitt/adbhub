@@ -43,7 +43,8 @@ async fn target(
     confirmed: Option<&str>,
     query: &LogQuery,
 ) -> Result<Target, Response> {
-    connect_gate(&state.config, id, confirmed).map_err(|message| {
+    let needs = super::confirm_of(state, id).await.connect;
+    connect_gate(needs, id, confirmed).map_err(|message| {
         (
             StatusCode::CONFLICT,
             Json(json!({ "error": message, "confirm": "connect" })),
@@ -190,7 +191,8 @@ pub async fn clear(
         Ok(c) => c,
         Err(message) => return error(StatusCode::BAD_REQUEST, message),
     };
-    if let Err(message) = connect_gate(&state.config, &id, confirm.confirmed.as_deref()) {
+    let needs = super::confirm_of(&state, &id).await.connect;
+    if let Err(message) = connect_gate(needs, &id, confirm.confirmed.as_deref()) {
         return error(StatusCode::CONFLICT, message);
     }
     let dev = match state.registry.resolve(&id).await {
@@ -227,7 +229,8 @@ pub async fn foreground(
     Path(id): Path<String>,
     Query(confirm): Query<ConfirmQuery>,
 ) -> Response {
-    if let Err(message) = connect_gate(&state.config, &id, confirm.confirmed.as_deref()) {
+    let needs = super::confirm_of(&state, &id).await.connect;
+    if let Err(message) = connect_gate(needs, &id, confirm.confirmed.as_deref()) {
         return error(StatusCode::CONFLICT, message);
     }
     let dev = match state.registry.resolve(&id).await {

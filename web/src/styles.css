@@ -2397,3 +2397,21 @@ html {
   align-items: center;
   gap: 6px;
 }
+
+/* The key hint of a TV's screen: its remote is the keyboard's d-pad. */
+.tv-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 8px;
+  z-index: 14;
+  transform: translateX(-50%);
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.72rem;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0.85;
+}
