@@ -1,7 +1,8 @@
 /**
  * The device's vibrations in the browser. The hub sends `{"type":"vibrate",
- * "on":true}` when the device starts vibrating and `on:false` when it stops
- * (timing only, not strength); this page maps them to the Vibration API.
+ * "pulse_ms":12}` for a short vibration (a haptic tick) that is over, and
+ * `"on":true` then `"on":false` around a long one; this page maps them to the
+ * Vibration API (timing only, not strength).
  */
 
 import { isStandalone } from "./install";
@@ -57,21 +58,49 @@ export function vibrate(on: boolean): boolean {
 }
 
 /**
- * A haptic tick of an app lasts 10 to 20 ms; start and stop reach this page
- * within a millisecond or two of each other, and Chrome's vibrator service
- * hardly spins up for a cancel that follows that fast. So a stop that comes
- * sooner than this after its start is held back until the pulse has lasted
- * this long.
+ * The shortest pulse played. Chrome on Android plays `navigator.vibrate(ms)`
+ * as a one-shot at the default strength and enforces only 1 ms, but a few
+ * milliseconds of an actuator at default strength are hardly felt. An app's
+ * haptic tick (HEAVY_CLICK, CLICK, TICK) lasts 9 to 13 ms on the device; this
+ * floor makes it one crisp, feelable tick.
  */
-export const MIN_PULSE_MS = 40;
+export const MIN_PULSE_MS = 15;
 
-/** Applies a `vibrate` message of the hub (see `vibrate`). */
-export function forwardVibration(on: boolean): boolean {
-  if (on) {
+/**
+ * A long vibration (see `forwardVibration`) is not stopped sooner than this
+ * after its start: Chrome may skip a buzz that is cancelled right away.
+ */
+export const MIN_HOLD_MS = 20;
+
+/** The duration played for a pulse the device made of `ms`. */
+export function pulseDuration(ms: number): number {
+  return Math.min(MAX_VIBRATE_MS, Math.max(MIN_PULSE_MS, Math.round(ms)));
+}
+
+/** A `vibrate` message of the hub. */
+export interface VibrateMessage {
+  /** A long vibration starts (true) or stops (false). */
+  on?: boolean;
+  /** A short vibration that is over: play it as one pulse of this length (ms). */
+  pulse_ms?: number;
+}
+
+/**
+ * Applies a `vibrate` message of the hub (see `vibrate`). A short vibration
+ * arrives as one `pulse_ms` (never start-then-cancel); a long one as `on`
+ * and later `off`.
+ */
+export function forwardVibration(msg: VibrateMessage): boolean {
+  if (typeof msg.pulse_ms === "number") {
+    window.clearTimeout(stopTimer);
+    if (vibrationUnsupported()) return false;
+    return navigator.vibrate(pulseDuration(msg.pulse_ms));
+  }
+  if (msg.on) {
     pulseStart = performance.now();
     return vibrate(true);
   }
-  const left = MIN_PULSE_MS - (performance.now() - pulseStart);
+  const left = MIN_HOLD_MS - (performance.now() - pulseStart);
   if (left <= 0) return vibrate(false);
   window.clearTimeout(stopTimer);
   stopTimer = window.setTimeout(() => vibrate(false), left);

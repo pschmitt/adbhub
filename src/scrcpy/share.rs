@@ -458,6 +458,20 @@ impl Fanout {
         true
     }
 
+    /// A short device vibration that is over (it lasted `ms`): the target
+    /// viewer plays it as one pulse. False when nobody is the target.
+    pub fn vibrate_pulse(&self, ms: u64) -> bool {
+        let mut g = self.lock();
+        let Some(target) = g.vibration_target() else {
+            return false;
+        };
+        g.text(
+            target,
+            json_text(json!({ "type": "vibrate", "pulse_ms": ms })),
+        );
+        true
+    }
+
     /// The viewer that owns the audio.
     #[cfg(test)]
     pub fn owner(&self) -> Option<SubId> {
@@ -1156,6 +1170,20 @@ mod tests {
         assert_eq!(last_b.unwrap()["target"], false);
         let last = got_a.iter().rfind(|v| v["type"] == "vibration_target");
         assert_eq!(last.unwrap()["target"], true);
+    }
+
+    #[test]
+    fn a_pulse_reaches_only_the_target() {
+        let f = Fanout::default();
+        f.begin_session(meta(), true);
+        let mut a = f.join(true, false);
+        let mut b = f.join(true, false);
+        f.set_vibration(a.id, true);
+        assert!(f.vibrate_pulse(12));
+        let got = vib_msgs(&mut a);
+        let pulse = got.iter().find(|v| v["type"] == "vibrate").unwrap();
+        assert_eq!(pulse["pulse_ms"], 12);
+        assert!(!vib_msgs(&mut b).iter().any(|v| v["type"] == "vibrate"));
     }
 
     #[test]

@@ -755,7 +755,7 @@ export function ScrcpyViewer({
           }
         } else if (msg.type === "vibrate") {
           // Another window is the target when none of these arrive here.
-          if (!forwardVibration(Boolean(msg.on)) && msg.on && !vibrationRefused) {
+          if (!forwardVibration(msg) && (msg.on || msg.pulse_ms != null) && !vibrationRefused) {
             vibrationRefused = true;
             toast("Vibration needs a tap on this page first", "info", "screen");
           }

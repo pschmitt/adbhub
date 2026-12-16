@@ -87,6 +87,10 @@ const VIBRATION_RESTART_DELAY: std::time::Duration = std::time::Duration::from_s
 /// Hands a watcher update to the viewers.
 fn apply_vibration(fanout: &Fanout, update: vibration::Update) {
     match update {
+        vibration::Update::Event(vibration::Event::Pulse { ms }) => {
+            let sent = fanout.vibrate_pulse(ms);
+            debug!(sent, ms, "device ticked: forwarded to the target viewer");
+        }
         vibration::Update::Event(vibration::Event::On) => {
             let sent = fanout.vibrate(true, None);
             debug!(sent, "device vibrates: forwarded to the target viewer");
@@ -879,6 +883,10 @@ mod tests {
         let slot = StreamSlot::default();
         let mut sub = slot.fanout.join(true, false);
         slot.fanout.set_vibration(sub.id, true);
+        apply_vibration(
+            &slot.fanout,
+            vibration::Update::Event(vibration::Event::Pulse { ms: 11 }),
+        );
         apply_vibration(&slot.fanout, vibration::Update::Event(vibration::Event::On));
         apply_vibration(
             &slot.fanout,
@@ -893,10 +901,12 @@ mod tests {
             got.push(serde_json::from_str::<serde_json::Value>(&t).unwrap());
         }
         let vib: Vec<_> = got.iter().filter(|v| v["type"] == "vibrate").collect();
-        assert_eq!(vib.len(), 2);
-        assert_eq!(vib[0]["on"], true);
-        assert_eq!(vib[1]["on"], false);
-        assert_eq!(vib[1]["ms"], 40);
+        assert_eq!(vib.len(), 3);
+        assert_eq!(vib[0]["pulse_ms"], 11);
+        assert!(vib[0].get("on").is_none());
+        assert_eq!(vib[1]["on"], true);
+        assert_eq!(vib[2]["on"], false);
+        assert_eq!(vib[2]["ms"], 40);
         let un = got
             .iter()
             .find(|v| v["type"] == "vibration_unavailable")

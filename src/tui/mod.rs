@@ -556,6 +556,7 @@ impl App {
                 while let Ok(update) = watcher.rx.try_recv() {
                     match update {
                         crate::vibration::Update::Event(event) => {
+                            // A pulse is over when it is reported: no indicator.
                             screen.vibrating = event == crate::vibration::Event::On;
                         }
                         // Android before 12, or no vibrator: no indicator.

@@ -8,10 +8,39 @@ install anything for it and does not touch the stream.
 
 ## What is forwarded
 
-Only the **timing**: when the device starts vibrating and when it stops (and,
-for debugging, how long it lasted). Not the strength or the pattern's shape
-(a pattern shows up as several short on/off pairs) and not which app caused
-it. The delay is about 15 ms on the device plus the network.
+The **timing**, plus for long vibrations **what plays**:
+
+- A **short vibration** (an app's haptic tick, 10 to 20 ms on the device) that
+  is over within 25 ms is sent as **one pulse** with its measured length. The
+  page plays it with `navigator.vibrate(ms)`, at least 15 ms (see below). Nothing
+  is started and cancelled, so the tick is not lost and not stretched into a buzz.
+- A **long vibration** (still running after 25 ms) is held back until the
+  watcher has read the vibrator service's state (usage, calling package,
+  strongest amplitude). It is then sent as on and off, unless it is dropped:
+  usage `HARDWARE_FEEDBACK` (the system's own feedback for hardware events,
+  for example when a key wakes the device) and waveforms whose strongest step
+  is below 0.2 are not app content and not forwarded. When the state cannot be
+  read, the vibration is forwarded.
+
+Not forwarded: the strength and the shape of a pattern (it shows up as several
+short on/off pairs), and the effect (HEAVY_CLICK and TICK are both a pulse of
+their length). The delay is about 15 ms on the device plus the network, plus the
+vibration's own length for a pulse (it is reported when it ends) and 25 ms plus the
+state read (see "How it works") for a long one.
+
+### Taps on a remote app feel nothing
+
+When the Screen view shows a remote app on its **own virtual display**
+(`new_display`, "Own virtual display" and PWA remote apps), the device does
+not vibrate for your taps at all, so there is nothing to forward: scrcpy
+creates that display with `VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED`
+(Android 13+, hard-coded in scrcpy-server's `NewDisplayCapture`), and
+`ViewRootImpl#performHapticFeedback` returns early for such a display
+(`Display.FLAG_TOUCH_FEEDBACK_DISABLED`), so no vibrator call is made. Long
+presses and haptics an app plays itself on another path may still arrive.
+`dumpsys display` shows `FLAG_TOUCH_FEEDBACK_DISABLED` on the scrcpy display.
+adbhub cannot change the flag of a display scrcpy created; a server patched
+to leave it off would fix it.
 
 ## Requirements
 
@@ -57,7 +86,9 @@ When at least one viewer of a device has Vibration on, the hub pushes
 `/data/local/tmp/adbhub-vibwatch.jar` (again only when its SHA-256 differs) and
 runs it with `app_process`, like scrcpy-server. It registers a vibrator state
 listener per vibrator (the shell user holds `ACCESS_VIBRATOR_STATE`) and prints
-one line per change. Closing the shell stream, which happens when the last
+one line per change. For a vibration still running after 25 ms it also dumps the
+`vibrator_manager` service in-process (the shell user may) and prints the
+current vibration's usage, package and strongest amplitude; ticks never cost a dump. Closing the shell stream, which happens when the last
 viewer with Vibration on leaves, stops it (it also exits at the end of its
 stdin). The hub keeps one watcher per device, however many viewers. When the device
 ends the stream on its own (adb reconnect, a Wi-Fi blip) the hub starts it again
@@ -74,6 +105,9 @@ Watcher output, for the curious (run by hand with stdin held open):
 # ready 1                  one vibrator is watched
 # unsupported REASON       nothing can be watched
 EPOCH_MS MONO_MS ID 0|1    vibrator ID stopped (0) or started (1)
+L MONO_MS                  the vibration begun at MONO_MS runs longer than 25 ms
+I MONO_MS USAGE PKG PEAK MS  its usage, package, peak amplitude ("-" unknown) and the
+                           read time in ms
 ```
 
 ## Protocol
@@ -82,13 +116,16 @@ On the stream WebSocket (`/api/ws/scrcpy/<id>`). Page to server:
 `{"type":"vibration","on":true|false}` (sent after connecting when the switch is
 on, and whenever it changes). Server to page:
 
-- `{"type":"vibrate","on":true}` when the device starts vibrating,
+- `{"type":"vibrate","pulse_ms":12}`: a short vibration that is over. The page
+  plays `navigator.vibrate(max(15, pulse_ms))`. Chrome on Android enforces only
+  1 ms (`VibrationManagerAndroid`) and plays a one-shot at the default strength;
+  a few milliseconds of that are hardly felt, so 15 ms is the floor of one crisp
+  tick.
+- `{"type":"vibrate","on":true}` when a long vibration starts,
   `{"type":"vibrate","on":false,"ms":120}` when it stops (`ms`: how long it
-  lasted). Sent at once, never batched, to the target window only. The page
-  maps `on` to `navigator.vibrate(5000)` and `off` to `navigator.vibrate(0)`,
-  but never stops sooner than 40 ms after the start: an app's haptic tick
-  lasts 10 to 20 ms and a cancel that follows that fast may make the browser skip
-  the buzz.
+  lasted). The page maps `on` to `navigator.vibrate(5000)` and `off` to
+  `navigator.vibrate(0)`, never stopping sooner than 20 ms after the start. Sent
+  at once, never batched, to the target window only.
 - `{"type":"vibration_target","target":true|false}` to a window that asked for
   vibrations, whenever it becomes or stops being the target. A page stops
   vibrating on `false`.
@@ -104,10 +141,11 @@ every update, to stderr), for debugging the feature without a browser:
 ```text
 12:34:56.789 on
 12:34:56.909 off (120 ms)
+12:34:57.100 pulse (11 ms)
 ```
 
 With `--json`, one object per line: `{"ts":<epoch ms>,"on":true}` and
-`{"ts":...,"on":false,"ms":120}`. It reads the device directly through the
+`{"ts":...,"on":false,"ms":120}`, a pulse is `{"ts":...,"pulse_ms":11}`. It reads the device directly through the
 adb server (like `logcat`), so it works on a node as well. It exits with
 "vibration unavailable: ..." on a device that cannot be watched.
 
