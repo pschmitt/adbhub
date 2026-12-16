@@ -145,3 +145,31 @@ The TUI's Screen pane cannot play audio: it draws in a terminal, which has no
 audio output, and playing it on the machine running the TUI would need a local
 Opus decoder and sound server of its own. For sound from the terminal, run
 `adbhub scrcpy <device> --audio` (a real scrcpy window).
+
+## Keep awake
+
+The Screen view's "Keep screen awake" switch keeps the device on while a
+stream runs. adbhub owns this, not scrcpy (it always starts the server with
+`stay_awake=false`): scrcpy restores "the original" `stay_on_while_plugged_in`
+on exit, but a server that starts while another session's value is still in
+place reads that value as the original, and the device stayed on forever.
+
+- The first keep-awake session of a device reads its
+  `stay_on_while_plugged_in`, saves it **once** in `keepawake.json` in the
+  cache directory (`cache_dir`) and sets `7` (AC, USB and wireless). Further
+  sessions, and restarts, do not touch the record, so adbhub never saves its
+  own value as the original.
+- When the last keep-awake session of the device ends, whatever the reason,
+  the saved value is put back (`settings delete` if it was unset) and the
+  record is deleted.
+- A record nobody holds (adbhub crashed, or the device was offline when the
+  session ended) is restored as soon as the device is online: when the daemon
+  starts and every 30 seconds after.
+- A TV defaults to keep awake off (the switch is remembered separately for TVs
+  in the browser); everything else to on.
+- A browser tab that stays hidden for 2 minutes drops its stream and
+  reconnects when shown again. The last viewer leaving ends the session and so
+  releases keep-awake.
+- The device information dialog shows "Kept awake: by adbhub" while a session
+  holds the device. The TUI's Screen pane uses its own embedded scrcpy
+  session and has no keep-awake switch; there is no CLI counterpart.

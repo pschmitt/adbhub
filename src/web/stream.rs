@@ -172,6 +172,16 @@ impl StreamSlot {
         self.fanout
             .begin_session(session.meta.clone(), opts.wants_audio());
         let sub = self.fanout.join(tagged, opts.wants_audio());
+        let hold = if opts.stay_awake.unwrap_or(true) {
+            Some(
+                state
+                    .keep_awake
+                    .acquire(state.registry.adb_for(&dev), &dev.serial, id)
+                    .await,
+            )
+        } else {
+            None
+        };
         let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
         let ctl = Arc::new(Control::new(ctl_tx));
         let (stop_tx, stop_rx) = oneshot::channel();
@@ -183,6 +193,7 @@ impl StreamSlot {
                 opts: opts.clone(),
                 fanout: self.fanout.clone(),
                 ctl: ctl.clone(),
+                _keep_awake: hold,
             },
             session,
             ctl_rx,
@@ -240,6 +251,9 @@ struct Runner {
     opts: ScrcpyOptions,
     fanout: Arc<Fanout>,
     ctl: Arc<Control>,
+    /// Keeps the device awake for as long as the session runs; dropping it
+    /// (however the session ends) lets go.
+    _keep_awake: Option<crate::keepawake::Hold>,
 }
 
 /// Reads the session's sockets into the fan-out and writes the viewers'
@@ -257,6 +271,7 @@ async fn run_session(
         opts,
         fanout,
         ctl,
+        _keep_awake,
     } = r;
     let ScrcpySession {
         meta,

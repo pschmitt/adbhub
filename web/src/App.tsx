@@ -29,6 +29,8 @@ import {
   AudioRole,
   ViewerActions,
   loadOrientation,
+  loadStayAwake,
+  saveStayAwake,
 } from "./components/ScrcpyViewer";
 import { loadStatsForNerds, saveStatsForNerds } from "./components/StatsForNerds";
 import { SettingsPanel } from "./components/SettingsPanel";
@@ -868,9 +870,11 @@ export function App() {
     localStorage.setItem("adbhub.orientation", o);
     setOrientationState(o);
   };
-  const [stayAwake, setStayAwake] = useState(
-    () => localStorage.getItem("adbhub.stayAwake") !== "false",
-  );
+  // Keep awake is remembered per kind: a TV defaults to off, the rest to on.
+  const [stayAwakePref, setStayAwakePref] = useState(() => ({
+    tv: loadStayAwake(true),
+    other: loadStayAwake(false),
+  }));
   const [autoUnlock, setAutoUnlock] = useState(
     () => localStorage.getItem("adbhub.autoUnlock") !== "false",
   );
@@ -920,11 +924,10 @@ export function App() {
   };
 
   const toggleStayAwake = () => {
-    setStayAwake((prev) => {
-      const next = !prev;
-      localStorage.setItem("adbhub.stayAwake", next ? "true" : "false");
-      return next;
-    });
+    const tv = isTv;
+    const next = !(tv ? stayAwakePref.tv : stayAwakePref.other);
+    saveStayAwake(tv, next);
+    setStayAwakePref((p) => (tv ? { ...p, tv: next } : { ...p, other: next }));
   };
 
   const toggleAutoUnlock = () => {
@@ -1025,6 +1028,8 @@ export function App() {
   }, []);
 
   const selected = devices.find((d) => d.id === selectedId) ?? null;
+  const isTv = selected?.form_factor === "tv";
+  const stayAwake = isTv ? stayAwakePref.tv : stayAwakePref.other;
   // Device audio in the Screen view: off unless switched on, remembered per
   // device; toggling restarts the stream with or without the audio socket.
   const [audioByDevice, setAudioByDevice] = useState<Record<string, boolean>>({});

@@ -9,6 +9,7 @@ mod connect;
 mod declaroid;
 mod helper;
 mod imgout;
+mod keepawake;
 mod keycodes;
 mod logcat;
 mod matching;
@@ -1018,7 +1019,9 @@ async fn run_server(cfg: Config) -> Result<()> {
         push: push::Push::load(&cfg.cache_dir)?,
         scan,
         streams: Default::default(),
+        keep_awake: keepawake::KeepAwake::load(&cfg.cache_dir),
     });
+    keepawake::spawn_recovery(state.clone());
     notify::spawn(state.clone());
     if let Some(scan) = &state.scan {
         if let Some(ctx) = &hub_ctx {

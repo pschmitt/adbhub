@@ -398,8 +398,10 @@ fn server_args(
     if let Some(deg @ (0 | 90 | 180 | 270)) = opts.orientation {
         args.push(format!("capture_orientation=@{deg}"));
     }
+    // Never scrcpy's own stay_awake: its restore-on-exit reads an already
+    // modified value as the original (see `crate::keepawake`, which owns it).
+    args.push("stay_awake=false".to_owned());
     if opts.stay_awake.unwrap_or(true) {
-        args.push("stay_awake=true".to_owned());
         args.push("power_on=true".to_owned());
     }
     if let Some((w, h)) = virtual_size {
@@ -944,6 +946,17 @@ mod tests {
             assert!(!args.iter().any(|a| a.starts_with("audio_")), "{args:?}");
             assert_eq!(args[0], "CLASSPATH=/x.jar");
             assert_eq!(args[4], "5.0.1");
+        }
+    }
+
+    #[test]
+    fn scrcpy_never_owns_stay_awake() {
+        for stay in [None, Some(true), Some(false)] {
+            let mut o = opts(None);
+            o.stay_awake = stay;
+            let args = server_args("/x.jar", "5.0.1", "0000abcd", &o);
+            assert!(args.contains(&"stay_awake=false".to_owned()), "{args:?}");
+            assert!(!args.contains(&"stay_awake=true".to_owned()), "{args:?}");
         }
     }
 

@@ -124,6 +124,9 @@ pub async fn device_info(State(state): State<Arc<AppState>>, Path(id): Path<Stri
 
     let mut hub = InfoSection::new("adbhub", "Connection");
     hub.add("state", "State", Some(dev.state.clone()));
+    if state.keep_awake.active(&id).await {
+        hub.add("keep_awake", "Kept awake", Some("by adbhub".to_owned()));
+    }
     let transports = state.registry.transports_for(&id).await;
     let kinds: Vec<&str> = transports.iter().map(|(_, k)| *k).collect();
     hub.add(

@@ -28,6 +28,17 @@ export function loadOrientation(): Orientation {
   return ORIENTATIONS.some((o) => o.id === v) ? (v as Orientation) : "auto";
 }
 
+/** Keep-awake (adbhub holds the device's stay-on setting while streaming):
+ * on by default, off by default for a TV, which has its own switch. */
+export function loadStayAwake(tv: boolean): boolean {
+  const v = localStorage.getItem(tv ? "adbhub.stayAwake.tv" : "adbhub.stayAwake");
+  return tv ? v === "true" : v !== "false";
+}
+
+export function saveStayAwake(tv: boolean, on: boolean) {
+  localStorage.setItem(tv ? "adbhub.stayAwake.tv" : "adbhub.stayAwake", on ? "true" : "false");
+}
+
 export type DisplayPreset = "window" | "phone" | "tablet" | "device";
 
 export interface ViewerActions {
@@ -133,6 +144,10 @@ function audioChipTitle(s: AudioStatus): string {
 /** How far (px, after damping) the lost screen must be pulled to reconnect. */
 const PULL_TRIGGER = 70;
 
+/** A tab hidden this long drops its stream (and so, as the last viewer, the
+ * device's session and keep-awake); it reconnects when shown again. */
+const HIDDEN_DISCONNECT_MS = 2 * 60 * 1000;
+
 const BUSY = /^(Connecting|Starting|Reconnecting|Waiting|Unlocking)/;
 
 export function ScrcpyViewer({
@@ -213,8 +228,7 @@ export function ScrcpyViewer({
   const [locked, setLocked] = useState(false);
   const [canUnlock, setCanUnlock] = useState(false);
   const [unlocking, setUnlocking] = useState(false);
-  const stayAwake =
-    stayAwakeProp ?? localStorage.getItem("adbhub.stayAwake") !== "false";
+  const stayAwake = stayAwakeProp ?? loadStayAwake(tv);
   const orientation = orientationProp ?? loadOrientation();
   const autoUnlock =
     autoUnlockProp ?? localStorage.getItem("adbhub.autoUnlock") !== "false";
@@ -575,8 +589,28 @@ export function ScrcpyViewer({
 
     // Back from the background (Android suspends a PWA): the connection may
     // be gone and Chrome may have taken the decoder.
+    let idle = false;
+    let hiddenTimer = 0;
+    const dropWhileHidden = () => {
+      if (disposed || idle || !document.hidden) return;
+      idle = true;
+      setStatus("Paused while the tab is hidden");
+      setClosed(true);
+      ws.close();
+    };
     const onVisible = () => {
-      if (document.hidden || disposed) return;
+      window.clearTimeout(hiddenTimer);
+      if (document.hidden) {
+        hiddenTimer = window.setTimeout(dropWhileHidden, HIDDEN_DISCONNECT_MS);
+        return;
+      }
+      if (disposed) return;
+      if (idle) {
+        idle = false;
+        autoRetryRef.current = 0;
+        reconnect();
+        return;
+      }
       if (ws.readyState === WebSocket.CLOSING || ws.readyState === WebSocket.CLOSED) {
         autoRetryRef.current = 0;
         reconnect();
@@ -589,12 +623,13 @@ export function ScrcpyViewer({
     };
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("pageshow", onVisible);
+    if (document.hidden) hiddenTimer = window.setTimeout(dropWhileHidden, HIDDEN_DISCONNECT_MS);
 
     setClosed(false);
     ws.onopen = () => setStatus("Starting stream...");
     // Keep an error the server sent (e.g. taken over by another window).
     ws.onclose = () => {
-      if (disposed) return;
+      if (disposed || idle) return;
       // A dropped connection (not an error from the server) while in view:
       // come back on our own a few times.
       if (!serverError && !document.hidden && autoRetryRef.current < 3) {
@@ -674,6 +709,7 @@ export function ScrcpyViewer({
 
     return () => {
       disposed = true;
+      window.clearTimeout(hiddenTimer);
       window.clearInterval(watchdog);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("pageshow", onVisible);

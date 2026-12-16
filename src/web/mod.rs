@@ -213,6 +213,8 @@ pub struct AppState {
     /// One scrcpy stream per device (older devices cannot run two
     /// encoders), shared by all its viewers.
     pub streams: std::sync::Mutex<HashMap<String, Arc<StreamSlot>>>,
+    /// Who keeps which device awake, and the settings to restore.
+    pub keep_awake: Arc<crate::keepawake::KeepAwake>,
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -1833,6 +1835,7 @@ mod confirm_tests {
             scan: None,
             qr_sessions: Default::default(),
             streams: Default::default(),
+            keep_awake: crate::keepawake::KeepAwake::load(&dir),
             registry,
             config: cfg,
         });
