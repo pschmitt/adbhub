@@ -1475,6 +1475,9 @@ async fn handle_ws_scrcpy(
     let ws_tx = Arc::new(tokio::sync::Mutex::new(ws_tx));
     let video_tx = ws_tx.clone();
     let mut video = session.video;
+    // With audio on, every binary message carries a tag byte (video or audio);
+    // without it the stream is exactly the untagged video frames.
+    let tagged = session.audio.is_some();
     // Note apps that block screenshots while they are on screen.
     let secure_scan = {
         let state = state.clone();
@@ -1547,6 +1550,11 @@ async fn handle_ws_scrcpy(
         loop {
             match scrcpy::read_video_packet(&mut video, is_v5).await {
                 Ok(scrcpy::VideoPacket::Media(packet)) => {
+                    let packet = if tagged {
+                        scrcpy::tag_frame(scrcpy::WS_TAG_VIDEO, &packet)
+                    } else {
+                        packet
+                    };
                     if ws_tx
                         .lock()
                         .await
@@ -1579,6 +1587,68 @@ async fn handle_ws_scrcpy(
                 }
             }
         }
+    });
+
+    // The device's sound, when asked for: a codec message (or the reason
+    // there is none), then tagged packets. The video does not depend on it.
+    let audio_task = session.audio.map(|mut audio| {
+        let ws_tx = ws_tx.clone();
+        tokio::spawn(async move {
+            let say = |msg: serde_json::Value| {
+                let ws_tx = ws_tx.clone();
+                async move {
+                    ws_tx
+                        .lock()
+                        .await
+                        .send(Message::Text(msg.to_string().into()))
+                        .await
+                        .is_ok()
+                }
+            };
+            let start = match scrcpy::read_audio_start(&mut audio).await {
+                Ok(start) => start,
+                Err(err) => {
+                    debug!("scrcpy audio socket ended: {err}");
+                    say(json!({ "type": "audio_unavailable", "reason": "the device sent no audio" }))
+                        .await;
+                    return;
+                }
+            };
+            if let Some(reason) = start.unavailable_reason() {
+                info!(?start, "scrcpy audio unavailable");
+                say(json!({ "type": "audio_unavailable", "reason": reason })).await;
+                return;
+            }
+            if !say(json!({
+                "type": "audio",
+                "codec": "opus",
+                "sample_rate": 48000,
+                "channels": 2,
+            }))
+            .await
+            {
+                return;
+            }
+            loop {
+                match scrcpy::read_audio_frame(&mut audio, is_v5).await {
+                    Ok(frame) => {
+                        if ws_tx
+                            .lock()
+                            .await
+                            .send(Message::Binary(frame.into()))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        debug!("scrcpy audio stream ended: {err}");
+                        break;
+                    }
+                }
+            }
+        })
     });
 
     // A virtual display rotates by swapping its size; the physical one
@@ -1644,6 +1714,9 @@ async fn handle_ws_scrcpy(
     secure_scan.abort();
     encoder_task.abort();
     clipboard_task.abort();
+    if let Some(task) = &audio_task {
+        task.abort();
+    }
     let _ = clipboard_task.await;
     let _ = video_task.await;
     if taken_over {

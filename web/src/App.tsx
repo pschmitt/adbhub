@@ -31,6 +31,7 @@ import { loadStatsForNerds, saveStatsForNerds } from "./components/StatsForNerds
 import { SettingsPanel } from "./components/SettingsPanel";
 import { ShellPane } from "./components/ShellPane";
 import { ScreenshotDialog, type ShotMode } from "./components/Screenshot";
+import { loadAudio, saveAudio } from "./audio";
 import { toast, withToast } from "./toast";
 import { promptInstall, useInstallable } from "./install";
 
@@ -360,6 +361,12 @@ const MENU_ICONS: Record<string, JSX.Element> = {
     <>
       <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
       <path d="M21 3v5h-5" />
+    </>
+  ),
+  volume: (
+    <>
+      <path d="M11 5 6 9H2v6h4l5 4z" />
+      <path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14" />
     </>
   ),
   sun: (
@@ -905,6 +912,18 @@ export function App() {
   }, []);
 
   const selected = devices.find((d) => d.id === selectedId) ?? null;
+  // Device audio in the Screen view: off unless switched on, remembered per
+  // device; toggling restarts the stream with or without the audio socket.
+  const [audioByDevice, setAudioByDevice] = useState<Record<string, boolean>>({});
+  const audioOn = selected ? (audioByDevice[selected.id] ?? loadAudio(selected.id)) : false;
+  const toggleAudio = () => {
+    if (!selected) return;
+    const id = selected.id;
+    const next = !audioOn;
+    saveAudio(id, next);
+    setAudioByDevice((m) => ({ ...m, [id]: next }));
+    toast(next ? "Audio on (restarting the stream)" : "Audio off (restarting the stream)", "ok", "screen");
+  };
   const selectedIdRef = useRef(selectedId);
   selectedIdRef.current = selectedId;
   const openShot = (mode: ShotMode = "auto") => {
@@ -1091,6 +1110,7 @@ export function App() {
       }
       a("awake", "Keep screen awake", "sun", toggleStayAwake, stayAwake ? "On" : "Off", "stay on");
       a("touches", "Show touches", "touch", toggleShowTouches, showTouches ? "On" : "Off", "taps pointer indicator");
+      a("audio", "Device audio", "volume", toggleAudio, audioOn ? "On" : "Off", "sound speaker mute opus");
       a("nerds", "Stats for nerds", "stats", toggleStatsForNerds, statsForNerds ? "On" : "Off", "fps bitrate codec decoder encoder latency overlay debug");
       if (dev.can_unlock) {
         a("unlock", "Unlock device", "unlock", () => void viewerActionsRef.current?.unlock(), undefined, "pin password");
@@ -1487,6 +1507,16 @@ export function App() {
                             <span class="menu-item-icon"><MenuIcon name="touch" />Show touches</span>
                             <Switch on={showTouches} />
                           </button>
+                          <button
+                            class="menu-item"
+                            role="switch"
+                            aria-checked={audioOn}
+                            title="Hear the device in this browser (Android 11+, off by default; the stream restarts)"
+                            onClick={toggleAudio}
+                          >
+                            <span class="menu-item-icon"><MenuIcon name="volume" />Audio</span>
+                            <Switch on={audioOn} />
+                          </button>
                           <button class="menu-item" role="switch" aria-checked={statsForNerds} onClick={toggleStatsForNerds}>
                             <span class="menu-item-icon"><MenuIcon name="stats" />Stats for nerds</span>
                             <Switch on={statsForNerds} />
@@ -1694,6 +1724,7 @@ export function App() {
                   autoUnlock={autoUnlock}
                   autoResizeFs={autoResizeFs}
                   showTouches={showTouches}
+                  audio={audioOn}
                   statsForNerds={statsForNerds}
                   transport={selected.transport}
                   tv={selected.form_factor === "tv"}
@@ -1715,6 +1746,7 @@ export function App() {
                   autoUnlock={autoUnlock}
                   autoResizeFs={autoResizeFs}
                   showTouches={showTouches}
+                  audio={audioOn}
                   statsForNerds={statsForNerds}
                   transport={selected.transport}
                   tv={selected.form_factor === "tv"}

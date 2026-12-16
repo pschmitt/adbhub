@@ -24,6 +24,15 @@ pub struct ScrcpyOptions {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub dpi: Option<u32>,
+    /// Forward the device's audio (Opus, Android 11+) over an extra socket.
+    /// Off (the default) starts the server with `audio=false`, as before.
+    pub audio: Option<bool>,
+}
+
+impl ScrcpyOptions {
+    pub fn wants_audio(&self) -> bool {
+        self.audio.unwrap_or(false)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -209,6 +218,9 @@ impl ControlEvent {
 pub struct ScrcpySession {
     pub meta: VideoMeta,
     pub video: TcpStream,
+    /// The audio socket, only when audio was asked for (it follows the video
+    /// socket and precedes the control socket in the server's accept order).
+    pub audio: Option<TcpStream>,
     pub control: TcpStream,
     /// True when the server uses scrcpy 4+/5.x session packets (bit 63 = session, 62 = config, 61 = keyframe).
     pub is_v5: bool,
@@ -303,6 +315,85 @@ pub fn find_scrcpy_server_jar(configured: Option<&Path>) -> Result<PathBuf> {
     ))
 }
 
+/// The size of the virtual display asked for, if any.
+fn virtual_size(opts: &ScrcpyOptions) -> Option<(u32, u32)> {
+    match (opts.width, opts.height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
+        _ => None,
+    }
+}
+
+/// The `app_process` command line (and scrcpy-server options) of a session.
+fn server_args(
+    remote_jar: &str,
+    server_version: &str,
+    scid_hex: &str,
+    opts: &ScrcpyOptions,
+) -> Vec<String> {
+    let audio = opts.wants_audio();
+    let mut args = vec![
+        format!("CLASSPATH={remote_jar}"),
+        "app_process".to_owned(),
+        "/".to_owned(),
+        "com.genymobile.scrcpy.Server".to_owned(),
+        server_version.to_owned(),
+        format!("scid={scid_hex}"),
+        "log_level=debug".to_owned(),
+        "tunnel_forward=true".to_owned(),
+        "video=true".to_owned(),
+        format!("audio={audio}"),
+        "control=true".to_owned(),
+        "video_codec=h264".to_owned(),
+        "send_device_meta=true".to_owned(),
+        "send_frame_meta=true".to_owned(),
+        "send_dummy_byte=true".to_owned(),
+    ];
+    if audio {
+        // Opus is what WebCodecs decodes everywhere; `output` is the device's
+        // sound mix (it is muted on the device while forwarded, before Android 13).
+        args.push("audio_codec=opus".to_owned());
+        args.push("audio_source=output".to_owned());
+    }
+
+    let virtual_size = virtual_size(opts);
+    // A flex virtual display is created at no more than max_size: let it
+    // have its full size.
+    let max_size = match (opts.max_size, virtual_size) {
+        (Some(m), Some((w, h))) => Some(m.max(w).max(h)),
+        (m, _) => m,
+    };
+    if let Some(max_size) = max_size {
+        args.push(format!("max_size={max_size}"));
+    }
+    if let Some(bitrate) = opts.bitrate {
+        args.push(format!("video_bit_rate={bitrate}"));
+    }
+    if let Some(fps) = opts.fps {
+        args.push(format!("max_fps={fps}"));
+    }
+    if let Some(deg @ (0 | 90 | 180 | 270)) = opts.orientation {
+        args.push(format!("capture_orientation=@{deg}"));
+    }
+    if opts.stay_awake.unwrap_or(true) {
+        args.push("stay_awake=true".to_owned());
+        args.push("power_on=true".to_owned());
+    }
+    if let Some((w, h)) = virtual_size {
+        let dpi = opts.dpi.unwrap_or(420);
+        args.push(format!("new_display={w}x{h}/{dpi}"));
+        // Without it scrcpy refuses RESIZE_DISPLAY ("Cannot resize a
+        // non-flex display"): the resize options and rotating a virtual
+        // screen need it.
+        args.push("flex_display=true".to_owned());
+        args.push("display_ime_policy=local".to_owned());
+        if opts.start_app.is_some() {
+            // A remote app fills its display: no status or navigation bar.
+            args.push("vd_system_decorations=false".to_owned());
+        }
+    }
+    args
+}
+
 /// Start a scrcpy-server session on `serial` and return the connected video + control streams.
 pub async fn start_session(
     adb: &AdbClient,
@@ -344,63 +435,8 @@ pub async fn start_session_at(
     let scid_hex = format!("{scid:08x}");
     let socket_name = format!("localabstract:scrcpy_{scid_hex}");
 
-    let mut args = vec![
-        format!("CLASSPATH={remote_jar}"),
-        "app_process".to_owned(),
-        "/".to_owned(),
-        "com.genymobile.scrcpy.Server".to_owned(),
-        server_version.to_owned(),
-        format!("scid={scid_hex}"),
-        "log_level=debug".to_owned(),
-        "tunnel_forward=true".to_owned(),
-        "video=true".to_owned(),
-        "audio=false".to_owned(),
-        "control=true".to_owned(),
-        "video_codec=h264".to_owned(),
-        "send_device_meta=true".to_owned(),
-        "send_frame_meta=true".to_owned(),
-        "send_dummy_byte=true".to_owned(),
-    ];
-
-    let virtual_size = match (opts.width, opts.height) {
-        (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
-        _ => None,
-    };
-    // A flex virtual display is created at no more than max_size: let it
-    // have its full size.
-    let max_size = match (opts.max_size, virtual_size) {
-        (Some(m), Some((w, h))) => Some(m.max(w).max(h)),
-        (m, _) => m,
-    };
-    if let Some(max_size) = max_size {
-        args.push(format!("max_size={max_size}"));
-    }
-    if let Some(bitrate) = opts.bitrate {
-        args.push(format!("video_bit_rate={bitrate}"));
-    }
-    if let Some(fps) = opts.fps {
-        args.push(format!("max_fps={fps}"));
-    }
-    if let Some(deg @ (0 | 90 | 180 | 270)) = opts.orientation {
-        args.push(format!("capture_orientation=@{deg}"));
-    }
-    if opts.stay_awake.unwrap_or(true) {
-        args.push("stay_awake=true".to_owned());
-        args.push("power_on=true".to_owned());
-    }
-    if let Some((w, h)) = virtual_size {
-        let dpi = opts.dpi.unwrap_or(420);
-        args.push(format!("new_display={w}x{h}/{dpi}"));
-        // Without it scrcpy refuses RESIZE_DISPLAY ("Cannot resize a
-        // non-flex display"): the resize options and rotating a virtual
-        // screen need it.
-        args.push("flex_display=true".to_owned());
-        args.push("display_ime_policy=local".to_owned());
-        if opts.start_app.is_some() {
-            // A remote app fills its display: no status or navigation bar.
-            args.push("vd_system_decorations=false".to_owned());
-        }
-    }
+    let args = server_args(remote_jar, server_version, &scid_hex, opts);
+    let virtual_size = virtual_size(opts);
 
     // A virtual display follows the device's power state: while the phone
     // dozes, Android keeps it off and nothing is drawn ("Waiting for
@@ -418,7 +454,7 @@ pub async fn start_session_at(
         .context("launching scrcpy-server via app_process")?;
 
     match handshake(adb, serial, &socket_name, opts).await {
-        Ok((meta, video, mut control, is_v5)) => {
+        Ok((meta, video, audio, mut control, is_v5)) => {
             if woke {
                 // Keep the phone's own screen dark: only the app's display
                 // needs to be on. Harmless if the server ignores it.
@@ -432,6 +468,7 @@ pub async fn start_session_at(
             Ok(ScrcpySession {
                 meta,
                 video,
+                audio,
                 control,
                 is_v5,
                 server_log,
@@ -471,7 +508,7 @@ async fn handshake(
     serial: &str,
     socket_name: &str,
     opts: &ScrcpyOptions,
-) -> Result<(VideoMeta, TcpStream, TcpStream, bool)> {
+) -> Result<HandshakeStreams> {
     // Retry connecting to the abstract socket until scrcpy-server binds it.
     let mut video = None;
     for attempt in 0..40 {
@@ -492,6 +529,18 @@ async fn handshake(
         }
     }
     let mut video = video.ok_or_else(|| anyhow!("timed out waiting for scrcpy video socket"))?;
+
+    // The server accepts video, then audio, then control: connect in that
+    // order (the audio socket has no dummy byte to wait for).
+    let audio = if opts.wants_audio() {
+        Some(
+            adb.open_device_service(serial, socket_name)
+                .await
+                .context("connecting to scrcpy audio socket")?,
+        )
+    } else {
+        None
+    };
 
     let mut control = adb
         .open_device_service(serial, socket_name)
@@ -554,10 +603,14 @@ async fn handshake(
             height,
         },
         video,
+        audio,
         control,
         is_v5,
     ))
 }
+
+/// Meta, video, audio (if asked for), control and the v5 flag of a handshake.
+type HandshakeStreams = (VideoMeta, TcpStream, Option<TcpStream>, TcpStream, bool);
 
 /// Read one scrcpy video packet. In scrcpy 5.x, normalizes media header flags
 /// so the WebSocket wire format is always:
@@ -599,6 +652,127 @@ pub async fn read_video_packet(video: &mut TcpStream, is_v5: bool) -> Result<Vid
     frame[..12].copy_from_slice(&hdr);
     video.read_exact(&mut frame[12..]).await?;
     Ok(VideoPacket::Media(frame))
+}
+
+/// What the audio socket opens with (a 4-byte codec id).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioStart {
+    /// Codec of the packets that follow.
+    Codec(AudioCodec),
+    /// Id 0: the device cannot capture audio (before Android 11, or the
+    /// capture was refused); the video goes on.
+    Disabled,
+    /// Id 1: the audio encoder failed to configure.
+    Error,
+    /// A codec this hub did not ask for.
+    Unknown(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioCodec {
+    Opus,
+    Aac,
+    Flac,
+    Raw,
+}
+
+impl AudioCodec {
+    pub fn name(self) -> &'static str {
+        match self {
+            AudioCodec::Opus => "opus",
+            AudioCodec::Aac => "aac",
+            AudioCodec::Flac => "flac",
+            AudioCodec::Raw => "raw",
+        }
+    }
+}
+
+impl AudioStart {
+    pub fn from_id(id: u32) -> Self {
+        match id {
+            0 => AudioStart::Disabled,
+            1 => AudioStart::Error,
+            0x6f70_7573 => AudioStart::Codec(AudioCodec::Opus),
+            0x0061_6163 => AudioStart::Codec(AudioCodec::Aac),
+            0x666c_6163 => AudioStart::Codec(AudioCodec::Flac),
+            0x0072_6177 => AudioStart::Codec(AudioCodec::Raw),
+            other => AudioStart::Unknown(other),
+        }
+    }
+
+    /// Why there is no sound, for the page ("audio unavailable: ...").
+    pub fn unavailable_reason(self) -> Option<String> {
+        match self {
+            AudioStart::Codec(AudioCodec::Opus) => None,
+            AudioStart::Codec(other) => Some(format!(
+                "the device sends {} audio, which the page cannot play",
+                other.name()
+            )),
+            AudioStart::Disabled => Some(
+                "the device cannot capture audio (it needs Android 11 or newer), \
+                 or the capture was refused"
+                    .to_owned(),
+            ),
+            AudioStart::Error => Some("the device's audio encoder could not start".to_owned()),
+            AudioStart::Unknown(id) => Some(format!("unknown audio codec 0x{id:08x}")),
+        }
+    }
+}
+
+/// Reads the codec id the audio socket opens with.
+pub async fn read_audio_start<R: AsyncReadExt + Unpin>(audio: &mut R) -> Result<AudioStart> {
+    Ok(AudioStart::from_id(audio.read_u32().await?))
+}
+
+/// Largest audio packet accepted (Opus frames are a few hundred bytes).
+const MAX_AUDIO_PACKET: usize = 1024 * 1024;
+
+/// Tag in front of every binary WebSocket message while audio is on: the
+/// stream then carries video and audio frames, and the page tells them apart.
+pub const WS_TAG_VIDEO: u8 = 0;
+pub const WS_TAG_AUDIO: u8 = 1;
+
+/// The WebSocket message of a video frame while audio is on.
+pub fn tag_frame(tag: u8, frame: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(1 + frame.len());
+    out.push(tag);
+    out.extend_from_slice(frame);
+    out
+}
+
+/// Reads one audio packet and frames it for the page: a tag byte, then the
+/// video frame layout (8 bytes `config << 63 | pts`, 4 bytes size, payload).
+/// An Opus config packet is the `OpusHead` the decoder wants as description.
+pub async fn read_audio_frame<R: AsyncReadExt + Unpin>(
+    audio: &mut R,
+    is_v5: bool,
+) -> Result<Vec<u8>> {
+    let mut hdr = [0u8; 12];
+    audio.read_exact(&mut hdr).await?;
+    let size = u32::from_be_bytes(hdr[8..12].try_into().unwrap()) as usize;
+    if size > MAX_AUDIO_PACKET {
+        return Err(anyhow!("scrcpy audio packet too large: {size}"));
+    }
+    let mut out = Vec::with_capacity(13 + size);
+    out.push(WS_TAG_AUDIO);
+    out.extend_from_slice(&normalize_audio_header(hdr, is_v5));
+    out.resize(13 + size, 0);
+    audio.read_exact(&mut out[13..]).await?;
+    Ok(out)
+}
+
+/// The 12-byte audio packet header with the config flag at bit 63 and the
+/// pts below it, whichever scrcpy generation sent it (5.x: config is bit 62).
+fn normalize_audio_header(mut hdr: [u8; 12], is_v5: bool) -> [u8; 12] {
+    let raw = u64::from_be_bytes(hdr[0..8].try_into().unwrap());
+    let (config, pts) = if is_v5 {
+        (raw & (1 << 62) != 0, raw & ((1 << 61) - 1))
+    } else {
+        (raw & (1 << 63) != 0, raw & ((1 << 62) - 1))
+    };
+    let norm = if config { pts | (1 << 63) } else { pts };
+    hdr[0..8].copy_from_slice(&norm.to_be_bytes());
+    hdr
 }
 
 pub async fn send_control<W: AsyncWriteExt + Unpin>(
@@ -721,6 +895,145 @@ mod tests {
             read_device_message(&mut r).await.unwrap(),
             DeviceMessage::Clipboard("héll".into())
         );
+    }
+
+    fn opts(audio: Option<bool>) -> ScrcpyOptions {
+        ScrcpyOptions {
+            max_size: None,
+            bitrate: None,
+            fps: None,
+            stay_awake: None,
+            orientation: None,
+            start_app: None,
+            width: None,
+            height: None,
+            dpi: None,
+            audio,
+        }
+    }
+
+    #[test]
+    fn server_args_without_audio_are_unchanged() {
+        for audio in [None, Some(false)] {
+            let args = server_args("/x.jar", "5.0.1", "0000abcd", &opts(audio));
+            assert!(args.contains(&"audio=false".to_owned()), "{args:?}");
+            assert!(!args.iter().any(|a| a.starts_with("audio_")), "{args:?}");
+            assert_eq!(args[0], "CLASSPATH=/x.jar");
+            assert_eq!(args[4], "5.0.1");
+        }
+    }
+
+    #[test]
+    fn server_args_with_audio_ask_for_opus() {
+        let args = server_args("/x.jar", "5.0.1", "0000abcd", &opts(Some(true)));
+        assert!(args.contains(&"audio=true".to_owned()), "{args:?}");
+        assert!(!args.contains(&"audio=false".to_owned()), "{args:?}");
+        assert!(args.contains(&"audio_codec=opus".to_owned()), "{args:?}");
+        assert!(args.contains(&"audio_source=output".to_owned()), "{args:?}");
+        assert!(args.contains(&"video=true".to_owned()));
+        assert!(args.contains(&"control=true".to_owned()));
+    }
+
+    #[test]
+    fn audio_option_comes_from_the_query() {
+        let o: ScrcpyOptions =
+            serde_json::from_value(serde_json::json!({ "max_size": 1920, "audio": true })).unwrap();
+        assert!(o.wants_audio());
+        let o: ScrcpyOptions =
+            serde_json::from_value(serde_json::json!({ "max_size": 1920 })).unwrap();
+        assert!(!o.wants_audio());
+    }
+
+    #[test]
+    fn audio_start_codec_ids() {
+        assert_eq!(
+            AudioStart::from_id(0x6f70_7573),
+            AudioStart::Codec(AudioCodec::Opus)
+        );
+        assert_eq!(AudioStart::from_id(0), AudioStart::Disabled);
+        assert_eq!(AudioStart::from_id(1), AudioStart::Error);
+        assert!(
+            AudioStart::from_id(0x0061_6163)
+                .unavailable_reason()
+                .is_some()
+        );
+        assert!(
+            AudioStart::from_id(0x6f70_7573)
+                .unavailable_reason()
+                .is_none()
+        );
+        assert!(
+            AudioStart::Disabled
+                .unavailable_reason()
+                .unwrap()
+                .contains("Android 11")
+        );
+        assert!(
+            AudioStart::from_id(0xdead_beef)
+                .unavailable_reason()
+                .unwrap()
+                .contains("deadbeef")
+        );
+    }
+
+    #[tokio::test]
+    async fn reads_audio_start() {
+        let mut r = &b"opus"[..];
+        assert_eq!(
+            read_audio_start(&mut r).await.unwrap(),
+            AudioStart::Codec(AudioCodec::Opus)
+        );
+        let mut r = &[0u8, 0, 0, 0][..];
+        assert_eq!(
+            read_audio_start(&mut r).await.unwrap(),
+            AudioStart::Disabled
+        );
+    }
+
+    fn packet(flags_pts: u64, payload: &[u8]) -> Vec<u8> {
+        let mut v = flags_pts.to_be_bytes().to_vec();
+        v.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        v.extend_from_slice(payload);
+        v
+    }
+
+    #[tokio::test]
+    async fn frames_audio_packets_for_the_page() {
+        // 5.x: config is bit 62.
+        let mut data = packet(1 << 62, b"OpusHead");
+        data.extend(packet(20_000, b"\x01\x02\x03"));
+        let mut r = &data[..];
+        let cfg = read_audio_frame(&mut r, true).await.unwrap();
+        assert_eq!(cfg[0], WS_TAG_AUDIO);
+        assert_eq!(u64::from_be_bytes(cfg[1..9].try_into().unwrap()), 1 << 63);
+        assert_eq!(u32::from_be_bytes(cfg[9..13].try_into().unwrap()), 8);
+        assert_eq!(&cfg[13..], b"OpusHead");
+        let media = read_audio_frame(&mut r, true).await.unwrap();
+        assert_eq!(u64::from_be_bytes(media[1..9].try_into().unwrap()), 20_000);
+        assert_eq!(&media[13..], b"\x01\x02\x03");
+        assert!(read_audio_frame(&mut r, true).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn frames_older_audio_packets() {
+        // 3.x: config is bit 63.
+        let data = packet(1 << 63, b"hd");
+        let mut r = &data[..];
+        let cfg = read_audio_frame(&mut r, false).await.unwrap();
+        assert_eq!(u64::from_be_bytes(cfg[1..9].try_into().unwrap()), 1 << 63);
+    }
+
+    #[tokio::test]
+    async fn refuses_huge_audio_packets() {
+        let mut data = 0u64.to_be_bytes().to_vec();
+        data.extend_from_slice(&(MAX_AUDIO_PACKET as u32 + 1).to_be_bytes());
+        let mut r = &data[..];
+        assert!(read_audio_frame(&mut r, true).await.is_err());
+    }
+
+    #[test]
+    fn tags_video_frames() {
+        assert_eq!(tag_frame(WS_TAG_VIDEO, &[9, 8]), vec![0, 9, 8]);
     }
 
     #[test]

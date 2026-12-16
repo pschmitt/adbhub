@@ -2421,3 +2421,56 @@ html {
   pointer-events: none;
   opacity: 0.85;
 }
+
+/* Audio chip: mute / unmute (or "click to start") over the stream */
+.audio-chip {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 16;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+  cursor: pointer;
+  opacity: 0.8;
+  transition: opacity 0.15s, transform 0.1s;
+}
+
+.audio-chip:hover {
+  opacity: 1;
+}
+
+.audio-chip:active {
+  transform: scale(0.94);
+}
+
+.audio-chip.muted,
+.audio-chip.unavailable {
+  color: var(--muted);
+}
+
+.audio-chip.blocked {
+  opacity: 1;
+  animation: audio-chip-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes audio-chip-pulse {
+  50% {
+    box-shadow: 0 0 0 5px rgba(120, 160, 255, 0.25);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .audio-chip,
+  .audio-chip.blocked {
+    transition: none;
+    animation: none;
+  }
+}

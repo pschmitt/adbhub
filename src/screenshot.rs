@@ -197,6 +197,7 @@ pub async fn grab_scrcpy(adb: &AdbClient, serial: &str, server: &ScrcpyServer) -
         width: None,
         height: None,
         dpi: None,
+        audio: None,
     };
     let mut session = tokio::time::timeout(
         SCRCPY_START_TIMEOUT,

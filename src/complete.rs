@@ -587,10 +587,8 @@ mod tests {
     fn scrcpy_completes_its_audio_flag_and_defaults_to_off() {
         use clap::{CommandFactory, Parser};
         let mut cmd = crate::Cli::command();
-        let args: Vec<std::ffi::OsString> = ["adbhub", "scrcpy", "--"]
-            .iter()
-            .map(Into::into)
-            .collect();
+        let args: Vec<std::ffi::OsString> =
+            ["adbhub", "scrcpy", "--"].iter().map(Into::into).collect();
         let got: Vec<String> = clap_complete::engine::complete(&mut cmd, args, 2, None)
             .unwrap()
             .iter()
@@ -604,7 +602,15 @@ mod tests {
             _ => panic!("not the scrcpy command"),
         };
         assert!(!audio_of(&["adbhub", "scrcpy", "p11"]).0);
-        let (audio, rest) = audio_of(&["adbhub", "scrcpy", "p11", "--audio", "--", "--max-size", "800"]);
+        let (audio, rest) = audio_of(&[
+            "adbhub",
+            "scrcpy",
+            "p11",
+            "--audio",
+            "--",
+            "--max-size",
+            "800",
+        ]);
         assert!(audio);
         assert_eq!(rest, ["--max-size", "800"]);
     }

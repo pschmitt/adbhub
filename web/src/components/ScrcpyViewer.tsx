@@ -1,5 +1,6 @@
 import { createPortal } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { AudioPlayer, AudioStatus, audioUnsupported } from "../audio";
 import { createDecoder, VideoMeta, VideoSink } from "../scrcpy";
 import { done as toastDone, toast, ToastIcon, useToastSink } from "../toast";
 import { BarIcon, FloatIcon, FloatingNav, NavStyle, loadNavStyle, saveNavStyle } from "./FloatingNav";
@@ -58,6 +59,8 @@ interface Props {
   onScreenshot?: () => void;
   /** A TV: Enter is the d-pad centre, Backspace is Back, Home is Home (arrows already move). */
   tv?: boolean;
+  /** Forward the device's sound (Android 11+; the stream restarts when this changes). */
+  audio?: boolean;
   /** The stream's current size (shown in the page menu). */
   onSize?: (size: { width: number; height: number } | null) => void;
 }
@@ -92,6 +95,12 @@ function CtxIcon({ name }: { name: keyof typeof CTX_ICONS }) {
 }
 
 /** Status texts that mean "working on it" (shown with a spinner). */
+function audioChipTitle(s: AudioStatus): string {
+  if (s.state === "unavailable") return `Audio unavailable: ${s.reason ?? "unknown reason"}`;
+  if (s.state === "blocked") return "Click to start the audio";
+  return s.muted ? "Unmute audio" : "Mute audio";
+}
+
 /** How far (px, after damping) the lost screen must be pulled to reconnect. */
 const PULL_TRIGGER = 70;
 
@@ -113,6 +122,7 @@ export function ScrcpyViewer({
   onExitRemoteApp,
   onScreenshot,
   onSize,
+  audio = false,
   tv = false,
 }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -188,6 +198,8 @@ export function ScrcpyViewer({
     setStatsLocal(next);
   };
   const decoderRef = useRef<VideoSink | null>(null);
+  const audioRef = useRef<AudioPlayer | null>(null);
+  const [audioStatus, setAudioStatus] = useState<AudioStatus | null>(null);
   const startedAtRef = useRef(0);
   const [encoder, setEncoder] = useState<string | null>(null);
   const touchLayerRef = useRef<HTMLDivElement>(null);
@@ -367,12 +379,31 @@ export function ScrcpyViewer({
     decoderRef.current = decoder;
     startedAtRef.current = performance.now();
     setEncoder(null);
+    // Sound is opt-in: without it no audio socket is opened on the device and
+    // the stream's binary messages stay plain video frames.
+    const audioProblem = audio ? audioUnsupported() : null;
+    const wantAudio = audio && !audioProblem;
+    let player: AudioPlayer | null = null;
+    if (wantAudio) {
+      try {
+        player = new AudioPlayer(setAudioStatus);
+      } catch (err) {
+        setAudioStatus({ state: "unavailable", muted: false, reason: `cannot start audio: ${err}` });
+      }
+    } else if (audioProblem) {
+      setAudioStatus({ state: "unavailable", muted: false, reason: audioProblem });
+      toast(`Audio unavailable: ${audioProblem}`, "err", "screen");
+    } else {
+      setAudioStatus(null);
+    }
+    audioRef.current = player;
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const params = new URLSearchParams();
     if (sessionStorage.getItem(confirmKey) === "1") params.set("confirmed", "1");
     params.set("max_size", "1920");
     params.set("bitrate", String(REQUESTED_BITRATE));
     params.set("fps", String(REQUESTED_FPS));
+    if (player) params.set("audio", "true");
     params.set("stay_awake", stayAwake ? "true" : "false");
     if (orientation !== "auto") params.set("orientation", orientation);
     if (startApp) {
@@ -538,6 +569,10 @@ export function ScrcpyViewer({
           }
         } else if (msg.type === "encoder") {
           setEncoder(String(msg.encoder));
+        } else if (msg.type === "audio_unavailable") {
+          const reason = String(msg.reason ?? "unknown reason");
+          player?.unavailable(reason);
+          toast(`Audio unavailable: ${reason}`, "err", "screen");
         } else if (msg.type === "clipboard") {
           clipFromDeviceRef.current(String(msg.text ?? ""));
         } else if (msg.type === "error") {
@@ -545,7 +580,14 @@ export function ScrcpyViewer({
           setStatus(msg.message);
         }
       } else if (ev.data instanceof ArrayBuffer) {
-        decoder.feedPacket(ev.data);
+        if (!player) {
+          decoder.feedPacket(ev.data);
+        } else if (ev.data.byteLength > 1) {
+          // With audio on, the first byte tells video (0) from audio (1).
+          const body = ev.data.slice(1);
+          if (new Uint8Array(ev.data, 0, 1)[0] === 1) player.feed(body);
+          else decoder.feedPacket(body);
+        }
       }
     };
 
@@ -556,10 +598,12 @@ export function ScrcpyViewer({
       window.removeEventListener("pageshow", onVisible);
       ws.close();
       decoder.close();
+      player?.close();
+      if (audioRef.current === player) audioRef.current = null;
       if (decoderRef.current === decoder) decoderRef.current = null;
       wsRef.current = null;
     };
-  }, [deviceId, startApp, displayPreset, standalone, stayAwake, orientation, attempt, floating, gate]);
+  }, [deviceId, startApp, displayPreset, standalone, stayAwake, orientation, attempt, floating, gate, audio]);
 
   const sendControl = (payload: object) => {
     const ws = wsRef.current;
@@ -1007,6 +1051,32 @@ export function ScrcpyViewer({
         <div class="tv-hint" aria-hidden="true" title="Keys on the TV screen">
           Arrows move · Enter select · Esc/Backspace back · Home home
         </div>
+      )}
+      {audioStatus && (
+        <button
+          class={`audio-chip ${audioStatus.state}${audioStatus.muted ? " muted" : ""}`}
+          aria-label={audioChipTitle(audioStatus)}
+          title={audioChipTitle(audioStatus)}
+          onClick={() => {
+            const player = audioRef.current;
+            if (audioStatus.state === "unavailable") {
+              toast(`Audio unavailable: ${audioStatus.reason ?? "unknown reason"}`, "err", "screen");
+            } else if (audioStatus.state === "blocked") {
+              void player?.resume();
+            } else if (player) {
+              player.setMuted(!player.isMuted());
+            }
+          }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M11 5 6 9H2v6h4l5 4z" />
+            {audioStatus.state === "unavailable" || audioStatus.muted ? (
+              <path d="M22 9l-6 6 M16 9l6 6" />
+            ) : (
+              <path d="M15.5 8.5a5 5 0 0 1 0 7 M19 5a10 10 0 0 1 0 14" />
+            )}
+          </svg>
+        </button>
       )}
       {showTouches && <div class="touch-layer" ref={touchLayerRef} aria-hidden="true" />}
       {statsForNerds && (

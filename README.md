@@ -113,6 +113,7 @@ apps as PWAs.
 | [Settings](docs/settings.md) | Settings tab: quick settings, raw settings editor, HTTP endpoints |
 | [Network scan](docs/scan.md) | Finding devices on the network: mDNS, probe, nodes, periodic scans, API |
 | [Screenshots](docs/screenshot.md) | Smart screenshots (screencap, scrcpy for secure windows) in the web UI, TUI and CLI |
+| [Device audio](docs/audio.md) | Optional device audio in the web Screen view (Opus over WebCodecs), `adbhub scrcpy --audio` |
 | [Logcat](docs/logcat.md) | Device log: filters, API, web view, TUI tab, `adbhub logcat` |
 | [CLI and TUI](docs/cli.md) | Subcommands, environment variables, terminal dashboard keybindings |
 | [NixOS](docs/nix.md) | Flake outputs, `services.adbhub` module options, nginx reverse proxy |
