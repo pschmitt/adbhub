@@ -30,8 +30,7 @@ interface Props {
   onOpen: (id: string, tab: DashTab) => void;
   onInfo: (id: string) => void;
   onReconnect: (id: string, label: string) => void;
-  onPair: () => void;
-  onScan: () => void;
+  onAdd: () => void;
   scanNew: number;
   onSearch: () => void;
   renderTransport: (kind: string) => JSX.Element;
@@ -84,13 +83,6 @@ const ICONS = {
   ),
   refresh: <path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5" />,
   plus: <path d="M12 5v14M5 12h14" />,
-  radar: (
-    <>
-      <circle cx="12" cy="12" r="9" />
-      <circle cx="12" cy="12" r="4.5" />
-      <path d="M12 12 18 6" />
-    </>
-  ),
   folder: <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />,
   search: (
     <>
@@ -455,8 +447,7 @@ export function Dashboard({
   onOpen,
   onInfo,
   onReconnect,
-  onPair,
-  onScan,
+  onAdd,
   scanNew,
   onSearch,
   renderTransport,
@@ -501,13 +492,9 @@ export function Dashboard({
               <span class="dash-dot" />
               {BACKEND_TEXT[backend]}
             </span>
-            <button class="btn dash-pair" onClick={onScan} title="Find ADB devices on the network">
-              <Icon name="radar" />
-              Scan network{scanNew > 0 ? ` (${scanNew})` : ""}
-            </button>
-            <button class="btn dash-pair" onClick={onPair}>
+            <button class="btn dash-pair" onClick={onAdd} title="Scan the network, connect or pair a device">
               <Icon name="plus" />
-              Connect or pair
+              Add device{scanNew > 0 ? ` (${scanNew})` : ""}
             </button>
           </div>
           <NotificationSummary
@@ -518,10 +505,10 @@ export function Dashboard({
           {devices.length === 0 ? (
             <div class="empty-state">
               <strong>No devices yet</strong>
-              <span>Plug in a phone or tablet, or pair one over Wi-Fi.</span>
-              <button class="btn primary" onClick={onPair}>
+              <span>Plug in a phone or tablet, or find one on the network.</span>
+              <button class="btn primary" onClick={onAdd}>
                 <Icon name="plus" />
-                Connect or pair
+                Add device{scanNew > 0 ? ` (${scanNew} new)` : ""}
               </button>
             </div>
           ) : (

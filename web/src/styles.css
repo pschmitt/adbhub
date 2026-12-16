@@ -155,6 +155,7 @@ input:focus-visible {
 }
 
 .brand-add {
+  position: relative;
   margin-left: auto;
   width: 28px;
   height: 28px;
@@ -174,7 +175,7 @@ input:focus-visible {
   margin-left: 6px;
 }
 
-/* Connect / Pair modal */
+/* Add device dialog */
 .modal-backdrop {
   position: fixed;
   inset: 0;

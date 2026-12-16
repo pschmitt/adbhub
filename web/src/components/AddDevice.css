@@ -4,6 +4,21 @@
   overflow-y: auto;
 }
 
+.add-section {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  outline: none;
+}
+
+.add-section:not(:first-of-type) {
+  margin-top: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
 .scan-title {
   display: flex;
   align-items: center;
@@ -168,22 +183,6 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-}
-
-.brand-scan {
-  position: relative;
-  margin-left: auto;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-}
-
-.brand-scan + .brand-add {
-  margin-left: 6px;
-}
-
-.brand-install + .brand-scan {
-  margin-left: 6px;
 }
 
 .scan-badge {

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { done, toast, withToast } from "../toast";
 import { currentSubscription, ensureSubscription, pushCall, pushSupported, saveSubscription } from "../push";
-import "./ScanDialog.css";
+import { ConnectForm } from "./ConnectForm";
+import "./AddDevice.css";
 
 export interface ScanFound {
   ip: string;
@@ -47,8 +48,6 @@ interface Props {
   onClose: () => void;
   /** Fresh results (the count for the badge). */
   onOverview: (o: ScanOverview) => void;
-  /** Open the pairing dialog for a result. */
-  onPair: (target: string, server: string | null) => void;
 }
 
 const SVG = {
@@ -88,6 +87,7 @@ const ICONS = {
     </>
   ),
   close: <path d="M18 6 6 18M6 6l12 12" />,
+  plus: <path d="M12 5v14M5 12h14" />,
 };
 
 function Icon({ name, size = 15 }: { name: keyof typeof ICONS; size?: number }) {
@@ -173,7 +173,8 @@ async function readEvents(res: Response, on: (event: string, data: string) => vo
   }
 }
 
-export function ScanDialog({ onClose, onOverview, onPair }: Props) {
+/** Scan the network and connect or pair by hand: the one place to add a device. */
+export function AddDevice({ onClose, onOverview }: Props) {
   const [overview, setOverview] = useState<ScanOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [host, setHost] = useState<string | null>(null);
@@ -181,6 +182,10 @@ export function ScanDialog({ onClose, onOverview, onPair }: Props) {
   const [showDismissed, setShowDismissed] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
+  const scanHeading = useRef<HTMLHeadingElement>(null);
+  const autoScanned = useRef(false);
+  // Set when a scan result's Pair was clicked: prefills (and remounts) the manual form.
+  const [pairing, setPairing] = useState<{ target: string; server: string | null; n: number } | null>(null);
   // Whether this browser gets a notification when a background scan finds a new device.
   const [notify, setNotify] = useState<boolean | null>(null);
 
@@ -211,6 +216,10 @@ export function ScanDialog({ onClose, onOverview, onPair }: Props) {
     }
     void load();
     return () => abort.current?.abort();
+  }, []);
+
+  useEffect(() => {
+    scanHeading.current?.focus();
   }, []);
 
   const current = overview?.hosts.find((h) => h.host === host) ?? null;
@@ -255,6 +264,15 @@ export function ScanDialog({ onClose, onOverview, onPair }: Props) {
     done(toastId, !failure, failure ?? `Scan done: ${summary ?? "no results"}`);
     await load();
   };
+
+  // Nothing to show yet: look right away instead of presenting an empty list.
+  useEffect(() => {
+    if (autoScanned.current || !overview?.enabled || !current) return;
+    autoScanned.current = true;
+    if (current.online && !current.scanning && !current.scanned_at && current.results.length === 0) {
+      void scan();
+    }
+  }, [overview]);
 
   const act = async (r: ScanFound, what: "connect" | "dismiss" | "restore") => {
     setBusy(target(r));
@@ -323,17 +341,20 @@ export function ScanDialog({ onClose, onOverview, onPair }: Props) {
 
   return (
     <div class="modal-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div class="modal-card scan-card" role="dialog" aria-label="Scan network">
+      <div class="modal-card scan-card" role="dialog" aria-label="Add device">
         <div class="modal-header">
           <h2 class="scan-title">
-            <Icon name="scan" size={18} />
-            Scan network
+            <Icon name="plus" size={18} />
+            Add device
           </h2>
           <button class="btn icon-only" aria-label="Close" title="Close" onClick={onClose}>
             <Icon name="close" />
           </button>
         </div>
 
+        <h3 class="add-section" tabIndex={-1} ref={scanHeading}>
+          Scan network
+        </h3>
         {error && <div class="modal-msg err">{error}</div>}
         {overview && !overview.enabled && (
           <div class="modal-msg">Scanning is disabled (scan.enable).</div>
@@ -458,7 +479,7 @@ export function ScanDialog({ onClose, onOverview, onPair }: Props) {
                             <button
                               class="btn scan-act"
                               title="Pair with a code"
-                              onClick={() => onPair(target(r), hostArg)}
+                              onClick={() => setPairing({ target: target(r), server: hostArg, n: (pairing?.n ?? 0) + 1 })}
                             >
                               <Icon name="pair" />
                               Pair
@@ -497,6 +518,15 @@ export function ScanDialog({ onClose, onOverview, onPair }: Props) {
             )}
           </>
         )}
+
+        <h3 class="add-section">Connect or pair manually</h3>
+        {pairing?.server && <div class="scan-meta">Through node {pairing.server}</div>}
+        <ConnectForm
+          key={pairing?.n ?? 0}
+          initialMode={pairing ? "code" : undefined}
+          initialTarget={pairing?.target}
+          server={pairing?.server}
+        />
       </div>
     </div>
   );
