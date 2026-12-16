@@ -256,6 +256,8 @@ struct App {
     confirmed: HashSet<String>,
     gesture: Gesture,
     dirty: bool,
+    /// The unlock the user just said yes to (`confirm.unlock`).
+    unlock_confirmed: bool,
     /// `P` on the Info tab: take a screenshot once the key is handled.
     want_shot: bool,
     /// Holds a bare Esc back in the Screen and Shell panes, for Esc Esc.
@@ -426,7 +428,14 @@ impl App {
         };
         let name = device.id.clone();
         let label = device.label.clone();
-        if device.confirm.connect && !self.confirmed.contains(&name) {
+        let ask_connect = device.confirm.connect
+            && !self.confirmed.contains(&name)
+            && action.needs_connect_confirmation();
+        // An unlock never happens by itself: with `confirm.unlock` the user says yes first.
+        let ask_unlock =
+            action == Action::Unlock && device.confirm.unlock && !self.unlock_confirmed;
+        self.unlock_confirmed = false;
+        if ask_connect || ask_unlock {
             self.m.ask = Some(Ask {
                 action,
                 device: name,
@@ -462,6 +471,29 @@ impl App {
                     },
                     Err(err) => self.m.notify(Level::Err, format!("{err:#}")),
                 }
+            }
+            Action::Press(key) => {
+                let session = Session::new(self.client.clone(), self.tools.clone(), true).await;
+                let result = match session {
+                    Ok(session) => session.press(&name, &[key]).await,
+                    Err(err) => Err(err),
+                };
+                match result {
+                    Ok(()) => self.m.notify(Level::Ok, format!("{}: {label}", key.help)),
+                    Err(err) => self.m.notify(Level::Err, format!("{err:#}")),
+                }
+            }
+            Action::Unlock => {
+                self.m.notify(Level::Info, format!("unlocking {label}"));
+                self.draw(terminal)?;
+                match self.client.unlock(&name).await {
+                    Ok(()) => self.m.notify(Level::Ok, format!("unlocked {label}")),
+                    Err(err) => self.m.notify(Level::Err, format!("{err:#}")),
+                }
+            }
+            Action::CopyId => {
+                embed::copy_to_terminal(&name);
+                self.m.notify(Level::Ok, format!("copied {name}"));
             }
             Action::Connect | Action::Scrcpy | Action::Shell => {
                 let (level, text) = self.run_external(terminal, action, &name).await?;
@@ -756,6 +788,10 @@ impl App {
             .selected_device()
             .is_some_and(|d| d.form_factor == "tv");
         match self.m.tab {
+            // Home, back, volume and the rest work over the video too.
+            Tab::Screen if screen::shortcut(key).is_some() => {
+                screen::shortcut(key).into_iter().collect()
+            }
             Tab::Screen if tv && tv_key(key).is_some() => tv_key(key).into_iter().collect(),
             Tab::Screen => {
                 if let Some(viewer) = self.ui.screen.as_mut().and_then(|s| s.viewer.as_mut()) {
@@ -886,6 +922,7 @@ pub async fn run_tui(
         gesture: Gesture::default(),
         dirty: true,
         want_shot: false,
+        unlock_confirmed: false,
         escape: keys::EscapeGate::default(),
         client,
         tools,
@@ -1073,6 +1110,7 @@ impl App {
             match key.code {
                 KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
                     self.confirmed.insert(ask.device.clone());
+                    self.unlock_confirmed = ask.action == Action::Unlock;
                     self.act(terminal, ask.action).await?;
                 }
                 KeyCode::Char('n' | 'N') | KeyCode::Esc => self.m.notify(Level::Info, "cancelled"),

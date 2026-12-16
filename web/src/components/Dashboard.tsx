@@ -2,6 +2,7 @@ import type { ComponentChildren, JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AdbCommands } from "./AdbCommands";
 import { NotificationSummary } from "./NotificationSummary";
+import { useContextTrigger } from "./ContextMenu";
 import "./Dashboard.css";
 
 /** The slice of a device the dashboard needs (see `DeviceView` in App.tsx). */
@@ -30,6 +31,8 @@ interface Props {
   onOpen: (id: string, tab: DashTab) => void;
   onInfo: (id: string) => void;
   onReconnect: (id: string, label: string) => void;
+  /** Open the device's actions menu (right-click, long press, ⋯); `screenOn` when known. */
+  onMenu: (id: string, x: number, y: number, from: HTMLElement, screenOn?: boolean) => void;
   onAdd: () => void;
   scanNew: number;
   onSearch: () => void;
@@ -79,6 +82,13 @@ const ICONS = {
     <>
       <circle cx="12" cy="12" r="9" />
       <path d="M12 11v5M12 8h.01" />
+    </>
+  ),
+  more: (
+    <>
+      <circle cx="5" cy="12" r="1.6" fill="currentColor" />
+      <circle cx="12" cy="12" r="1.6" fill="currentColor" />
+      <circle cx="19" cy="12" r="1.6" fill="currentColor" />
     </>
   ),
   refresh: <path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5" />,
@@ -236,6 +246,7 @@ function DeviceCard({
   onOpen,
   onInfo,
   onReconnect,
+  onMenu,
   renderTransport,
 }: {
   device: DashDevice;
@@ -244,6 +255,7 @@ function DeviceCard({
   onOpen: Props["onOpen"];
   onInfo: Props["onInfo"];
   onReconnect: Props["onReconnect"];
+  onMenu: Props["onMenu"];
   renderTransport: Props["renderTransport"];
 }) {
   const [glance, setGlance] = useState<Glance>({});
@@ -327,10 +339,27 @@ function DeviceCard({
       : device.transport
         ? [device.transport]
         : [];
+  const glanceRef = useRef(glance);
+  glanceRef.current = glance;
+  const trigger = useContextTrigger((x, y, from) => onMenu(device.id, x, y, from, glanceRef.current.screen_on));
   const kind = device.form_factor === "tv" ? "tv" : device.form_factor === "tablet" ? "tablet" : "phone";
 
   return (
-    <article class={`${device.online ? "dash-card online" : "dash-card"}${kind === "tv" ? " tv" : ""}`}>
+    <article class={`${device.online ? "dash-card online" : "dash-card"}${kind === "tv" ? " tv" : ""}`} {...trigger}>
+      <button
+        class="dash-info-btn dash-badge-btn dash-menu-btn"
+        title="Actions (right-click)"
+        aria-label={`Actions for ${device.label}`}
+        aria-haspopup="menu"
+        onClick={(e) => {
+          e.stopPropagation();
+          const b = e.currentTarget as HTMLElement;
+          const r = b.getBoundingClientRect();
+          onMenu(device.id, r.left, r.bottom + 4, b, glance.screen_on);
+        }}
+      >
+        <Icon name="more" size={16} />
+      </button>
       <button
         class="dash-shot"
         disabled={!device.online}
@@ -460,6 +489,7 @@ export function Dashboard({
   onOpen,
   onInfo,
   onReconnect,
+  onMenu,
   onAdd,
   scanNew,
   onSearch,
@@ -535,6 +565,7 @@ export function Dashboard({
                   onOpen={onOpen}
                   onInfo={onInfo}
                   onReconnect={onReconnect}
+                  onMenu={onMenu}
                   renderTransport={renderTransport}
                 />
               ))}

@@ -28,6 +28,8 @@ export type AudioState =
 export interface AudioStatus {
   state: AudioState;
   muted: boolean;
+  /** Playback volume of this browser, 0 to 1 (the device's own volume is separate). */
+  volume?: number;
   reason?: string;
 }
 
@@ -55,6 +57,32 @@ export function saveAudio(deviceId: string, on: boolean) {
   try {
     if (on) localStorage.setItem(key(deviceId), "true");
     else localStorage.removeItem(key(deviceId));
+  } catch {
+    /* storage unavailable: the choice lasts for this page only */
+  }
+}
+
+const volumeKey = (deviceId: string) => `adbhub.volume.${deviceId}`;
+
+/** Keep a playback volume within 0 to 1 (anything else, such as NaN, is full volume). */
+export function clampVolume(v: number): number {
+  return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1;
+}
+
+/** The remembered playback volume of this browser for a device (default: full). */
+export function loadVolume(deviceId: string): number {
+  try {
+    const raw = localStorage.getItem(volumeKey(deviceId));
+    return raw === null ? 1 : clampVolume(Number(raw));
+  } catch {
+    return 1;
+  }
+}
+
+export function saveVolume(deviceId: string, volume: number) {
+  try {
+    if (volume >= 1) localStorage.removeItem(volumeKey(deviceId));
+    else localStorage.setItem(volumeKey(deviceId), String(clampVolume(volume)));
   } catch {
     /* storage unavailable: the choice lasts for this page only */
   }
@@ -88,14 +116,20 @@ export class AudioPlayer {
   private decoder: AudioDecoder | null = null;
   private nextTime = 0;
   private muted = false;
+  private volume = 1;
   private state: AudioState = "starting";
   private reason: string | undefined;
   private closed = false;
   private gestureHandler: (() => void) | null = null;
 
-  constructor(private onChange: (s: AudioStatus) => void) {
+  constructor(
+    private onChange: (s: AudioStatus) => void,
+    volume = 1,
+  ) {
+    this.volume = clampVolume(volume);
     this.ctx = new AudioContext({ latencyHint: "interactive" });
     this.gain = this.ctx.createGain();
+    this.gain.gain.value = this.volume;
     this.gain.connect(this.ctx.destination);
     this.ctx.onstatechange = () => this.syncState();
     void this.resume();
@@ -127,8 +161,19 @@ export class AudioPlayer {
 
   setMuted(muted: boolean) {
     this.muted = muted;
-    this.gain.gain.value = muted ? 0 : 1;
+    this.gain.gain.value = muted ? 0 : this.volume;
     this.emit();
+  }
+
+  /** Playback volume of this browser, 0 to 1 (a GainNode: the device's volume is untouched). */
+  setVolume(volume: number) {
+    this.volume = clampVolume(volume);
+    if (!this.muted) this.gain.gain.value = this.volume;
+    this.emit();
+  }
+
+  getVolume(): number {
+    return this.volume;
   }
 
   isMuted(): boolean {
@@ -240,7 +285,7 @@ export class AudioPlayer {
 
   private emit() {
     if (this.closed) return;
-    this.onChange({ state: this.state, muted: this.muted, reason: this.reason });
+    this.onChange({ state: this.state, muted: this.muted, volume: this.volume, reason: this.reason });
   }
 
   close() {

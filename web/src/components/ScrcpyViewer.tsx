@@ -1,6 +1,6 @@
 import { createPortal } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { AudioPlayer, AudioStatus, audioUnsupported } from "../audio";
+import { AudioPlayer, AudioStatus, audioUnsupported, clampVolume, loadVolume, saveVolume } from "../audio";
 import { createDecoder, VideoMeta, VideoSink } from "../scrcpy";
 import { done as toastDone, toast, ToastIcon, useToastSink } from "../toast";
 import { BarIcon, FloatIcon, FloatingNav, NavStyle, loadNavStyle, saveNavStyle } from "./FloatingNav";
@@ -86,6 +86,7 @@ const CTX_ICONS = {
   bell: "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9 M10.3 21a1.9 1.9 0 0 0 3.4 0",
   volUp: "M11 5 6 9H2v6h4l5 4z M15.5 8.5a5 5 0 0 1 0 7 M19 5a10 10 0 0 1 0 14",
   volDown: "M11 5 6 9H2v6h4l5 4z M15.5 8.5a5 5 0 0 1 0 7",
+  mute: "M11 5 6 9H2v6h4l5 4z M22 9l-6 6 M16 9l6 6",
   power: "M12 2v10 M18.4 6.6a9 9 0 1 1-12.8 0",
   paste: "M9 4h6v3H9z M8 5H5v16h14V5h-3 M9 13h6 M9 17h4",
   clipboard: "M9 9h11v11H9z M5 15H4V4h11v1 M12 14.5h5 M14.5 12v5",
@@ -95,6 +96,24 @@ const CTX_ICONS = {
   reconnect: "M3 12a9 9 0 1 0 3-6.7L3 8 M3 3v5h5",
   camera: "M4 8h3l2-3h6l2 3h3v11H4z M12 9.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z",
 } as const;
+
+/**
+ * scrcpy's shortcuts (its modifier is Alt) for the device keys: Alt+H home,
+ * Alt+B back, Alt+S recents, Alt+P power, Alt+M mute, Alt+Up/Down volume. By
+ * `KeyboardEvent.code`, so a layout or macOS's Alt-letters do not matter.
+ */
+const ALT_KEYS: Record<string, number> = {
+  KeyH: 3,
+  KeyB: 4,
+  KeyS: 187,
+  KeyP: 26,
+  KeyM: 164, // KEYCODE_VOLUME_MUTE: toggles the sound (not the microphone key)
+  ArrowUp: 24,
+  ArrowDown: 25,
+};
+
+/** Mouse buttons like scrcpy's: middle is Home, the side buttons are Back and Recents. */
+const MOUSE_KEYS: Record<number, number> = { 1: 3, 3: 4, 4: 187 };
 
 function CtxIcon({ name }: { name: keyof typeof CTX_ICONS }) {
   return (
@@ -411,7 +430,7 @@ export function ScrcpyViewer({
     let player: AudioPlayer | null = null;
     const startPlayer = () => {
       try {
-        player = new AudioPlayer(setAudioStatus);
+        player = new AudioPlayer(setAudioStatus, loadVolume(deviceId));
       } catch (err) {
         setAudioStatus({ state: "unavailable", muted: false, reason: `cannot start audio: ${err}` });
       }
@@ -799,6 +818,16 @@ export function ScrcpyViewer({
   };
 
   const onPointer = (action: number) => (e: PointerEvent) => {
+    // Middle, back and forward buttons are Home, Back and Recents, as in
+    // scrcpy; they are no touches (and must not navigate the browser).
+    if (e.pointerType === "mouse" && e.button in MOUSE_KEYS) {
+      e.preventDefault();
+      if (action === 0) {
+        (e.currentTarget as HTMLElement).focus();
+        sendKey(MOUSE_KEYS[e.button]);
+      }
+      return;
+    }
     // The mouse's right button opens our menu; it is no touch.
     if (e.pointerType === "mouse" && (e.button === 2 || (action === 2 && !(e.buttons & 1)))) return;
     if (action === 2 && e.buttons === 0) return;
@@ -823,6 +852,24 @@ export function ScrcpyViewer({
       ...coords,
       pressure: action === 1 ? 0 : 1,
     });
+  };
+
+  // Playback volume of this browser (a gain on the stream's sound), kept per device.
+  const setLocalVolume = (volume: number) => {
+    const player = audioRef.current;
+    if (!player) {
+      toast("No audio plays in this window", "info", "screen");
+      return;
+    }
+    const v = clampVolume(Math.round(volume * 100) / 100);
+    player.setVolume(v);
+    if (player.isMuted() && v > 0) player.setMuted(false);
+    saveVolume(deviceId, v);
+  };
+  const nudgeLocalVolume = (delta: number) => {
+    const player = audioRef.current;
+    if (player) setLocalVolume(player.getVolume() + delta);
+    else toast("No audio plays in this window", "info", "screen");
   };
 
   const sendKey = (keycode: number, metastate = 0) => {
@@ -872,6 +919,20 @@ export function ScrcpyViewer({
   const onKeyDown = (e: KeyboardEvent) => {
     // Allow browser paste event to fire for Ctrl/Cmd+V
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
+      return;
+    }
+
+    // Shift+Alt+Up/Down: this browser's playback volume (Alt+Up/Down is the device's).
+    if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && (e.code === "ArrowUp" || e.code === "ArrowDown")) {
+      e.preventDefault();
+      nudgeLocalVolume(e.code === "ArrowUp" ? 0.05 : -0.05);
+      return;
+    }
+    // Alt+H/B/S/P/M and Alt+Up/Down: device keys. Alt+Shift+S (screenshot) is
+    // the page's; preventDefault keeps Firefox's menu bar and access keys away.
+    if (e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey && e.code in ALT_KEYS) {
+      e.preventDefault();
+      sendKey(ALT_KEYS[e.code]);
       return;
     }
 
@@ -974,13 +1035,13 @@ export function ScrcpyViewer({
 
   const navKeys = (
     <>
-        <button class="btn icon-only" title="Back" onClick={() => sendKey(4)}>
+        <button class="btn icon-only" title="Back (Alt+B)" onClick={() => sendKey(4)}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>
         </button>
-        <button class="btn icon-only" title="Home" onClick={() => sendKey(3)}>
+        <button class="btn icon-only" title="Home (Alt+H)" onClick={() => sendKey(3)}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/></svg>
         </button>
-        <button class="btn icon-only" title="Recents" onClick={() => sendKey(187)}>
+        <button class="btn icon-only" title="Recents (Alt+S)" onClick={() => sendKey(187)}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
         </button>
     </>
@@ -1113,6 +1174,11 @@ export function ScrcpyViewer({
           onPointerMove={onPointer(2)}
           onPointerUp={onPointer(1)}
           onPointerCancel={onPointer(1)}
+          // The side buttons navigate the page's history on mouseup, middle
+          // click scrolls or pastes: none of that on the stream.
+          onMouseDown={(e: MouseEvent) => e.button in MOUSE_KEYS && e.preventDefault()}
+          onMouseUp={(e: MouseEvent) => e.button in MOUSE_KEYS && e.preventDefault()}
+          onAuxClick={(e: MouseEvent) => e.button in MOUSE_KEYS && e.preventDefault()}
           onWheel={(e: WheelEvent) => {
             e.preventDefault();
             const canvas = canvasRef.current;
@@ -1170,30 +1236,70 @@ export function ScrcpyViewer({
         </button>
       )}
       {audioStatus && (audioStatus.state === "unavailable" || audioRole === "owner" || audioRole === null) && (
-        <button
-          class={`audio-chip ${audioStatus.state}${audioStatus.muted ? " muted" : ""}`}
-          aria-label={audioChipTitle(audioStatus)}
-          title={audioChipTitle(audioStatus)}
-          onClick={() => {
-            const player = audioRef.current;
-            if (audioStatus.state === "unavailable") {
-              toast(`Audio unavailable: ${audioStatus.reason ?? "unknown reason"}`, "err", "screen");
-            } else if (audioStatus.state === "blocked") {
-              void player?.resume();
-            } else if (player) {
-              player.setMuted(!player.isMuted());
-            }
+        <div
+          class="audio-wrap"
+          onWheel={(e: WheelEvent) => {
+            if (audioStatus.state === "unavailable") return;
+            e.preventDefault();
+            nudgeLocalVolume(e.deltaY < 0 ? 0.05 : -0.05);
           }}
         >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M11 5 6 9H2v6h4l5 4z" />
-            {audioStatus.state === "unavailable" || audioStatus.muted ? (
-              <path d="M22 9l-6 6 M16 9l6 6" />
-            ) : (
-              <path d="M15.5 8.5a5 5 0 0 1 0 7 M19 5a10 10 0 0 1 0 14" />
-            )}
-          </svg>
-        </button>
+          <button
+            class={`audio-chip ${audioStatus.state}${audioStatus.muted ? " muted" : ""}`}
+            aria-label={audioChipTitle(audioStatus)}
+            aria-haspopup="true"
+            title={audioChipTitle(audioStatus)}
+            onClick={() => {
+              const player = audioRef.current;
+              if (audioStatus.state === "unavailable") {
+                toast(`Audio unavailable: ${audioStatus.reason ?? "unknown reason"}`, "err", "screen");
+              } else if (audioStatus.state === "blocked") {
+                void player?.resume();
+              } else if (player) {
+                player.setMuted(!player.isMuted());
+              }
+            }}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M11 5 6 9H2v6h4l5 4z" />
+              {audioStatus.state === "unavailable" || audioStatus.muted ? (
+                <path d="M22 9l-6 6 M16 9l6 6" />
+              ) : (
+                <path d="M15.5 8.5a5 5 0 0 1 0 7 M19 5a10 10 0 0 1 0 14" />
+              )}
+            </svg>
+          </button>
+          {audioStatus.state !== "unavailable" && (
+            <div class="audio-pop" role="group" aria-label="Volume">
+              <div class="audio-pop-row">
+                <span class="audio-pop-title">This browser</span>
+                <input
+                  type="range"
+                  class="audio-slider"
+                  min="0"
+                  max="100"
+                  step="1"
+                  aria-label="Playback volume in this browser"
+                  value={Math.round((audioStatus.muted ? 0 : (audioStatus.volume ?? 1)) * 100)}
+                  onInput={(e) => setLocalVolume(Number((e.target as HTMLInputElement).value) / 100)}
+                />
+                <span class="audio-pop-val">{Math.round((audioStatus.muted ? 0 : (audioStatus.volume ?? 1)) * 100)}%</span>
+              </div>
+              <div class="audio-pop-row">
+                <span class="audio-pop-title">Device</span>
+                <button class="btn icon-only" title="Device volume down (Alt+↓)" aria-label="Device volume down" onClick={() => sendKey(25)}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /></svg>
+                </button>
+                <button class="btn icon-only" title="Device volume up (Alt+↑)" aria-label="Device volume up" onClick={() => sendKey(24)}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14" /></svg>
+                </button>
+                <button class="btn" title="Mute or unmute the device (Alt+M)" onClick={() => sendKey(164)}>
+                  Mute
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       )}
       </div>
       {showTouches && <div class="touch-layer" ref={touchLayerRef} aria-hidden="true" />}
@@ -1219,14 +1325,15 @@ export function ScrcpyViewer({
           >
             {(
               [
-                ["back", "Back", "Esc", () => sendKey(4)],
-                ["home", "Home", "", () => sendKey(3)],
-                ["recents", "Recent apps", "", () => sendKey(187)],
+                ["back", "Back", "Alt+B · Esc", () => sendKey(4)],
+                ["home", "Home", "Alt+H · middle click", () => sendKey(3)],
+                ["recents", "Recent apps", "Alt+S", () => sendKey(187)],
                 ["bell", "Notifications", "", () => sendKey(83)],
                 null,
-                ["volUp", "Volume up", "", () => sendKey(24)],
-                ["volDown", "Volume down", "", () => sendKey(25)],
-                ["power", "Power", "", () => sendKey(26)],
+                ["volUp", "Volume up", "Alt+↑", () => sendKey(24)],
+                ["volDown", "Volume down", "Alt+↓", () => sendKey(25)],
+                ["mute", "Mute / unmute", "Alt+M", () => sendKey(164)],
+                ["power", "Power", "Alt+P", () => sendKey(26)],
                 null,
                 [
                   "paste",

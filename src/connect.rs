@@ -485,6 +485,18 @@ impl Session {
         bail!("{serial} did not come online (state: {state})")
     }
 
+    /// Press `keys` on `name` (`input keyevent`).
+    pub async fn press(&self, name: &str, keys: &[crate::keycodes::Key]) -> Result<()> {
+        let serial = self.connect(name).await?;
+        let out = self
+            .adb
+            .shell(&serial, &crate::keycodes::command(keys))
+            .await?;
+        let out = out.trim();
+        anyhow::ensure!(out.is_empty(), "{out}");
+        Ok(())
+    }
+
     /// `adb -s <serial> shell [cmd...]`, replacing this process.
     pub async fn shell(&self, name: &str, cmd: &[String]) -> Result<std::convert::Infallible> {
         use std::os::unix::process::CommandExt;

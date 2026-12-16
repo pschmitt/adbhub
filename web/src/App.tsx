@@ -9,7 +9,9 @@ import {
 } from "./components/AppAdmin";
 import { AppInfoDialog } from "./components/AppInfo";
 import { CommandPalette, PaletteEntry } from "./components/CommandPalette";
+import { ConfirmDialog, ContextMenu, useContextTrigger, type MenuState } from "./components/ContextMenu";
 import { Dashboard } from "./components/Dashboard";
+import { deviceActions, type DeviceKey } from "./deviceActions";
 import { DEFAULT_PATH, FileExplorer, FilesPage, FxIcon } from "./components/FileExplorer";
 import { Logcat } from "./components/Logcat";
 import { Notifications } from "./components/Notifications";
@@ -502,6 +504,116 @@ function reconnectDevice(id: string, label: string) {
       return { ok: false, text: `${label}: ${why || "no connect target answered"}` };
     },
     "screen",
+  );
+}
+
+/** Press a device key (`POST /api/devices/{id}/key`), with a toast for the outcome. */
+function sendDeviceKey(d: { id: string; label: string }, key: DeviceKey, label: string, confirmed: boolean) {
+  return withToast(
+    `${label}…`,
+    async () => {
+      const res = await fetch(`/api/devices/${encodeURIComponent(d.id)}/key`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ keys: [key], confirmed }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(data.error || `${label} failed (HTTP ${res.status})`);
+    },
+    () => ({ ok: true, text: `${label}: ${d.label}` }),
+  );
+}
+
+/** Unlock with the PIN the hub has for the device. */
+function sendUnlock(d: { id: string; label: string }) {
+  return withToast(
+    `Unlocking ${d.label}…`,
+    async () => {
+      const res = await fetch(`/api/devices/${encodeURIComponent(d.id)}/unlock`, { method: "POST" });
+      const data = (await res.json().catch(() => ({}))) as { error?: string; locked?: boolean };
+      if (!res.ok) throw new Error(data.error || `Unlock failed (HTTP ${res.status})`);
+      return data;
+    },
+    (data) =>
+      data.locked
+        ? { ok: false, text: `${d.label} is still locked` }
+        : { ok: true, text: `${d.label} is unlocked` },
+  );
+}
+
+function copyText(text: string, what: string) {
+  navigator.clipboard.writeText(text).then(
+    () => toast(`Copied ${what}`, "ok"),
+    () => toast(`Could not copy ${what}`, "err"),
+  );
+}
+
+interface SidebarRowProps {
+  d: DeviceView;
+  active: boolean;
+  onSelect: () => void;
+  onInfo: () => void;
+  onMenu: (x: number, y: number, from: HTMLElement) => void;
+}
+
+/** A device in the sidebar: select, info and the actions menu (right-click, long press, ⋯). */
+function SidebarRow({ d, active, onSelect, onInfo, onMenu }: SidebarRowProps) {
+  const trigger = useContextTrigger(onMenu);
+  return (
+    <div class={active ? "device-row active" : "device-row"} {...trigger}>
+      <button class={active ? "device-item active" : "device-item"} aria-haspopup="menu" onClick={onSelect}>
+        <DeviceAvatar device={d} />
+        <div class="device-info">
+          <span class="device-label">{d.label}</span>
+          <div class="device-meta">
+            {d.online ? (
+              (d.transports && d.transports.length > 0 ? d.transports : [d.transport ?? "online"]).map((t) => (
+                <span key={t} class="meta-badge">
+                  <TransportIcon kind={t} />
+                  <span>{t}</span>
+                </span>
+              ))
+            ) : (
+              <span>{d.state}</span>
+            )}
+            {d.proxy_port && <span>:{d.proxy_port}</span>}
+            {d.server && (
+              <span class="meta-badge" title={`Connected to the ${d.server} cluster node`}>
+                <MenuIcon name="plug" size={12} />
+                <span>via {d.server}</span>
+              </span>
+            )}
+          </div>
+        </div>
+      </button>
+      {d.online && (
+        <button
+          class="device-info-btn shifted"
+          title="Device info"
+          aria-label={`Info for ${d.label}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onInfo();
+          }}
+        >
+          <MenuIcon name="info" />
+        </button>
+      )}
+      <button
+        class="device-info-btn device-menu-btn"
+        title="Actions (right-click)"
+        aria-label={`Actions for ${d.label}`}
+        aria-haspopup="menu"
+        onClick={(e) => {
+          e.stopPropagation();
+          const b = e.currentTarget as HTMLElement;
+          const r = b.getBoundingClientRect();
+          onMenu(r.left, r.bottom + 4, b);
+        }}
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" /></svg>
+      </button>
+    </div>
   );
 }
 
@@ -1066,6 +1178,64 @@ export function App() {
     setTab(t);
   };
 
+  // The device actions menu (right-click, long press, ⋯) and the question
+  // that may come first (a device that asks before it wakes or unlocks).
+  const [deviceMenu, setDeviceMenu] = useState<MenuState<{ id: string; screenOn?: boolean }> | null>(null);
+  const [confirmReq, setConfirmReq] = useState<{
+    title: string;
+    text: string;
+    confirmLabel: string;
+    run: () => void;
+  } | null>(null);
+
+  const openDeviceMenu = (id: string, x: number, y: number, from: HTMLElement | null, screenOn?: boolean) => {
+    setDeviceMenu({ x, y, from, target: { id, screenOn } });
+    if (!devices.find((d) => d.id === id)?.online) return;
+    // The screen state names the row (Screen on or off); it arrives a moment later.
+    void fetch(`/api/devices/${encodeURIComponent(id)}/glance`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((g: { screen_on?: boolean } | null) => {
+        if (typeof g?.screen_on !== "boolean") return;
+        const on = g.screen_on;
+        setDeviceMenu((m) => (m && m.target.id === id ? { ...m, target: { id, screenOn: on } } : m));
+      })
+      .catch(() => {});
+  };
+
+  const actionsFor = (d: DeviceView, screenOn?: boolean) =>
+    deviceActions(d, screenOn, {
+      press: (key, label) => {
+        // Waking a device that asks first (a TV by default) needs a yes.
+        if ((key === "wake" || key === "power") && d.confirm?.connect) {
+          setConfirmReq({
+            title: `Turn on ${d.label}?`,
+            text: `${d.label} asks before anything wakes it.`,
+            confirmLabel: label,
+            run: () => void sendDeviceKey(d, key, label, true),
+          });
+        } else {
+          void sendDeviceKey(d, key, label, false);
+        }
+      },
+      unlock: () => {
+        if (d.confirm?.unlock || d.confirm?.connect) {
+          setConfirmReq({
+            title: `Unlock ${d.label}?`,
+            text: `${d.label} asks before it is unlocked.`,
+            confirmLabel: "Unlock",
+            run: () => void sendUnlock(d),
+          });
+        } else {
+          void sendUnlock(d);
+        }
+      },
+      open: (tab) => openFromDashboard(d.id, tab),
+      screenshot: () => setShotReq({ id: d.id, label: d.label, mode: "auto" }),
+      copyId: () => copyText(d.id, "the device id"),
+      info: () => setInfoFor(d.id),
+      reconnect: () => void reconnectDevice(d.id, d.label),
+    });
+
   const paletteEntries = (): PaletteEntry[] => {
     const out: PaletteEntry[] = [];
     const icon = (name: keyof typeof MENU_ICONS) => <MenuIcon name={name} />;
@@ -1128,9 +1298,7 @@ export function App() {
         setActiveRemoteApp(null);
         setScreenVirtual((v) => !v);
       }, screenVirtual ? "Virtual" : "Physical");
-      a("shot", "Screenshot", "camera", () => openShot("auto"), "Alt+Shift+S", "capture image png picture screencap");
       a("shot-scrcpy", "Screenshot (force scrcpy)", "camera", () => openShot("scrcpy"), undefined, "capture image png secure black");
-      a("info", "Device info", "info", () => setInfoFor(dev.id), undefined, "serial imei mac ip details about");
       a("refresh-apps", "Refresh app list", "refresh", () => {
         setTab("apps");
         void loadApps(dev.id, true);
@@ -1145,13 +1313,17 @@ export function App() {
       for (const cmd of dev.commands ?? []) {
         out.push({ id: `cmd:${cmd.id}`, section: `Actions · ${dev.label}`, label: cmd.label, icon: icon("play"), run: () => void runDeviceCommand(dev.id, cmd) });
       }
-      if (dev.connect_targets.length > 0) {
+      // The same actions as the device's context menu.
+      for (const e of actionsFor(dev)) {
+        if (e.disabled) continue;
         out.push({
-          id: "reconnect",
+          id: `devact:${e.id}`,
           section: `Actions · ${dev.label}`,
-          label: "Reconnect device",
-          icon: icon("refresh"),
-          run: () => void reconnectDevice(dev.id, dev.label),
+          label: e.label,
+          icon: e.icon,
+          hint: e.shortcut,
+          keywords: e.keywords,
+          run: e.run,
         });
       }
     }
@@ -1289,52 +1461,14 @@ export function App() {
             <div class="device-meta">No devices on adb-server.</div>
           )}
           {devices.map((d) => (
-            <div key={d.id} class={!dashboard && d.id === selectedId ? "device-row active" : "device-row"}>
-            <button
-              class={!dashboard && d.id === selectedId ? "device-item active" : "device-item"}
-              onClick={() => selectDevice(d.id)}
-            >
-              <DeviceAvatar device={d} />
-              <div class="device-info">
-                <span class="device-label">{d.label}</span>
-                <div class="device-meta">
-                  {d.online ? (
-                    (d.transports && d.transports.length > 0
-                      ? d.transports
-                      : [d.transport ?? "online"]
-                    ).map((t) => (
-                      <span key={t} class="meta-badge">
-                        <TransportIcon kind={t} />
-                        <span>{t}</span>
-                      </span>
-                    ))
-                  ) : (
-                    <span>{d.state}</span>
-                  )}
-                  {d.proxy_port && <span>:{d.proxy_port}</span>}
-                  {d.server && (
-                    <span class="meta-badge" title={`Connected to the ${d.server} cluster node`}>
-                      <MenuIcon name="plug" size={12} />
-                      <span>via {d.server}</span>
-                    </span>
-                  )}
-                </div>
-              </div>
-            </button>
-            {d.online && (
-              <button
-                class="device-info-btn"
-                title="Device info"
-                aria-label={`Info for ${d.label}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setInfoFor(d.id);
-                }}
-              >
-                <MenuIcon name="info" />
-              </button>
-            )}
-            </div>
+            <SidebarRow
+              key={d.id}
+              d={d}
+              active={!dashboard && d.id === selectedId}
+              onSelect={() => selectDevice(d.id)}
+              onInfo={() => setInfoFor(d.id)}
+              onMenu={(x, y, from) => openDeviceMenu(d.id, x, y, from)}
+            />
           ))}
         </div>
         {cluster.length > 0 && (
@@ -1401,6 +1535,7 @@ export function App() {
             onOpen={openFromDashboard}
             onInfo={setInfoFor}
             onReconnect={(id, label) => void reconnectDevice(id, label)}
+            onMenu={openDeviceMenu}
             onAdd={() => setShowAdd(true)}
             scanNew={scanNew}
             onSearch={() => setShowPalette(true)}
@@ -2002,6 +2137,30 @@ export function App() {
                 selectDevice(id);
               }}
             />}
+          {deviceMenu && devices.find((d) => d.id === deviceMenu.target.id) && (
+            <ContextMenu
+              x={deviceMenu.x}
+              y={deviceMenu.y}
+              title={devices.find((d) => d.id === deviceMenu.target.id)!.label}
+              items={actionsFor(devices.find((d) => d.id === deviceMenu.target.id)!, deviceMenu.target.screenOn)}
+              restoreFocus={deviceMenu.from}
+              onClose={() => setDeviceMenu(null)}
+            />
+          )}
+          {confirmReq && (
+            <ConfirmDialog
+              title={confirmReq.title}
+              confirmLabel={confirmReq.confirmLabel}
+              onCancel={() => setConfirmReq(null)}
+              onConfirm={() => {
+                const run = confirmReq.run;
+                setConfirmReq(null);
+                run();
+              }}
+            >
+              {confirmReq.text}
+            </ConfirmDialog>
+          )}
           {showPalette && (
             <CommandPalette entries={paletteEntries()} onClose={() => setShowPalette(false)} />
           )}

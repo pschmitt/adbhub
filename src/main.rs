@@ -9,6 +9,7 @@ mod connect;
 mod declaroid;
 mod helper;
 mod imgout;
+mod keycodes;
 mod logcat;
 mod matching;
 mod mdns;
@@ -188,6 +189,27 @@ enum Commands {
         #[arg(last = true, value_hint = ValueHint::CommandWithArguments)]
         command: Vec<String>,
     },
+    /// Press device keys by name (home, back, recents, power, volume-up, mute, ...).
+    Key {
+        #[arg(add = ArgValueCompleter::new(complete::device))]
+        device: String,
+        /// The keys, pressed in order; see `adbhub key --help` for the names.
+        #[arg(required = true, num_args = 1.., add = ArgValueCompleter::new(complete::key))]
+        keys: Vec<String>,
+        /// Answer confirmation questions (`confirm.connect`) with yes.
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Turn a device's screen on (wake) or off (sleep).
+    Screen {
+        #[arg(add = ArgValueCompleter::new(complete::device))]
+        device: String,
+        #[arg(value_enum)]
+        state: ScreenState,
+        /// Answer confirmation questions (`confirm.connect`) with yes.
+        #[arg(short, long)]
+        yes: bool,
+    },
     /// Find ADB devices on the network (mDNS and a probe of the usual ports).
     Scan(ScanArgs),
     /// Take a screenshot: via `screencap`, or via scrcpy when a secure window
@@ -276,6 +298,15 @@ enum Commands {
     },
 }
 
+/// What `adbhub screen` does.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ScreenState {
+    /// Wake the screen (KEYCODE_WAKEUP).
+    On,
+    /// Turn the screen off (KEYCODE_SLEEP).
+    Off,
+}
+
 #[derive(clap::Args)]
 struct ScanArgs {
     /// Scan from this cluster node (default: the hub's own host).
@@ -342,6 +373,25 @@ fn main() -> Result<()> {
 
 /// The id of the device a DEVICE argument names (see `matching`); prints a warning
 /// when several match.
+/// Press `keys` on `device` through this host's adb server.
+async fn press_keys(
+    token_file: &std::path::Path,
+    strict: bool,
+    url: &str,
+    tools: &connect::Tools,
+    device: String,
+    keys: &[keycodes::Key],
+    yes: bool,
+) -> Result<()> {
+    let session =
+        connect::Session::new(HubClient::new(url, token_file), tools.clone(), yes).await?;
+    let id = pick(&session.client, Some(device), strict, tools).await?;
+    session.press(&id, keys).await?;
+    let names: Vec<&str> = keys.iter().map(|k| k.name).collect();
+    style::success(&format!("pressed {} on {id}", names.join(", ")));
+    Ok(())
+}
+
 async fn pick(
     client: &HubClient,
     arg: Option<String>,
@@ -527,6 +577,36 @@ async fn run() -> Result<()> {
                     .await?;
             let device = pick(&session.client, device, cli.strict, &tools).await?;
             match session.shell(&device, &command).await? {}
+        }
+        Commands::Key { device, keys, yes } => {
+            let keys = keycodes::resolve(&keys).map_err(|e| anyhow::anyhow!(e))?;
+            press_keys(
+                &cli.token_file,
+                cli.strict,
+                &url,
+                &tools,
+                device,
+                &keys,
+                yes,
+            )
+            .await
+        }
+        Commands::Screen { device, state, yes } => {
+            let name = match state {
+                ScreenState::On => "wake",
+                ScreenState::Off => "sleep",
+            };
+            let keys = keycodes::resolve(&[name]).map_err(|e| anyhow::anyhow!(e))?;
+            press_keys(
+                &cli.token_file,
+                cli.strict,
+                &url,
+                &tools,
+                device,
+                &keys,
+                yes,
+            )
+            .await
         }
         Commands::Scan(args) => {
             let client = HubClient::new(&url, &cli.token_file);

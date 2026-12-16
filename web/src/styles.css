@@ -1800,6 +1800,30 @@ a.menu-item {
   opacity: 1;
 }
 
+/* The info button makes room for the actions button at the row's end. */
+.device-info-btn.shifted {
+  right: 36px;
+}
+
+.device-row:hover .device-menu-btn,
+.device-menu-btn:focus-visible {
+  opacity: 1;
+}
+
+.device-menu-btn[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.ctx-menu {
+  min-width: 220px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+}
+
+.ctx-menu .menu-kbd {
+  margin-left: 14px;
+}
+
 .device-info-btn:hover {
   background: var(--surface);
   color: var(--text);
@@ -2496,6 +2520,73 @@ html {
   font-size: 12px;
   white-space: nowrap;
   opacity: 0.95;
+}
+
+/* The chip's popover: this browser's playback volume, the device's volume */
+.audio-wrap {
+  position: relative;
+}
+
+.audio-pop {
+  display: none;
+  position: absolute;
+  top: 100%;
+  left: 0;
+  /* The gap is part of the hover area, so the popover stays reachable. */
+  padding-top: 6px;
+  z-index: 3;
+}
+
+.audio-wrap:hover .audio-pop,
+.audio-wrap:focus-within .audio-pop {
+  display: flex;
+  flex-direction: column;
+}
+
+.audio-pop-row + .audio-pop-row {
+  border-top: 1px solid var(--border);
+}
+
+.audio-pop-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.audio-pop-row:first-child {
+  border-top: 1px solid var(--border);
+  border-radius: var(--radius) var(--radius) 0 0;
+  padding-top: 8px;
+}
+
+.audio-pop-row:last-child {
+  border-bottom: 1px solid var(--border);
+  border-radius: 0 0 var(--radius) var(--radius);
+  padding-bottom: 8px;
+}
+
+.audio-pop-title {
+  min-width: 78px;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.audio-slider {
+  width: 110px;
+  accent-color: var(--accent);
+}
+
+.audio-pop-val {
+  min-width: 34px;
+  text-align: right;
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
 }
 
 @keyframes audio-chip-pulse {

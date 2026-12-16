@@ -258,6 +258,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/api/devices/{id}/lock-state", get(device_lock_state))
         .route("/api/devices/{id}/unlock", post(unlock_device))
+        .route("/api/devices/{id}/key", post(press_keys))
         .route("/api/devices/{id}/apps", get(list_apps))
         .route(
             "/api/devices/{id}/apps/actions",
@@ -567,6 +568,70 @@ async fn device_lock_state(State(state): State<Arc<AppState>>, Path(id): Path<St
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct KeyRequest {
+    /// Key names (see `keycodes::KEYS`), pressed in order.
+    keys: Vec<String>,
+    /// The user said yes to the device's `confirm.connect` question.
+    #[serde(default)]
+    confirmed: bool,
+}
+
+/// Press device keys (home, back, power, volume, ...) with `input keyevent`. A
+/// device with `confirm.connect` (a TV by default) wants `confirmed` for the keys
+/// that turn its screen on.
+async fn press_keys(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<KeyRequest>,
+) -> Response {
+    let keys = match crate::keycodes::resolve(&req.keys) {
+        Ok(keys) if !keys.is_empty() => keys,
+        Ok(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": "no key given" })),
+            )
+                .into_response();
+        }
+        Err(error) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": error })),
+            )
+                .into_response();
+        }
+    };
+    let dev = match state.registry.resolve(&id).await {
+        Ok(d) => d,
+        Err(err) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let needs = confirm_of(&state, &id).await.connect && crate::keycodes::wakes(&keys);
+    let confirmed = if req.confirmed { Some("1") } else { None };
+    if let Err(message) = connect_gate(needs, &id, confirmed) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "ok": false, "error": message, "confirm": "connect" })),
+        )
+            .into_response();
+    }
+    let cmd = crate::keycodes::command(&keys);
+    match state.registry.adb_for(&dev).shell(&dev.serial, &cmd).await {
+        Ok(out) => Json(json!({ "ok": true, "output": out.trim() })).into_response(),
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": err.to_string() })),
         )
             .into_response(),
     }

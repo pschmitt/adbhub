@@ -65,6 +65,20 @@ pub fn device(current: &OsStr) -> Vec<CompletionCandidate> {
     }
 }
 
+/// Key names starting with `prefix`, described by what they press.
+pub fn key_candidates(prefix: &str) -> Vec<CompletionCandidate> {
+    crate::keycodes::KEYS
+        .iter()
+        .filter(|k| k.name.starts_with(prefix))
+        .map(|k| CompletionCandidate::new(k.name).help(Some(k.help.into())))
+        .collect()
+}
+
+/// Completer of the `KEY` arguments of `adbhub key`.
+pub fn key(current: &OsStr) -> Vec<CompletionCandidate> {
+    key_candidates(&current.to_string_lossy())
+}
+
 /// Cluster node names starting with `prefix`, described by their state.
 pub fn node_candidates(nodes: &[NodeName], prefix: &str) -> Vec<CompletionCandidate> {
     nodes
@@ -519,6 +533,48 @@ mod tests {
         let icons = complete(&["adbhub", "--icons", "n"]);
         assert_eq!(icons, ["never"]);
         let flags = complete(&["adbhub", "shell", "--"]);
+        assert!(flags.iter().any(|s| s == "--yes"), "{flags:?}");
+    }
+
+    #[test]
+    fn key_names_complete_with_descriptions() {
+        let all = key_candidates("");
+        assert_eq!(all.len(), crate::keycodes::KEYS.len());
+        let vol = key_candidates("vol");
+        let names: Vec<_> = vol
+            .iter()
+            .map(|c| c.get_value().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["volume-up", "volume-down"]);
+        let mute = key_candidates("mu");
+        assert_eq!(mute.len(), 1);
+        assert!(mute[0].get_help().is_some());
+    }
+
+    #[test]
+    fn key_and_screen_complete_their_arguments() {
+        use clap::CommandFactory;
+        let mut cmd = crate::Cli::command();
+        let mut complete = |args: &[&str]| -> Vec<String> {
+            let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+            let last = args.len() - 1;
+            clap_complete::engine::complete(&mut cmd, args, last, None)
+                .unwrap()
+                .iter()
+                .map(|c| c.get_value().to_string_lossy().into_owned())
+                .collect()
+        };
+        let subs = complete(&["adbhub", ""]);
+        for want in ["key", "screen"] {
+            assert!(subs.iter().any(|s| s == want), "{want} in {subs:?}");
+        }
+        let keys = complete(&["adbhub", "key", "p11", "ho"]);
+        assert_eq!(keys, ["home"]);
+        let more = complete(&["adbhub", "key", "p11", "home", "mu"]);
+        assert_eq!(more, ["mute"]);
+        let states = complete(&["adbhub", "screen", "p11", ""]);
+        assert_eq!(states[..2], ["on", "off"]);
+        let flags = complete(&["adbhub", "key", "--"]);
         assert!(flags.iter().any(|s| s == "--yes"), "{flags:?}");
     }
 

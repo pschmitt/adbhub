@@ -15,6 +15,21 @@ is opened when the scrcpy-server starts.
 While audio is on, a speaker button in the top-left corner of the stream mutes
 and unmutes (muting only silences the page; the stream keeps running). It shows:
 
+Hover or focus the speaker for the **volume popover**, with two separate rows:
+
+- **This browser**: a slider for the playback volume of this page (a Web Audio
+  `GainNode` on the decoded sound; the device is not touched). It is remembered per
+  device (`localStorage`, `adbhub.volume.<device>`, full volume by default). The
+  mouse wheel over the speaker changes it in 5 % steps, and so does
+  `Shift+Alt+↑` / `Shift+Alt+↓` while the stream has focus. Raising it unmutes.
+- **Device**: `−`, `+` and **Mute** press the device's volume keys (`KEYCODE_VOLUME_DOWN`,
+  `_UP`, `_MUTE`), also `Alt+↓`, `Alt+↑` and `Alt+M` in the stream, see
+  [Device actions](device-actions.md). They change what the phone's speaker does
+  (and what is captured when the device mixes volume into the stream), not the
+  browser's volume.
+
+Further states of the speaker:
+
 - a pulsing speaker, "Click to start the audio": the browser keeps the audio
   context paused until the page got a click or key press (after a reload with
   audio remembered as on). Click the button, or the picture, once.

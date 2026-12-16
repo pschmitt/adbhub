@@ -412,6 +412,16 @@ impl HubClient {
         serde_json::from_slice(&bytes).with_context(|| format!("decoding {path} response"))
     }
 
+    /// Unlock `device` with the PIN the hub has for it (`POST /api/devices/{id}/unlock`).
+    pub async fn unlock(&self, device: &str) -> Result<()> {
+        self.require_http()?;
+        let path = format!("/api/devices/{}/unlock", query_escape(device));
+        let _: serde_json::Value = self
+            .http_json(reqwest::Method::POST, &path, None::<&()>)
+            .await?;
+        Ok(())
+    }
+
     /// The cached scan results (this node's own on a node socket).
     pub async fn scan_overview(&self) -> Result<Overview> {
         if let Some(socket) = &self.socket {

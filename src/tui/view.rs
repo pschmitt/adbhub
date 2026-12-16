@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Padding, Paragraph, Wrap};
 
 use crate::adb::DeviceView;
+use crate::keycodes::{self, Key};
 use crate::render::{kind_glyph, transport_glyph};
 use crate::style::{Glyph, Style};
 use crate::tui::layout::{self, Mode, Plan, Rows};
@@ -33,6 +34,77 @@ pub enum Action {
     OpenScan,
     /// Show the device log in the right pane and focus it.
     OpenLogcat,
+    /// Press a device key (home, back, volume, ...).
+    Press(Key),
+    /// Unlock with the PIN the hub has for the device.
+    Unlock,
+    /// Put the device id in the terminal's clipboard.
+    CopyId,
+}
+
+impl Action {
+    /// Whether `confirm.connect` makes this ask first: what connects to the
+    /// device or turns its screen on, not a key like Home or Volume up.
+    pub fn needs_connect_confirmation(self) -> bool {
+        match self {
+            Action::Press(key) => key.wakes,
+            Action::CopyId | Action::None | Action::Quit | Action::Refresh | Action::OpenScan => {
+                false
+            }
+            _ => true,
+        }
+    }
+}
+
+/// One line of the action menu (`a`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuItem {
+    /// Pressed inside the menu to run it.
+    pub hotkey: char,
+    pub label: &'static str,
+    pub action: Action,
+    /// Starts a new group (a gap above it).
+    pub gap: bool,
+}
+
+/// The actions the menu offers a device: everything for an online one (a TV
+/// gets select instead of recent apps), connect and copy for an offline one.
+pub fn menu_items(d: &DeviceView) -> Vec<MenuItem> {
+    let item = |hotkey, label, action, gap| MenuItem {
+        hotkey,
+        label,
+        action,
+        gap,
+    };
+    let press = |name: &str| Action::Press(keycodes::find(name).expect("a known key"));
+    let mut out = Vec::new();
+    if d.online {
+        out.push(item('w', "Screen on", press("wake"), false));
+        out.push(item('x', "Screen off", press("sleep"), false));
+        out.push(item('h', "Home", press("home"), true));
+        out.push(item('b', "Back", press("back"), false));
+        if d.form_factor == "tv" {
+            out.push(item('o', "Select (d-pad centre)", press("select"), false));
+        } else {
+            out.push(item('r', "Recent apps", press("recents"), false));
+        }
+        out.push(item('p', "Power button", press("power"), false));
+        out.push(item('+', "Volume up", press("volume-up"), true));
+        out.push(item('-', "Volume down", press("volume-down"), false));
+        out.push(item('m', "Mute / unmute", press("mute"), false));
+        if d.can_unlock {
+            out.push(item('u', "Unlock", Action::Unlock, true));
+        }
+        let gap = !d.can_unlock;
+        out.push(item('P', "Screenshot", Action::Screenshot, gap));
+        out.push(item('e', "Open screen", Action::OpenScreen, true));
+        out.push(item('s', "Shell", Action::OpenShell, false));
+        out.push(item('l', "Logcat", Action::OpenLogcat, false));
+        out.push(item('i', "Device info", Action::None, false));
+    }
+    out.push(item('c', "Connect", Action::Connect, d.online));
+    out.push(item('y', "Copy device id", Action::CopyId, false));
+    out
 }
 
 /// The tabs of the right pane.
@@ -123,6 +195,8 @@ pub struct Model {
     pub scan_new: usize,
     /// The key list popup (`?`).
     pub help: bool,
+    /// The action menu (`a`): the selected row.
+    pub menu: Option<usize>,
 }
 
 /// "3/4 online", for a narrow header.
@@ -191,6 +265,9 @@ impl Model {
             self.help = false;
             return Action::None;
         }
+        if let Some(row) = self.menu {
+            return self.menu_key(key, row);
+        }
         match key.code {
             KeyCode::Down | KeyCode::Char('j') if !self.filtering || key.code == KeyCode::Down => {
                 if n > 0 {
@@ -251,6 +328,10 @@ impl Model {
             KeyCode::Char('c') => Action::Connect,
             KeyCode::Char('n') => Action::OpenScan,
             KeyCode::Char('P') => Action::Screenshot,
+            KeyCode::Char('a') if n > 0 => {
+                self.menu = Some(0);
+                Action::None
+            }
             KeyCode::Char('i') => {
                 self.tab = Tab::Info;
                 Action::None
@@ -259,6 +340,47 @@ impl Model {
                 self.tab = self.tab.next();
                 Action::None
             }
+            _ => Action::None,
+        }
+    }
+}
+
+impl Model {
+    /// A key while the action menu is open: move, run, or close.
+    fn menu_key(&mut self, key: crossterm::event::KeyEvent, row: usize) -> Action {
+        use crossterm::event::KeyCode;
+        let items = self.selected_device().map(menu_items).unwrap_or_default();
+        let n = items.len();
+        let run = |m: &mut Model, i: usize| {
+            m.menu = None;
+            match items.get(i).map(|it| (it.action, it.label)) {
+                // "Device info" is a tab, not an action of the main loop.
+                Some((Action::None, "Device info")) => {
+                    m.tab = Tab::Info;
+                    Action::None
+                }
+                Some((action, _)) => action,
+                None => Action::None,
+            }
+        };
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q' | 'a') => {
+                self.menu = None;
+                Action::None
+            }
+            KeyCode::Down | KeyCode::Char('j') if n > 0 => {
+                self.menu = Some((row + 1) % n);
+                Action::None
+            }
+            KeyCode::Up | KeyCode::Char('k') if n > 0 => {
+                self.menu = Some((row + n - 1) % n);
+                Action::None
+            }
+            KeyCode::Enter => run(self, row),
+            KeyCode::Char(c) => match items.iter().position(|it| it.hotkey == c) {
+                Some(i) => run(self, i),
+                None => Action::None,
+            },
             _ => Action::None,
         }
     }
@@ -536,7 +658,7 @@ fn header<'a>(m: &'a Model, th: &Theme, plan: &Plan) -> Line<'a> {
 /// The keys of the footer, as many as fit `w`.
 fn footer_keys<'a>(m: &Model, th: &Theme, scan_label: &'a str, w: usize) -> Line<'a> {
     if m.ask.is_some() {
-        hints(th, &[("y", "yes, connect"), ("n", "cancel")])
+        hints(th, &[("y", "yes"), ("n", "cancel")])
     } else if m.filtering {
         layout::hints_fit(
             th,
@@ -556,7 +678,7 @@ fn footer_keys<'a>(m: &Model, th: &Theme, scan_label: &'a str, w: usize) -> Line
                     ("drag", "swipe", 5),
                     ("wheel", "scroll", 6),
                     ("type", "text", 4),
-                    ("^H/^B/^S/^P", "home/back/apps/power", 3),
+                    ("Alt+HBSPM", "device keys", 4),
                     ("F10", "screenshot", 2),
                     ("Alt+Shift+Q", "quit", 1),
                     ("^]/Esc Esc", "back to list", 0),
@@ -590,6 +712,7 @@ fn footer_keys<'a>(m: &Model, th: &Theme, scan_label: &'a str, w: usize) -> Line
             &[
                 ("↑↓", "navigate", 3),
                 ("⏎", "screen", 1),
+                ("a", "actions", 2),
                 ("s", "shell", 2),
                 ("l", "log", 3),
                 ("S", "full shell", 6),
@@ -659,6 +782,9 @@ pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme, ui: &mut Ui) {
     if m.help {
         draw_help(f, th);
     }
+    if let Some(row) = m.menu {
+        draw_menu(f, m, th, row);
+    }
     if let Some(ask) = &m.ask {
         draw_ask(f, th, ask);
     }
@@ -686,6 +812,7 @@ fn draw_help(f: &mut Frame<'_>, th: &Theme) {
     const KEYS: &[(&str, &str)] = &[
         ("↑↓ j k", "navigate"),
         ("⏎", "show the screen"),
+        ("a", "actions: screen, home, volume..."),
         ("s", "embedded shell"),
         ("l", "device log"),
         ("S", "full-screen shell"),
@@ -701,9 +828,13 @@ fn draw_help(f: &mut Frame<'_>, th: &Theme) {
     const PANE: &[(&str, &str)] = &[
         ("^] F12", "back to the list"),
         ("Esc Esc", "back (screen, shell)"),
+        ("Alt+H B S", "home, back, recents"),
+        ("Alt+P M", "power, mute"),
+        ("Alt+↑ ↓", "volume up, down"),
+        ("F1-F7", "home back apps power vol+ vol- mute"),
     ];
     let area = f.area();
-    let rect = layout::popup(area, 40, (KEYS.len() + PANE.len() + 4) as u16);
+    let rect = layout::popup(area, 52, (KEYS.len() + PANE.len() + 4) as u16);
     f.render_widget(ratatui::widgets::Clear, rect);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
@@ -724,6 +855,48 @@ fn draw_help(f: &mut Frame<'_>, th: &Theme) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
+/// The action menu (`a`) of the selected device.
+fn draw_menu(f: &mut Frame<'_>, m: &Model, th: &Theme, row: usize) {
+    let Some(d) = m.selected_device() else {
+        return;
+    };
+    let items = menu_items(d);
+    let gaps = items.iter().filter(|it| it.gap).count();
+    let area = f.area();
+    let rect = layout::popup(area, 34, (items.len() + gaps + 2) as u16);
+    f.render_widget(ratatui::widgets::Clear, rect);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(th.accent())
+        .padding(Padding::new(1, 1, 0, 0))
+        .title(Span::styled(
+            format!(" {} · ⏎ runs, esc closes ", d.label),
+            th.accent(),
+        ));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+    let mut lines: Vec<Line> = Vec::new();
+    let mut selected_line = 0;
+    for (i, it) in items.iter().enumerate() {
+        if it.gap && i > 0 {
+            lines.push(Line::raw(""));
+        }
+        let line = Line::from(vec![
+            Span::styled(format!("{:<3}", it.hotkey), th.accent()),
+            Span::raw(it.label),
+        ]);
+        if i == row {
+            selected_line = lines.len();
+            lines.push(line.style(th.selected()));
+        } else {
+            lines.push(line);
+        }
+    }
+    let offset = (selected_line + 1).saturating_sub(inner.height as usize);
+    let shown: Vec<Line> = lines.into_iter().skip(offset).collect();
+    f.render_widget(Paragraph::new(shown), inner);
+}
+
 /// The confirmation dialog.
 fn draw_ask(f: &mut Frame<'_>, th: &Theme, ask: &Ask) {
     let area = f.area();
@@ -741,11 +914,23 @@ fn draw_ask(f: &mut Frame<'_>, th: &Theme, ask: &Ask) {
     let inner = block.inner(rect);
     f.render_widget(block, rect);
     let lines = vec![
-        Line::from(vec![
-            Span::raw("Connect to "),
-            Span::styled(ask.label.as_str(), th.bold()),
-            Span::raw("?"),
-        ]),
+        Line::from(match ask.action {
+            Action::Press(key) if key.wakes => vec![
+                Span::raw("Turn on "),
+                Span::styled(ask.label.as_str(), th.bold()),
+                Span::raw("?"),
+            ],
+            Action::Unlock => vec![
+                Span::raw("Unlock "),
+                Span::styled(ask.label.as_str(), th.bold()),
+                Span::raw("?"),
+            ],
+            _ => vec![
+                Span::raw("Connect to "),
+                Span::styled(ask.label.as_str(), th.bold()),
+                Span::raw("?"),
+            ],
+        }),
         Line::raw(""),
         hints(th, &[("y", "yes"), ("n", "no")]),
     ];
@@ -939,7 +1124,7 @@ mod tests {
             "usb",
             "127.0.0.1:55556",
             "via gk4",
-            "↑↓ navigate · ⏎ screen · s shell · l log · S full shell · v scrcpy · c connect · n add device · P screenshot · tab tabs · / filter · q quit",
+            "↑↓ navigate · ⏎ screen · a actions · s shell · l log · S full shell · v scrcpy · c connect · n add device · tab tabs · / filter · q quit",
             "Screen │ Shell │ Logcat │ Info",
             "Press ⏎ to show the screen",
         ] {
@@ -1318,6 +1503,140 @@ mod tests {
         let out = render(&m, Style::plain(), 40, 20);
         assert!(
             out.contains("Connect to Pixel 11?") && out.contains("y yes"),
+            "{out}"
+        );
+    }
+
+    fn press_key(m: &mut Model, c: char) -> Action {
+        m.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char(c),
+            crossterm::event::KeyModifiers::NONE,
+        ))
+    }
+
+    fn pressed(name: &str) -> Action {
+        Action::Press(crate::keycodes::find(name).unwrap())
+    }
+
+    #[test]
+    fn the_action_menu_runs_keys_by_hotkey_and_closes() {
+        let mut m = model();
+        assert_eq!(press_key(&mut m, 'a'), Action::None);
+        assert_eq!(m.menu, Some(0));
+        assert_eq!(press_key(&mut m, 'h'), pressed("home"));
+        assert_eq!(m.menu, None);
+        press_key(&mut m, 'a');
+        assert_eq!(press_key(&mut m, 'm'), pressed("mute"));
+        press_key(&mut m, 'a');
+        assert_eq!(press_key(&mut m, '+'), pressed("volume-up"));
+        press_key(&mut m, 'a');
+        assert_eq!(press_key(&mut m, '-'), pressed("volume-down"));
+        press_key(&mut m, 'a');
+        assert_eq!(press_key(&mut m, 'x'), pressed("sleep"));
+        press_key(&mut m, 'a');
+        assert_eq!(press_key(&mut m, 'w'), pressed("wake"));
+        // Esc closes without running anything.
+        press_key(&mut m, 'a');
+        let esc = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Esc,
+            crossterm::event::KeyModifiers::NONE,
+        );
+        assert_eq!(m.handle_key(esc), Action::None);
+        assert_eq!(m.menu, None);
+    }
+
+    #[test]
+    fn the_action_menu_moves_and_runs_the_selected_row() {
+        let mut m = model();
+        press_key(&mut m, 'a');
+        press_key(&mut m, 'j');
+        press_key(&mut m, 'j');
+        assert_eq!(m.menu, Some(2));
+        let enter = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Enter,
+            crossterm::event::KeyModifiers::NONE,
+        );
+        // Screen on, screen off, home.
+        assert_eq!(m.handle_key(enter), pressed("home"));
+        // Up from the first row wraps to the last.
+        press_key(&mut m, 'a');
+        press_key(&mut m, 'k');
+        assert_eq!(m.menu, Some(menu_items(&m.devices[0]).len() - 1));
+    }
+
+    #[test]
+    fn the_menu_depends_on_the_device() {
+        let phone = &model().devices[0];
+        let labels = |d: &DeviceView| -> Vec<&'static str> {
+            menu_items(d).iter().map(|i| i.label).collect()
+        };
+        let l = labels(phone);
+        for want in [
+            "Screen on",
+            "Screen off",
+            "Home",
+            "Back",
+            "Recent apps",
+            "Power button",
+            "Volume up",
+            "Volume down",
+            "Mute / unmute",
+            "Screenshot",
+            "Connect",
+        ] {
+            assert!(l.contains(&want), "{want} in {l:?}");
+        }
+        assert!(!l.contains(&"Unlock"), "no PIN, no unlock");
+        let mut unlockable = phone.clone();
+        unlockable.can_unlock = true;
+        assert!(labels(&unlockable).contains(&"Unlock"));
+        let mut tv = phone.clone();
+        tv.form_factor = "tv".into();
+        let l = labels(&tv);
+        assert!(l.contains(&"Select (d-pad centre)") && l.contains(&"Power button"));
+        assert!(!l.contains(&"Recent apps"));
+        // Hotkeys are unique within a menu.
+        for d in [phone, &unlockable, &tv] {
+            let items = menu_items(d);
+            for (i, a) in items.iter().enumerate() {
+                assert!(items[i + 1..].iter().all(|b| b.hotkey != a.hotkey));
+            }
+        }
+        // An offline device can only be connected or copied.
+        let offline = &model().devices[2];
+        assert_eq!(labels(offline), ["Connect", "Copy device id"]);
+    }
+
+    #[test]
+    fn only_waking_keys_and_connecting_actions_ask_for_the_confirmation() {
+        assert!(pressed("wake").needs_connect_confirmation());
+        assert!(pressed("power").needs_connect_confirmation());
+        assert!(!pressed("home").needs_connect_confirmation());
+        assert!(!pressed("mute").needs_connect_confirmation());
+        assert!(!Action::CopyId.needs_connect_confirmation());
+        assert!(Action::OpenScreen.needs_connect_confirmation());
+        assert!(Action::Unlock.needs_connect_confirmation());
+    }
+
+    #[test]
+    fn the_menu_and_help_list_the_actions() {
+        let mut m = model();
+        m.menu = Some(1);
+        let out = render(&m, Style::plain(), 80, 40);
+        for want in [
+            "Screen on",
+            "Screen off",
+            "Home",
+            "Mute / unmute",
+            "Volume up",
+        ] {
+            assert!(out.contains(want), "{want} in\n{out}");
+        }
+        m.menu = None;
+        m.help = true;
+        let out = render(&m, Style::plain(), 80, 40);
+        assert!(
+            out.contains("actions") && out.contains("Alt+H B S"),
             "{out}"
         );
     }
