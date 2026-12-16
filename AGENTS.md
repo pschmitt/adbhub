@@ -40,7 +40,10 @@ adbhub is a Rust (axum) ADB device hub with a Preact/TypeScript web UI in
   action, view or setting is not done until `adbhub tui` offers it too
   (and the CLI, where it fits a command). Do not land web-only or TUI-only
   features; if one side truly cannot support it, say why in the commit
-  message and in `docs/`.
+  message and in `docs/`. Parity means the capability is reachable from
+  both, not that they look alike: each keeps its own layout and idioms,
+  and frontend-only presentation (CLI `--color`, the TUI's panes) needs no
+  counterpart.
 - **Shell completions are always complete and current.** Every subcommand,
   flag and flag value completes, and arguments that name something live
   (devices, apps/packages, nodes) complete dynamically from the hub or the
