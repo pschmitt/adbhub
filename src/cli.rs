@@ -310,6 +310,8 @@ impl HubClient {
 
         let mut stream = resp.bytes_stream();
         let mut buf = String::new();
+        // A progress line is on screen without its newline.
+        let mut in_progress = false;
         while let Some(chunk) = stream.next().await {
             let bytes = chunk?;
             buf.push_str(&String::from_utf8_lossy(&bytes));
@@ -319,17 +321,35 @@ impl HubClient {
                 if let Some(data) = line.strip_prefix("data: ") {
                     if let Some(code) = data.strip_prefix("__EXIT__:") {
                         if code != "0" {
+                            if in_progress {
+                                println!();
+                            }
                             anyhow::bail!("declaroid exited with status {code}");
                         }
                     } else if let Some(err) = data.strip_prefix("__ERROR__:") {
                         anyhow::bail!("declaroid error: {err}");
                     } else if data.starts_with("__MODE__:") {
                         // Stream mode marker for the web UI; nothing to print.
+                    } else if let Some(text) = data.strip_prefix("__PROGRESS__:") {
+                        // Overwrite the previous progress line in place.
+                        print!("\r\x1b[K{text}");
+                        let _ = std::io::Write::flush(&mut std::io::stdout());
+                        in_progress = true;
+                    } else if let Some(text) = data.strip_prefix("__FINAL__:") {
+                        println!("\r\x1b[K{text}");
+                        in_progress = false;
                     } else {
+                        if in_progress {
+                            println!();
+                            in_progress = false;
+                        }
                         println!("{data}");
                     }
                 }
             }
+        }
+        if in_progress {
+            println!();
         }
         Ok(())
     }

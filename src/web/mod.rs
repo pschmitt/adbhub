@@ -1285,8 +1285,10 @@ async fn declaroid_target(state: &AppState, id: &str) -> Result<DeclaroidTarget,
 /// Streams a declaroid run over SSE. With `json` (and a declaroid that knows
 /// `--json`) every data line is a JSON Lines event, passed through verbatim;
 /// the first line is `__MODE__:json` or `__MODE__:text` so the client knows
-/// whether it can rely on events or has to show plain text. Lines from
-/// stderr stay `[stderr] ...` text either way.
+/// whether it can rely on events or has to show plain text. Stderr lines are
+/// plain text either way (no prefix). `\r`-terminated progress updates arrive
+/// as `__PROGRESS__:text` (replace the previous progress line) and
+/// `__FINAL__:text` (the line that ends a progress run).
 async fn run_declaroid_sse(
     state: Arc<AppState>,
     id: String,
@@ -1341,6 +1343,13 @@ async fn collect_declaroid(
     let mut rx = spawn_declaroid(bin, cfg, serial, adb_socket, action, true)?;
     let mut ok = false;
     while let Some(line) = rx.recv().await {
+        if line.starts_with(crate::declaroid::PROGRESS_PREFIX) {
+            continue;
+        }
+        let line = line
+            .strip_prefix(crate::declaroid::FINAL_PREFIX)
+            .map(str::to_owned)
+            .unwrap_or(line);
         if let Some(code) = line.strip_prefix("__EXIT__:") {
             ok = code == "0";
         } else if line.starts_with("__ERROR__:") {

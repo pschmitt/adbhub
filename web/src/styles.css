@@ -18,6 +18,23 @@
   --radius: 12px;
   --radius-lg: 18px;
   --shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+  /* Terminal palette (ANSI 0-15) for log views; they sit on a dark box in both themes. */
+  --ansi-0: #475569;
+  --ansi-1: #f87171;
+  --ansi-2: #34d399;
+  --ansi-3: #fbbf24;
+  --ansi-4: #60a5fa;
+  --ansi-5: #c084fc;
+  --ansi-6: #22d3ee;
+  --ansi-7: #e2e8f0;
+  --ansi-8: #64748b;
+  --ansi-9: #fca5a5;
+  --ansi-10: #6ee7b7;
+  --ansi-11: #fde68a;
+  --ansi-12: #93c5fd;
+  --ansi-13: #d8b4fe;
+  --ansi-14: #67e8f9;
+  --ansi-15: #f8fafc;
 }
 
 @media (prefers-color-scheme: light) {

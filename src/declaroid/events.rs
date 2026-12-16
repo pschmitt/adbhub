@@ -152,7 +152,7 @@ mod tests {
             parse_event_line(r#"{"event":"whatever","x":1}"#),
             Some(DeclaroidEvent::Other)
         ));
-        assert!(parse_event_line("[stderr] hi").is_none());
+        assert!(parse_event_line("some stderr text").is_none());
         assert!(parse_event_line("{broken").is_none());
     }
 

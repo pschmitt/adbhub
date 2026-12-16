@@ -2,13 +2,18 @@ use std::path::Path;
 use std::process::Stdio;
 
 use anyhow::{Context, Result};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::{OnceCell, mpsc};
 
 mod events;
+mod split;
 
 pub use events::{Plan, parse_event_line};
+use split::LineSplitter;
+pub use split::{FINAL_PREFIX, PROGRESS_PREFIX};
 
 #[derive(Debug, Clone, Copy)]
 pub enum DeclaroidAction {
@@ -29,6 +34,33 @@ pub async fn supports_json(bin: &str) -> bool {
             }
         })
         .await
+}
+
+/// How long a child may stay quiet before its unterminated output is shown.
+const PARTIAL_FLUSH: Duration = Duration::from_millis(150);
+
+/// Reads raw bytes (not lines) so `\r` progress updates survive, and sends the
+/// terminal-style lines to `tx`. Stdout and stderr share one format: no prefix.
+async fn forward<R: AsyncRead + Unpin>(mut rd: R, tx: mpsc::Sender<String>) {
+    let mut splitter = LineSplitter::default();
+    let mut buf = [0u8; 8192];
+    loop {
+        let outs = match tokio::time::timeout(PARTIAL_FLUSH, rd.read(&mut buf)).await {
+            Ok(Ok(n)) if n > 0 => splitter.push(&buf[..n]),
+            Ok(_) => {
+                for o in splitter.finish() {
+                    let _ = tx.send(o.to_wire()).await;
+                }
+                return;
+            }
+            Err(_) => splitter.flush(),
+        };
+        for o in outs {
+            if tx.send(o.to_wire()).await.is_err() {
+                return;
+            }
+        }
+    }
 }
 
 /// Spawn `declaroid` for `serial` and stream stdout/stderr lines over an mpsc channel.
@@ -81,27 +113,10 @@ pub fn spawn_declaroid(
     let (tx, rx) = mpsc::channel(128);
 
     if let Some(out) = stdout {
-        let tx_out = tx.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(out).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if tx_out.send(line).await.is_err() {
-                    break;
-                }
-            }
-        });
+        tokio::spawn(forward(out, tx.clone()));
     }
-
     if let Some(err) = stderr {
-        let tx_err = tx.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(err).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if tx_err.send(format!("[stderr] {line}")).await.is_err() {
-                    break;
-                }
-            }
-        });
+        tokio::spawn(forward(err, tx.clone()));
     }
 
     tokio::spawn(async move {

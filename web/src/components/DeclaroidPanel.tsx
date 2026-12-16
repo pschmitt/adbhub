@@ -1,6 +1,7 @@
 import type { ComponentChildren, JSX } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { AnsiText } from "../ansi";
+import { AnsiSpans } from "../AnsiText";
+import { type AnsiSpan, parseAnsi, stripAnsi } from "../ansi";
 import "./DeclaroidPanel.css";
 
 /* ---- declaroid --json events (see declaroid docs/commands.md) ---- */
@@ -41,6 +42,117 @@ interface Props {
   deviceId: string;
   deviceLabel: string;
   online: boolean;
+}
+
+const ICONS = {
+  refresh: <path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5" />,
+  play: <path d="m7 4 13 8-13 8z" />,
+  shield: (
+    <>
+      <path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z" />
+      <path d="M12 8v5M12 16.5v.01" />
+    </>
+  ),
+  apps: (
+    <>
+      <rect x="4" y="4" width="7" height="7" rx="1.5" />
+      <rect x="13" y="4" width="7" height="7" rx="1.5" />
+      <rect x="4" y="13" width="7" height="7" rx="1.5" />
+      <rect x="13" y="13" width="7" height="7" rx="1.5" />
+    </>
+  ),
+  chip: (
+    <>
+      <rect x="6" y="6" width="12" height="12" rx="2" />
+      <rect x="9.5" y="9.5" width="5" height="5" rx="0.5" />
+      <path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4" />
+    </>
+  ),
+  key: (
+    <>
+      <circle cx="7.5" cy="15.5" r="4.5" />
+      <path d="m10.7 12.3 9.3-9.3M16 7l3 3M18 5l2 2" />
+    </>
+  ),
+} as const;
+
+function DpIcon({ name, size = 16 }: { name: keyof typeof ICONS; size?: number }): JSX.Element {
+  return (
+    <svg
+      class="dp-ico"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      {ICONS[name]}
+    </svg>
+  );
+}
+
+/** One displayed log line; progress lines are updated in place. */
+interface LogLine {
+  id: number;
+  text: string;
+  spans: AnsiSpan[];
+  level?: "err" | "wrn";
+}
+
+interface Issue {
+  id: number;
+  level: "err" | "wrn";
+  text: string;
+}
+
+const MAX_LOG_LINES = 3000;
+const LEVEL_RE = /^\s*(?:\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?\s+)?(ERR(?:OR)?|WRN|WARN(?:ING)?)\b/i;
+
+/** Level of a text line from its (ANSI stripped) tag; structured events pass theirs explicitly. */
+function detectLevel(plain: string): LogLine["level"] {
+  const m = LEVEL_RE.exec(plain);
+  if (!m) return undefined;
+  return m[1].toUpperCase().startsWith("E") ? "err" : "wrn";
+}
+
+/** The issues worth showing for a failed run: errors, plus warnings when there are few. */
+function pickIssues(lines: LogLine[], fromId: number): Issue[] {
+  const mine = lines.filter((l) => l.id >= fromId && l.level);
+  const toIssue = (l: LogLine): Issue => ({ id: l.id, level: l.level!, text: stripAnsi(l.text).trim() });
+  const errs = mine.filter((l) => l.level === "err");
+  const wrns = mine.filter((l) => l.level === "wrn");
+  const pick = errs.length === 0 || errs.length + wrns.length <= 6 ? mine : errs;
+  return pick.map(toIssue);
+}
+
+/** Collapsed failure banner: first problem and a count, the full list on expand. */
+function IssueBanner({ issues, onJump }: { issues: Issue[]; onJump: (id: number) => void }): JSX.Element {
+  const errs = issues.filter((i) => i.level === "err").length;
+  const wrns = issues.length - errs;
+  const count = [errs && `${errs} error${errs === 1 ? "" : "s"}`, wrns && `${wrns} warning${wrns === 1 ? "" : "s"}`]
+    .filter(Boolean)
+    .join(", ");
+  return (
+    <details class="dp-error dp-issues">
+      <summary>
+        <span class="dp-issues-first">{issues[0].text}</span>
+        <span class="dp-issues-count">{count}</span>
+      </summary>
+      <ul>
+        {issues.map((i) => (
+          <li key={i.id}>
+            <button type="button" class={`dp-issue dp-issue-${i.level}`} title="Show in log" onClick={() => onJump(i.id)}>
+              {i.text}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
 }
 
 /** Reads an SSE response line by line; `onData` gets each `data:` payload. */
@@ -263,17 +375,81 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
   const [full, setFull] = useState(false);
   const [confirm, setConfirm] = useState<Confirm>(null);
   const [logOpen, setLogOpen] = useState(false);
-  const [log, setLog] = useState("");
+  const [, setRev] = useState(0);
+  const [issues, setIssues] = useState<Issue[]>([]);
+  const [highlight, setHighlight] = useState<number | null>(null);
+  const [stick, setStick] = useState(true);
   const [textMode, setTextMode] = useState(false);
   const [planned, setPlanned] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
-  const logRef = useRef<HTMLPreElement | null>(null);
+  const logRef = useRef<HTMLDivElement | null>(null);
+  const linesRef = useRef<LogLine[]>([]);
+  const nextId = useRef(0);
+  const runStart = useRef(0);
+  const stickRef = useRef(true);
+  const bumpTimer = useRef<number | null>(null);
 
   const id = encodeURIComponent(deviceId);
   const busy = phase !== "idle";
 
-  const appendLog = (text: string) => setLog((prev) => prev + text + "\n");
+  /** Re-render the log at most every 40 ms, however fast progress lines come in. */
+  const bump = () => {
+    if (bumpTimer.current !== null) return;
+    bumpTimer.current = window.setTimeout(() => {
+      bumpTimer.current = null;
+      setRev((r) => r + 1);
+    }, 40);
+  };
+
+  const setLine = (line: LogLine, text: string, level?: LogLine["level"]) => {
+    line.text = text;
+    line.spans = parseAnsi(text);
+    line.level = level ?? detectLevel(stripAnsi(text));
+  };
+
+  const appendLog = (text: string, level?: LogLine["level"]): LogLine => {
+    const line = { id: nextId.current++, text: "", spans: [] } as LogLine;
+    setLine(line, text, level);
+    const lines = linesRef.current;
+    lines.push(line);
+    if (lines.length > MAX_LOG_LINES) lines.splice(0, lines.length - MAX_LOG_LINES);
+    bump();
+    return line;
+  };
+
+  const clearLog = () => {
+    linesRef.current = [];
+    stickRef.current = true;
+    setStick(true);
+    bump();
+  };
+
+  const jumpTo = (lineId: number) => {
+    setLogOpen(true);
+    stickRef.current = false;
+    setStick(false);
+    setHighlight(lineId);
+    window.setTimeout(() => {
+      logRef.current?.querySelector(`[data-lid="${lineId}"]`)?.scrollIntoView({ block: "center" });
+    }, 30);
+    window.setTimeout(() => setHighlight((h) => (h === lineId ? null : h)), 3000);
+  };
+
+  const toLatest = () => {
+    stickRef.current = true;
+    setStick(true);
+    const el = logRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  };
+
+  const onLogScroll = () => {
+    const el = logRef.current;
+    if (!el) return;
+    const at = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+    stickRef.current = at;
+    setStick(at);
+  };
 
   const onEvent = (ev: Ev) => {
     switch (ev.event) {
@@ -316,12 +492,12 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
             };
             return { ...prev, [ev.package]: { ...cur, step } };
           });
-          if (ev.status === "error") appendLog(`ERR ${ev.label ?? ev.package}: ${ev.message || "failed"}`);
+          if (ev.status === "error") appendLog(`ERR ${ev.label ?? ev.package}: ${ev.message || "failed"}`, "err");
         }
         break;
       case "log": {
         const tag = ev.level === "error" ? "ERR" : ev.level === "warn" ? "WRN" : "INF";
-        appendLog(`${tag} ${ev.message ?? ""}`);
+        appendLog(`${tag} ${ev.message ?? ""}`, ev.level === "error" ? "err" : ev.level === "warn" ? "wrn" : undefined);
         break;
       }
       default:
@@ -332,23 +508,10 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
   /** One declaroid SSE run. Resolves true if it exited with status 0. */
   const stream = async (url: string, method: string, signal: AbortSignal): Promise<boolean> => {
     let ok = true;
-    const res = await fetch(url, { method, signal });
-    await readSse(res, signal, (payload) => {
-      if (payload.startsWith("__MODE__:")) {
-        if (payload === "__MODE__:text") setTextMode(true);
-        return;
-      }
-      if (payload.startsWith("__EXIT__:")) {
-        const code = payload.slice(9);
-        if (code !== "0") ok = false;
-        appendLog(`[exit ${code}]`);
-        return;
-      }
-      if (payload.startsWith("__ERROR__:")) {
-        ok = false;
-        appendLog(payload.slice(10));
-        return;
-      }
+    // The in-place updating progress line of this stream, if one is showing.
+    let prog: LogLine | null = null;
+    const plain = (payload: string) => {
+      prog = null;
       if (payload.startsWith("{")) {
         try {
           onEvent(JSON.parse(payload) as Ev);
@@ -358,6 +521,47 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
         }
       }
       appendLog(payload);
+    };
+    const res = await fetch(url, { method, signal });
+    await readSse(res, signal, (payload) => {
+      if (payload.startsWith("__MODE__:")) {
+        if (payload === "__MODE__:text") setTextMode(true);
+        return;
+      }
+      if (payload.startsWith("__EXIT__:")) {
+        const code = payload.slice(9);
+        if (code !== "0") ok = false;
+        prog = null;
+        appendLog(`[exit ${code}]`, code !== "0" ? "err" : undefined);
+        return;
+      }
+      if (payload.startsWith("__ERROR__:")) {
+        ok = false;
+        prog = null;
+        appendLog(payload.slice(10), "err");
+        return;
+      }
+      if (payload.startsWith("__PROGRESS__:")) {
+        const text = payload.slice(13);
+        if (prog) {
+          setLine(prog, text);
+          bump();
+        } else prog = appendLog(text);
+        return;
+      }
+      if (payload.startsWith("__FINAL__:")) {
+        const text = payload.slice(10);
+        if (prog && !text.startsWith("{")) {
+          setLine(prog, text);
+          bump();
+          prog = null;
+          return;
+        }
+        if (prog) linesRef.current = linesRef.current.filter((l) => l !== prog);
+        plain(text);
+        return;
+      }
+      plain(payload);
     });
     return ok;
   };
@@ -368,23 +572,33 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
     abortRef.current = ctl;
     setPhase(next);
     setError(null);
+    setIssues([]);
+    runStart.current = nextId.current;
     return ctl.signal;
+  };
+
+  /** Shows the errors of the run that just ended (structured events first, tagged text lines too). */
+  const reportFailure = (what: string) => {
+    const found = pickIssues(linesRef.current, runStart.current);
+    setIssues(found);
+    if (found.length === 0) setError(`${what} reported errors, see the log`);
   };
 
   const refreshPlan = async (keepLog = false) => {
     const signal = begin("planning");
-    if (!keepLog) setLog("");
+    if (!keepLog) clearLog();
     setTextMode(false);
     setApps({});
     setModules({});
     setGrants({});
     try {
       const q = `json=true&full=${full}`;
-      await Promise.all([
+      const oks = await Promise.all([
         stream(`/api/devices/${id}/declaroid/diff?${q}`, "GET", signal),
         stream(`/api/devices/${id}/declaroid/modules?json=true`, "GET", signal),
       ]);
       setPlanned(true);
+      if (!signal.aborted && oks.includes(false)) reportFailure("declaroid diff");
     } catch (err) {
       if (!signal.aborted) setError(String(err instanceof Error ? err.message : err));
     } finally {
@@ -395,7 +609,7 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
   const applyNow = async (enforce: boolean) => {
     setConfirm(null);
     const signal = begin("applying");
-    setLog("");
+    clearLog();
     setLogOpen(true);
     setTextMode(false);
     // Rows keep their diff state; steps then update them live.
@@ -410,7 +624,7 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
     }
     if (signal.aborted) return;
     setPhase("idle");
-    if (!ok) setError("declaroid apply reported errors, see the log");
+    if (!ok) reportFailure("declaroid apply");
     else await refreshPlan(true);
   };
 
@@ -423,8 +637,8 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
 
   useEffect(() => {
     const el = logRef.current;
-    if (el && logOpen) el.scrollTop = el.scrollHeight;
-  }, [log, logOpen]);
+    if (el && logOpen && stickRef.current) el.scrollTop = el.scrollHeight;
+  });
 
   const groups = useMemo(() => {
     const rows = Object.values(apps).sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
@@ -455,22 +669,34 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
   return (
     <div class="dp">
       <div class="dp-toolbar">
-        <button class="btn" disabled={busy || !online} onClick={() => void refreshPlan()}>
-          {phase === "planning" ? <span class="dp-spin" /> : null}
-          Refresh plan
-        </button>
         <label class="dp-check">
           <input type="checkbox" checked={full} disabled={busy} onChange={(e) => setFull(e.currentTarget.checked)} />
           <span>Include other apps</span>
         </label>
-        <span class="dp-spacer" />
-        <button class="btn primary" disabled={busy || !online} onClick={() => setConfirm("apply")}>
-          {phase === "applying" ? <span class="dp-spin" /> : null}
-          Apply{pending > 0 ? ` (${pending})` : ""}
-        </button>
-        <button class="btn dp-danger-btn" disabled={busy || !online} onClick={() => setConfirm("enforce")}>
-          Apply with enforce
-        </button>
+        <div class="dp-actions">
+          <button
+            class="btn icon-only"
+            title="Refresh plan"
+            aria-label="Refresh plan"
+            disabled={busy || !online}
+            onClick={() => void refreshPlan()}
+          >
+            {phase === "planning" ? <span class="dp-spin" /> : <DpIcon name="refresh" />}
+          </button>
+          <button class="btn primary" disabled={busy || !online} onClick={() => setConfirm("apply")}>
+            {phase === "applying" ? <span class="dp-spin" /> : <DpIcon name="play" />}
+            Apply{pending > 0 ? ` (${pending})` : ""}
+          </button>
+          <button
+            class="btn dp-danger-btn"
+            title="Apply and remove everything that is not in the config"
+            disabled={busy || !online}
+            onClick={() => setConfirm("enforce")}
+          >
+            <DpIcon name="shield" />
+            Apply with enforce
+          </button>
+        </div>
       </div>
 
       <div class="dp-chips">
@@ -488,6 +714,57 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
         {busy && <span class="dp-chip dp-running"><span class="dp-spin" /> {phase === "applying" ? "Applying" : "Planning"} {deviceLabel}</span>}
       </div>
 
+      {issues.length > 0 && <IssueBanner issues={issues} onJump={jumpTo} />}
+      {error && <div class="dp-error">{error}</div>}
+      {textMode && (
+        <div class="dp-note">
+          The installed declaroid has no structured output yet; showing its plain log instead. Update declaroid for the
+          native view.
+        </div>
+      )}
+      {!online && <div class="dp-note">This device is offline.</div>}
+
+      <div class="dp-body">
+        {!hasRows && !busy && planned && !textMode && <div class="dp-empty">Nothing to show: the device matches its config.</div>}
+        {!hasRows && !busy && !planned && online && <div class="dp-empty">No plan yet. Press Refresh plan.</div>}
+
+        {groups.total > 0 && (
+          <details class="dp-section dp-apps" open>
+            <summary>
+              <DpIcon name="apps" />
+              Apps<span class="dp-count">{groups.total}</span>
+            </summary>
+            <div class="dp-apps-inner">
+              <Section title="To install" kind="install" rows={groups.install} deviceId={deviceId} open />
+              <Section title="To update" kind="update" rows={groups.update} deviceId={deviceId} open />
+              <Section title="To remove" kind="remove" rows={groups.remove} deviceId={deviceId} open />
+              <Section
+                title="Not in the config"
+                kind="extra"
+                rows={groups.extra}
+                deviceId={deviceId}
+                hint="removed by Apply with enforce"
+              />
+              <Section
+                title="Unchanged"
+                kind="keep"
+                rows={groups.keep}
+                deviceId={deviceId}
+                open={pending === 0 && groups.total < 12}
+              />
+            </div>
+          </details>
+        )}
+
+        {moduleRows.length > 0 && (
+          <span class={`dp-chip ${moduleDrift > 0 ? "dp-extra" : "dp-keep"}`}>
+            Modules <b>{moduleRows.length}</b>
+          </span>
+        )}
+        {busy && <span class="dp-chip dp-running"><span class="dp-spin" /> {phase === "applying" ? "Applying" : "Planning"} {deviceLabel}</span>}
+      </div>
+
+      {issues.length > 0 && <IssueBanner issues={issues} onJump={jumpTo} />}
       {error && <div class="dp-error">{error}</div>}
       {textMode && (
         <div class="dp-note">
@@ -516,7 +793,7 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
         {moduleRows.length > 0 && (
           <details class="dp-section" open={moduleDrift > 0}>
             <summary>
-              <span class="dp-dot dp-update" />
+              <DpIcon name="chip" />
               Root modules<span class="dp-count">{moduleRows.length}</span>
             </summary>
             <ul class="dp-list">
@@ -548,7 +825,7 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
         {grantRows.length > 0 && (
           <details class="dp-section" open={grantRows.some((g) => g.state !== "granted")}>
             <summary>
-              <span class="dp-dot dp-keep" />
+              <DpIcon name="key" />
               Root grants<span class="dp-count">{grantRows.length}</span>
             </summary>
             <ul class="dp-list">
@@ -573,9 +850,26 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
 
       <details class="dp-log" open={logOpen} onToggle={(e) => setLogOpen((e.currentTarget as HTMLDetailsElement).open)}>
         <summary>Log</summary>
-        <pre class="term-box dp-logbox" ref={logRef}>
-          {log ? <AnsiText text={log} /> : "No output yet."}
-        </pre>
+        <div class="dp-logwrap">
+          <div class="term-box dp-logbox" ref={logRef} onScroll={onLogScroll}>
+            {linesRef.current.length === 0
+              ? "No output yet."
+              : linesRef.current.map((l) => (
+                  <div
+                    key={l.id}
+                    data-lid={l.id}
+                    class={`dp-ll${l.level ? ` dp-ll-${l.level}` : ""}${highlight === l.id ? " dp-ll-hl" : ""}`}
+                  >
+                    <AnsiSpans spans={l.spans} />
+                  </div>
+                ))}
+          </div>
+          {!stick && (
+            <button type="button" class="dp-jump" onClick={toLatest}>
+              Jump to latest
+            </button>
+          )}
+        </div>
       </details>
 
       {confirm && (
