@@ -82,7 +82,7 @@ for shells and setups where the dynamic one does not fit.
 
 The device list is on the left (rows grouped into `LOCAL` and one `VIA <node>`
 section per node, a lock on `confirm` devices), tabs on the right: **Screen**,
-**Shell** and **Info**. It reads the hub, or the local socket on a node, refreshes
+**Shell**, **Logcat** and **Info**. It reads the hub, or the local socket on a node, refreshes
 every five seconds and follows `--color` and `--icons`. Every device is reached
 through this host's adb server, resolved like `adbhub connect` (local USB or tcp, or
 the node's relay), so the hub and a node behave alike. A `confirm.connect` device
@@ -94,6 +94,7 @@ In the list:
 - `enter`: show the device's screen in the Screen tab and focus it
 - `s`: open an embedded shell in the Shell tab and focus it; `S`: a full-screen
   `adb shell` (the TUI steps aside, as a fallback for odd terminals)
+- `l`: the device log in the Logcat tab, focused (keys in [Logcat](logcat.md#tui))
 - `v`: an external scrcpy window (`adbhub scrcpy`); `c`: `adbhub connect`
 - `n`: the [network scan](scan.md) view (`★N` marks new devices found by background
   scans). There: `←` `→` pick the host, `enter` or `s` scans, `c` connects, `p` pairs
@@ -118,6 +119,7 @@ In a focused pane, `Ctrl-]` (or `F12`) goes back to the list. `F10` (any tab) an
 - **Shell**: `adb shell` in a PTY, drawn by a VT100 emulator, with all keys
   forwarded, resizing and `Shift-PgUp` / `Shift-PgDn` scrollback. One shell is kept
   per device while the TUI runs.
+- **Logcat**: the live device log with search and filters, see [Logcat](logcat.md#tui).
 - **Info**: the device's fields.
 
 Real-time video (scrcpy's H.264 stream) is not used yet; the screen is a stream of
