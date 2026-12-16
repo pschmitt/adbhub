@@ -184,6 +184,23 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// `threadtime` style text, one line per line of the message.
+    pub fn to_text(&self) -> String {
+        let head = format!(
+            "{} {:>5} {:>5} {} {}: ",
+            self.ts.display(),
+            self.pid,
+            self.tid,
+            self.level,
+            self.tag
+        );
+        self.msg
+            .split('\n')
+            .map(|l| format!("{head}{l}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     /// Whether this record belongs to a crash or ANR report.
     pub fn is_crash(level: Level, tag: &str, msg: &str) -> bool {
         (tag == "AndroidRuntime" && level >= Level::E)
@@ -233,6 +250,34 @@ mod tests {
             ..Stamp::default()
         };
         assert_eq!(l.shifted_ms(86_400_000).month, 3);
+    }
+
+    #[test]
+    fn text_has_one_header_per_line() {
+        let e = Entry {
+            seq: 1,
+            ts: Stamp {
+                year: 2026,
+                month: 12,
+                day: 16,
+                hour: 1,
+                min: 2,
+                sec: 3,
+                ms: 4,
+            },
+            pid: 7,
+            tid: 8,
+            uid: None,
+            level: Level::W,
+            tag: "T".into(),
+            msg: "a\nb".into(),
+            pkg: None,
+            crash: false,
+        };
+        assert_eq!(
+            e.to_text(),
+            "2026-12-16 01:02:03.004     7     8 W T: a\n2026-12-16 01:02:03.004     7     8 W T: b"
+        );
     }
 
     #[test]

@@ -35,6 +35,7 @@ mod apps_admin;
 mod device_info;
 mod files;
 mod glance;
+mod logcat;
 mod notifications;
 mod scan;
 
@@ -251,6 +252,13 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/api/devices/{id}/info", get(device_info::device_info))
         .route("/api/devices/{id}/glance", get(glance::device_glance))
+        .route("/api/devices/{id}/logcat", get(logcat::stream))
+        .route("/api/devices/{id}/logcat/download", get(logcat::download))
+        .route("/api/devices/{id}/logcat/clear", post(logcat::clear))
+        .route(
+            "/api/devices/{id}/logcat/foreground",
+            get(logcat::foreground),
+        )
         .route("/api/devices/{id}/files", get(files::list))
         .route("/api/devices/{id}/files/roots", get(files::roots))
         .route("/api/devices/{id}/files/download", get(files::download))
