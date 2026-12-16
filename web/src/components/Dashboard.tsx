@@ -200,6 +200,17 @@ function useLoop(fn: () => Promise<void>, every: number, delay: number, enabled:
 }
 
 type Shot = { url: string | null; off: boolean };
+/** The hub's stored last screen-on picture, shown grayed out while the screen is off. */
+type LastShot = { url: string; at: number };
+
+/** "just now", "5 min ago", "3 h ago", "2 d ago". */
+function ago(at: number, now: number): string {
+  const s = Math.max(0, Math.round(now / 1000 - at));
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return `${Math.floor(s / 86400)} d ago`;
+}
 
 function BatteryChip({ glance }: { glance: Glance }) {
   if (glance.battery_level === undefined) return null;
@@ -260,6 +271,9 @@ function DeviceCard({
   const [glance, setGlance] = useState<Glance>({});
   const [shot, setShot] = useState<Shot>({ url: null, off: false });
   const [loaded, setLoaded] = useState(false);
+  const [last, setLast] = useState<LastShot | null>(null);
+  const lastRef = useRef<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
   const [showAdb, setShowAdb] = useState(false);
   const urlRef = useRef<string | null>(null);
   const alive = useRef(true);
@@ -285,8 +299,38 @@ function DeviceCard({
     return () => {
       alive.current = false;
       if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+      if (lastRef.current) URL.revokeObjectURL(lastRef.current);
     };
   }, []);
+
+  // The stored picture comes from the hub's disk: no device access.
+  const loadLast = async () => {
+    const stored = await fetch(`/api/devices/${id}/lastshot`);
+    if (!stored.ok || !alive.current) return;
+    const at = Number(stored.headers.get("x-shot-at"));
+    const url = URL.createObjectURL(await stored.blob());
+    if (!alive.current) {
+      URL.revokeObjectURL(url);
+      return;
+    }
+    const old = lastRef.current;
+    lastRef.current = url;
+    setNow(Date.now());
+    setLast({ url, at: Number.isFinite(at) && at > 0 ? at : 0 });
+    if (old) window.setTimeout(() => URL.revokeObjectURL(old), 1000);
+  };
+
+  // An offline card shows the stored picture too.
+  useEffect(() => {
+    if (!device.online) void loadLast();
+  }, [device.online, device.id]);
+
+  // The age label of the last picture ticks along.
+  useEffect(() => {
+    if (!last) return;
+    const t = window.setInterval(() => setNow(Date.now()), 30000);
+    return () => window.clearInterval(t);
+  }, [last]);
 
   // A device that went offline drops its stale picture.
   useEffect(() => {
@@ -315,6 +359,7 @@ function DeviceCard({
       if (!alive.current) return;
       if (res.status === 409) {
         setShot((s) => ({ ...s, off: true }));
+        await loadLast();
         return;
       }
       if (!res.ok) return;
@@ -368,11 +413,28 @@ function DeviceCard({
         title={device.online ? `Open the screen of ${device.label}` : `${device.label} is offline`}
         onClick={() => onOpen(device.id, "screen")}
       >
-        {!device.online ? (
+        {!device.online && last ? (
+          <div class="dash-ph dash-last">
+            <img class="dash-img loaded dash-img-off" src={last.url} alt={`Last screen of ${device.label}`} />
+            <div class="dash-ph-msg dash-last-msg">
+              <Icon name="offline" size={22} />
+              <span>Offline{last.at > 0 ? ` \u00b7 last seen ${ago(last.at, now)}` : ""}</span>
+            </div>
+          </div>
+        ) : !device.online ? (
           <Placeholder device={device}>
             <Icon name="offline" size={22} />
             <span>{device.state === "offline" ? "Offline" : device.state}</span>
           </Placeholder>
+        ) : shot.off && last ? (
+          <div class="dash-ph dash-last">
+            <img class="dash-img loaded dash-img-off" src={last.url} alt={`Last screen of ${device.label}`} />
+            <div class="dash-ph-msg dash-last-msg">
+              <Icon name="moon" size={22} />
+              <span>Screen off</span>
+              {last.at > 0 && <small>Last seen {ago(last.at, now)}</small>}
+            </div>
+          </div>
         ) : shot.off ? (
           <Placeholder device={device}>
             <Icon name="moon" size={22} />

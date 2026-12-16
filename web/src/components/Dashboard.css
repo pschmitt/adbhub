@@ -466,3 +466,20 @@
 .dash-badges {
   right: 46px;
 }
+
+/* Screen off with a stored picture: the last screen-on shot, dimmed and gray,
+   under the usual moon and "Screen off" message. Same 4:3 frame as the rest. */
+.dash-img-off {
+  filter: grayscale(1) brightness(0.45);
+}
+
+.dash-last-msg {
+  color: #fff;
+  text-shadow: 0 1px 4px rgb(0 0 0 / 0.7);
+}
+
+.dash-last-msg small {
+  font-size: 0.72rem;
+  font-weight: 400;
+  opacity: 0.85;
+}

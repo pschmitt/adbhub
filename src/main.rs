@@ -12,6 +12,7 @@ mod hidden;
 mod imgout;
 mod keepawake;
 mod keycodes;
+mod lastshot;
 mod logcat;
 mod matching;
 mod mdns;

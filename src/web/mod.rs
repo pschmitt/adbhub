@@ -263,6 +263,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/devices/{id}/screenshot",
             get(glance::device_screenshot),
         )
+        .route("/api/devices/{id}/lastshot", get(glance::device_lastshot))
         .route("/api/devices/{id}/lock-state", get(device_lock_state))
         .route("/api/devices/{id}/unlock", post(unlock_device))
         .route("/api/devices/{id}/key", post(press_keys))
@@ -506,6 +507,8 @@ async fn disconnect_device(State(state): State<Arc<AppState>>, Path(id): Path<St
         Ok(a) => a,
         Err(resp) => return resp,
     };
+    // Last will: one more picture while the connection still works.
+    glance::capture_last_will(&state, &dev, &id).await;
     match adb.disconnect(&dev.serial).await {
         Ok(msg) => {
             let _ = state.registry.refresh_once().await;

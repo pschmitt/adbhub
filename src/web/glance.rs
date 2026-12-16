@@ -290,8 +290,9 @@ pub async fn device_screenshot(
     let tv = super::view_of(&state, &id)
         .await
         .is_some_and(|d| d.form_factor == "tv");
+    let mut awake = None;
     if !full || tv {
-        let awake = shell_glance(&state, &dev).await.and_then(|g| g.screen_on);
+        awake = shell_glance(&state, &dev).await.and_then(|g| g.screen_on);
         if awake == Some(false) || (tv && awake.is_none()) {
             return (
                 StatusCode::CONFLICT,
@@ -332,6 +333,18 @@ pub async fn device_screenshot(
         );
     }
     let raw = shot.png;
+    // Keep the last picture taken with the screen on, for when it goes off.
+    if awake == Some(true) {
+        let (raw, dir, key) = (raw.clone(), state.config.cache_dir.clone(), id.clone());
+        tokio::task::spawn_blocking(move || {
+            let stored = downscale(&raw, MAX_SIDE, true)
+                .map_err(std::io::Error::other)
+                .and_then(|jpeg| crate::lastshot::save_if_on(&dir, &key, awake, &jpeg));
+            if let Err(err) = stored {
+                tracing::debug!("could not keep the last screenshot of {key}: {err}");
+            }
+        });
+    }
     let scaled = tokio::task::spawn_blocking(move || downscale(&raw, side, jpeg)).await;
     match scaled {
         Ok(Ok(png)) => {
@@ -350,6 +363,59 @@ pub async fn device_screenshot(
         }
         Ok(Err(err)) => fail(StatusCode::BAD_GATEWAY, format!("bad screenshot: {err}")),
         Err(err) => fail(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    }
+}
+
+/// Best effort, before the hub disconnects a device: keep one more picture if
+/// the screen is on. Short timeouts; never wakes the device (a screen that is
+/// off or unknown is skipped).
+pub async fn capture_last_will(state: &AppState, dev: &AdbDevice, id: &str) {
+    const LAST_WILL: Duration = Duration::from_secs(5);
+    let work = async {
+        let g = shell_glance(state, dev).await?;
+        if g.screen_on != Some(true) {
+            return None;
+        }
+        let shot = screenshot::capture(
+            state.registry.adb_for(dev),
+            &dev.serial,
+            Mode::Screencap,
+            None,
+        )
+        .await
+        .ok()?;
+        let jpeg = tokio::task::spawn_blocking(move || downscale(&shot.png, MAX_SIDE, true))
+            .await
+            .ok()?
+            .ok()?;
+        crate::lastshot::save_final_if_on(&state.config.cache_dir, id, g.screen_on, &jpeg).ok()
+    };
+    let _ = tokio::time::timeout(LAST_WILL, work).await;
+}
+
+/// `GET /api/devices/{id}/lastshot`: the last screenshot taken while the
+/// screen was on (JPEG), with its Unix time in `X-Shot-At`; 404 when there is
+/// none. Read from disk: it never touches the device.
+pub async fn device_lastshot(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let dir = state.config.cache_dir.clone();
+    let found = tokio::task::spawn_blocking(move || crate::lastshot::load(&dir, &id))
+        .await
+        .ok()
+        .flatten();
+    match found {
+        Some((jpeg, at)) => (
+            [
+                (header::CONTENT_TYPE, "image/jpeg".to_owned()),
+                (header::CACHE_CONTROL, "private, no-cache".to_owned()),
+                (header::HeaderName::from_static("x-shot-at"), at.to_string()),
+            ],
+            jpeg,
+        )
+            .into_response(),
+        None => fail(StatusCode::NOT_FOUND, "no earlier screenshot".into()),
     }
 }
 
