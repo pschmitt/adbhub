@@ -134,7 +134,10 @@
 .scan-head,
 .scan-row {
   display: grid;
-  grid-template-columns: 11.5rem minmax(0, 1fr) 8.5rem 9.5rem auto;
+  /* Fixed widths only: the head and each row are separate grids, so an `auto`
+     column (the actions, empty in the head) would size differently in each and
+     shift the head off its columns. */
+  grid-template-columns: 11.5rem minmax(0, 1fr) 8.5rem 9.5rem 11.5rem;
   align-items: center;
   gap: 12px;
   padding: 8px 12px;
