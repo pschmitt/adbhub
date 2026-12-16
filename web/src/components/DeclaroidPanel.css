@@ -248,10 +248,17 @@
 }
 
 .dp-src {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   flex: none;
   padding: 0 6px;
   border: 1px solid var(--border);
   border-radius: 999px;
+}
+
+.dp-src-ico {
+  flex: none;
 }
 
 .dp-ver {

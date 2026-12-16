@@ -93,6 +93,83 @@ function AppIcon({ src, label }: { src: string | null; label: string }): JSX.Ele
   return <img class="dp-icon" src={src} alt="" loading="lazy" onError={() => setFailed(true)} />;
 }
 
+/* Monochrome in-house glyphs (24x24, currentColor) per declaroid store. */
+const SOURCE_INFO: Record<string, { name: string; short: string; paths: JSX.Element }> = {
+  gplay: {
+    name: "Google Play",
+    short: "Play",
+    paths: <path d="M6 3.5v17l14-8.5z" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />,
+  },
+  fdroid: {
+    name: "F-Droid",
+    short: "F-Droid",
+    paths: (
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M5 11a7 7 0 0 1 14 0z" />
+        <path d="M8 5 6.5 3M16 5l1.5-2" />
+        <rect x="5" y="12" width="14" height="8" rx="2" />
+        <path d="M12 12v8M9 16h6" />
+      </g>
+    ),
+  },
+  izzyondroid: {
+    name: "IzzyOnDroid",
+    short: "Izzy",
+    paths: (
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M5 11a7 7 0 0 1 14 0z" />
+        <path d="M8 5 6.5 3M16 5l1.5-2" />
+        <path d="M9 14h6M12 14v6M9 20h6" />
+      </g>
+    ),
+  },
+  github: {
+    name: "GitHub",
+    short: "GitHub",
+    paths: (
+      <path
+        fill="currentColor"
+        d="M12 2.5a9.5 9.5 0 0 0-3 18.5c.5.1.7-.2.7-.5v-1.7c-2.7.6-3.3-1.3-3.3-1.3-.4-1.1-1.1-1.4-1.1-1.4-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.5 2.3 1.1 2.8.8.1-.6.3-1.1.6-1.3-2.1-.2-4.4-1.1-4.4-4.7 0-1 .4-1.9 1-2.5-.1-.3-.4-1.2.1-2.5 0 0 .8-.3 2.6 1a9 9 0 0 1 4.8 0c1.8-1.2 2.6-1 2.6-1 .5 1.3.2 2.2.1 2.5.6.6 1 1.5 1 2.5 0 3.6-2.2 4.4-4.4 4.7.3.3.7.9.7 1.8V20.5c0 .3.2.6.7.5A9.5 9.5 0 0 0 12 2.5z"
+      />
+    ),
+  },
+  url: {
+    name: "Direct URL",
+    short: "URL",
+    paths: (
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M10 14a4 4 0 0 0 5.700 0l3-3a4 4 0 0 0-5.700-5.700l-1 1" />
+        <path d="M14 10a4 4 0 0 0-5.700 0l-3 3a4 4 0 0 0 5.700 5.700l1-1" />
+      </g>
+    ),
+  },
+  local: {
+    name: "Local APK file",
+    short: "Local",
+    paths: (
+      <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+        <path d="M14 3v5h5" />
+      </g>
+    ),
+  },
+};
+
+function SourceChip({ source }: { source: string }): JSX.Element {
+  const info = SOURCE_INFO[source.toLowerCase()];
+  const name = info?.name ?? source;
+  return (
+    <span class="dp-src" title={name}>
+      {info && (
+        <svg class="dp-src-ico" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
+          {info.paths}
+        </svg>
+      )}
+      {info?.short ?? source}
+    </span>
+  );
+}
+
 function Badge({ kind, children }: { kind: string; children: ComponentChildren }): JSX.Element {
   return <span class={`dp-badge dp-${kind}`}>{children}</span>;
 }
@@ -143,7 +220,7 @@ function AppLine({ row, deviceId }: { row: AppRow; deviceId: string }): JSX.Elem
         <div class="dp-name">{row.label}</div>
         <div class="dp-sub">
           <span class="dp-pkg">{row.package}</span>
-          {row.source && row.source !== "?" && <span class="dp-src">{row.source}</span>}
+          {row.source && row.source !== "?" && <SourceChip source={row.source} />}
         </div>
       </div>
       <div class="dp-ver">{versionText(row)}</div>
