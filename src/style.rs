@@ -32,6 +32,10 @@ pub enum Paint {
     Yellow,
     Cyan,
     Blue,
+    Magenta,
+    /// Bold magenta: fatal log lines.
+    BoldMagenta,
+    Gray,
     Bold,
     Dim,
 }
@@ -44,6 +48,9 @@ impl Paint {
             Self::Yellow => "33",
             Self::Blue => "34",
             Self::Cyan => "36",
+            Self::Magenta => "35",
+            Self::BoldMagenta => "1;35",
+            Self::Gray => "90",
             Self::Bold => "1",
             Self::Dim => "2",
         }
@@ -89,6 +96,8 @@ pub enum Glyph {
     Hidden,
     /// nf-md-link_variant (pair)
     Pair,
+    /// nf-md-bug (a crash in the log)
+    Bug,
 }
 
 impl Glyph {
@@ -111,6 +120,7 @@ impl Glyph {
             Self::Known => "\u{f012c}",
             Self::Hidden => "\u{f0209}",
             Self::Pair => "\u{f0339}",
+            Self::Bug => "\u{f00e4}",
         }
     }
 }

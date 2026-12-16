@@ -120,6 +120,132 @@ pub fn scan_target(current: &OsStr) -> Vec<CompletionCandidate> {
     }
 }
 
+/// Package names and labels of `catalog` (`(label, package)`) starting with
+/// `prefix`; each is described by the other.
+pub fn app_candidates(catalog: &[(String, String)], prefix: &str) -> Vec<CompletionCandidate> {
+    let low = prefix.to_lowercase();
+    let mut out = Vec::new();
+    for (label, package) in catalog {
+        if package.to_lowercase().starts_with(&low) {
+            out.push(CompletionCandidate::new(package.clone()).help(Some(label.clone().into())));
+        }
+        if label != package && label.to_lowercase().starts_with(&low) {
+            out.push(CompletionCandidate::new(label.clone()).help(Some(package.clone().into())));
+        }
+    }
+    out
+}
+
+/// Flags of `logcat` (and the global ones) that take a value, so it is not
+/// mistaken for the DEVICE argument.
+const VALUE_FLAGS: [&str; 22] = [
+    "--app",
+    "-a",
+    "--level",
+    "-l",
+    "--tag",
+    "-t",
+    "--exclude-tag",
+    "-x",
+    "--grep",
+    "-g",
+    "--since",
+    "--until",
+    "--buffer",
+    "-b",
+    "--max",
+    "-n",
+    "--tail",
+    "--url",
+    "--adb",
+    "--scrcpy",
+    "--color",
+    "--icons",
+];
+
+/// The DEVICE argument of `adbhub <sub> ...` in a command line being completed.
+pub fn device_from_args(args: &[String], sub: &str) -> Option<String> {
+    let mut it = args.iter().skip_while(|a| a.as_str() != sub).skip(1);
+    while let Some(a) = it.next() {
+        if a == "--" {
+            return None;
+        }
+        if a.starts_with('-') {
+            if VALUE_FLAGS.contains(&a.as_str()) {
+                it.next();
+            }
+            continue;
+        }
+        if !a.is_empty() {
+            return Some(a.clone());
+        }
+    }
+    None
+}
+
+/// Completer of `--app`: the packages and labels of the DEVICE on the command line.
+pub fn app(current: &OsStr) -> Vec<CompletionCandidate> {
+    let prefix = current.to_string_lossy().into_owned();
+    let args: Vec<String> = std::env::args().collect();
+    let device = device_from_args(&args, "logcat");
+    let url = std::env::var("ADBHUB_URL").unwrap_or_else(|_| crate::cli::default_url());
+    let token =
+        std::env::var("ADBHUB_TOKEN_FILE").unwrap_or_else(|_| "/run/adbhub/api-token".to_owned());
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return Vec::new();
+    };
+    let catalog = rt.block_on(async {
+        tokio::time::timeout(Duration::from_millis(2000), async {
+            let client = HubClient::new(&url, std::path::Path::new(&token));
+            let devices = client.devices().await.ok()?;
+            let query = match device {
+                Some(q) => q,
+                None => crate::matching::default_query(
+                    &devices,
+                    std::env::var("ANDROID_SERIAL").ok().as_deref(),
+                )
+                .ok()?,
+            };
+            if client.is_node() {
+                let session = crate::connect::Session::new(
+                    client,
+                    crate::connect::Tools {
+                        adb: "adb".into(),
+                        scrcpy: "scrcpy".into(),
+                    },
+                    false,
+                )
+                .await
+                .ok()?;
+                let serials = session.local_serials(&devices).await.ok()?;
+                let picked = crate::matching::resolve(&devices, &serials, &query, false).ok()?;
+                let serial = serials.get(picked.index)?.clone()?;
+                let pkgs = crate::logcat::procs::fetch_packages(session.adb(), &serial)
+                    .await
+                    .ok()?;
+                Some(
+                    pkgs.into_iter()
+                        .map(|p| (crate::apps::friendly_label_from_package(&p), p))
+                        .collect::<Vec<_>>(),
+                )
+            } else {
+                let picked = crate::matching::resolve(&devices, &[], &query, false).ok()?;
+                let id = devices.get(picked.index)?.id.clone();
+                let apps = client.apps(&id, false).await.ok()?;
+                Some(apps.into_iter().map(|a| (a.label, a.package)).collect())
+            }
+        })
+        .await
+    });
+    match catalog {
+        Ok(Some(c)) => app_candidates(&c, &prefix),
+        _ => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,10 +272,101 @@ mod tests {
     }
 
     #[test]
+    fn app_candidates_offer_packages_and_labels() {
+        let cat = vec![
+            ("Firefox".to_owned(), "org.mozilla.firefox".to_owned()),
+            ("Settings".to_owned(), "com.android.settings".to_owned()),
+        ];
+        let values = |p: &str| -> Vec<String> {
+            app_candidates(&cat, p)
+                .iter()
+                .map(|c| c.get_value().to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(values("").len(), 4);
+        assert_eq!(values("org."), ["org.mozilla.firefox"]);
+        assert_eq!(values("fire"), ["Firefox"], "labels match in any case");
+        let all = app_candidates(&cat, "se");
+        assert_eq!(
+            all[0].get_help().unwrap().to_string(),
+            "com.android.settings"
+        );
+        assert!(values("zzz").is_empty());
+    }
+
+    #[test]
+    fn the_device_is_found_among_the_flags() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            device_from_args(&a(&["adbhub", "logcat", "gk4", "--app", ""]), "logcat").as_deref(),
+            Some("gk4")
+        );
+        assert_eq!(
+            device_from_args(
+                &a(&[
+                    "adbhub", "--color", "never", "logcat", "-l", "W", "p11", "-a", "x"
+                ]),
+                "logcat"
+            )
+            .as_deref(),
+            Some("p11")
+        );
+        assert_eq!(
+            device_from_args(&a(&["adbhub", "logcat", "--app", ""]), "logcat"),
+            None
+        );
+        assert_eq!(device_from_args(&a(&["adbhub", "devices"]), "logcat"), None);
+    }
+
+    #[test]
+    fn logcat_flags_and_values_complete() {
+        use clap::CommandFactory;
+        let mut cmd = crate::Cli::command();
+        let mut complete = |args: &[&str]| -> Vec<String> {
+            let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+            let last = args.len() - 1;
+            clap_complete::engine::complete(&mut cmd, args, last, None)
+                .unwrap()
+                .iter()
+                .map(|c| c.get_value().to_string_lossy().into_owned())
+                .collect()
+        };
+        let flags = complete(&["adbhub", "logcat", "--"]);
+        for want in [
+            "--app",
+            "--level",
+            "--tag",
+            "--exclude-tag",
+            "--grep",
+            "--since",
+            "--until",
+            "--buffer",
+            "--dump",
+            "--json",
+            "--clear",
+            "--crashes",
+            "--foreground",
+            "--max",
+            "--tail",
+        ] {
+            assert!(flags.iter().any(|s| s == want), "{want} in {flags:?}");
+        }
+        assert_eq!(
+            complete(&["adbhub", "logcat", "--level", ""]),
+            ["verbose", "debug", "info", "warn", "error", "fatal"]
+        );
+        assert_eq!(complete(&["adbhub", "logcat", "--buffer", "cr"]), ["crash"]);
+        let all = complete(&["adbhub", "logcat", "-b", ""]);
+        assert_eq!(all.len(), 7, "{all:?}");
+        assert!(complete(&["adbhub", ""]).iter().any(|s| s == "logcat"));
+    }
+
+    #[test]
     fn unreachable_hub_gives_no_candidates() {
         // SAFETY: tests in this binary do not read this variable concurrently.
         unsafe { std::env::set_var("ADBHUB_URL", "http://127.0.0.1:9") };
         assert!(device(OsStr::new("")).is_empty());
+        assert!(app(OsStr::new("")).is_empty());
     }
 
     #[test]

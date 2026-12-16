@@ -30,12 +30,14 @@ adbhub scan [--node N] [--subnet CIDR] [--port N] [--cached] [--json]  # find de
 adbhub scan dismiss <ip:port> [--undo]        # hide a scan result
 adbhub scan connect <ip:port>                 # adb connect a scan result
 adbhub screenshot [device] [-o FILE|-] [-s|--screencap] [--copy] [--open]  # smart screenshot
+adbhub logcat <device> [FILTERS]              # the device log, filtered and colored (see logcat.md)
 adbhub desktop-entries [--dir DIR]            # one scrcpy launcher per configured device
 ```
 
-`scan` is described in [Network scan](scan.md), `screenshot` in [Screenshots](screenshot.md).
+`scan` is described in [Network scan](scan.md), `screenshot` in [Screenshots](screenshot.md),
+`logcat` in [Logcat](logcat.md).
 
-`connect`, `scrcpy`, `shell` and `screenshot` are meant for [cluster nodes](cluster.md#the-cli-on-a-node).
+`connect`, `scrcpy`, `shell`, `screenshot` and `logcat` are meant for [cluster nodes](cluster.md#the-cli-on-a-node).
 
 ## Naming a device
 
@@ -62,6 +64,8 @@ values and directory/file arguments complete, and so do device ids (read live fr
 the hub or the node's local socket, with the label, model and state as the
 description; `--node` completes the cluster's nodes and the targets of `scan dismiss`
 and `scan connect` the cached scan results; silently nothing when the hub does not answer within 300 ms).
+`logcat --app` completes the packages and the labels of the device named on the
+command line (see [Logcat](logcat.md#command-line)).
 
 Without Nix, load the script yourself:
 

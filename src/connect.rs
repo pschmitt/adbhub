@@ -354,6 +354,11 @@ impl Session {
         })
     }
 
+    /// The client of this host's adb server.
+    pub fn adb(&self) -> &AdbClient {
+        &self.adb
+    }
+
     /// `adb` as a command that talks to this host's adb server.
     pub fn adb_command(&self) -> tokio::process::Command {
         let mut command = tokio::process::Command::new(&self.tools.adb);

@@ -9,6 +9,7 @@ mod connect;
 mod declaroid;
 mod helper;
 mod imgout;
+mod logcat;
 mod matching;
 mod mdns;
 mod notifications;
@@ -206,6 +207,59 @@ enum Commands {
         /// Open the image in the default viewer (saved to a temp file without -o).
         #[arg(long)]
         open: bool,
+        /// Answer confirmation questions (`confirm.connect`) with yes.
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Show the device log (logcat), filtered by app, level, tag, text and time.
+    Logcat {
+        #[arg(add = ArgValueCompleter::new(complete::device))]
+        device: Option<String>,
+        /// Only this app: a package, an app label or part of either (repeatable).
+        #[arg(short, long, add = ArgValueCompleter::new(complete::app))]
+        app: Vec<String>,
+        /// Only the app on screen now.
+        #[arg(long)]
+        foreground: bool,
+        /// Minimum level.
+        #[arg(short, long, value_parser = logcat::cli::level_values())]
+        level: Option<String>,
+        /// Only tags matching this glob, e.g. `Activity*` (repeatable).
+        #[arg(short, long)]
+        tag: Vec<String>,
+        /// Hide tags matching this glob (repeatable).
+        #[arg(short = 'x', long)]
+        exclude_tag: Vec<String>,
+        /// Only lines containing TEXT (any case), or matching `/regex/` (`/regex/i`: any case).
+        #[arg(short, long)]
+        grep: Option<String>,
+        /// Start at this time: `10m`, `1h`, `today`, `12:30`, `2026-12-16T09:00`.
+        #[arg(long)]
+        since: Option<String>,
+        /// Stop at this time (same forms).
+        #[arg(long)]
+        until: Option<String>,
+        /// Log buffer (repeatable); default main, system and crash.
+        #[arg(short, long, value_parser = logcat::cli::buffer_values())]
+        buffer: Vec<String>,
+        /// Print what is in the buffer and exit instead of following.
+        #[arg(short, long)]
+        dump: bool,
+        /// Stop after this many lines.
+        #[arg(short = 'n', long)]
+        max: Option<usize>,
+        /// Lines of history a following run starts with (default 300).
+        #[arg(long)]
+        tail: Option<u32>,
+        /// Only crashes and ANRs.
+        #[arg(long)]
+        crashes: bool,
+        /// One JSON object per line.
+        #[arg(long)]
+        json: bool,
+        /// Clear the device's log buffers (of --buffer) and exit.
+        #[arg(short, long)]
+        clear: bool,
         /// Answer confirmation questions (`confirm.connect`) with yes.
         #[arg(short, long)]
         yes: bool,
@@ -504,6 +558,53 @@ async fn run() -> Result<()> {
                 style::success(&line);
             }
             deliver_screenshot(&id, &shot, output.as_deref(), copy, open, &out).await
+        }
+        Commands::Logcat {
+            device,
+            app,
+            foreground,
+            level,
+            tag,
+            exclude_tag,
+            grep,
+            since,
+            until,
+            buffer,
+            dump,
+            max,
+            tail,
+            crashes,
+            json,
+            clear,
+            yes,
+        } => {
+            let session =
+                connect::Session::new(HubClient::new(&url, &cli.token_file), tools.clone(), yes)
+                    .await?;
+            let device = pick(&session.client, device, cli.strict, &tools).await?;
+            let join = |v: Vec<String>| (!v.is_empty()).then(|| v.join(","));
+            let query = logcat::Query {
+                level,
+                tag: join(tag),
+                exclude_tag: join(exclude_tag),
+                q: grep,
+                since,
+                until,
+                buffer: join(buffer),
+                dump: dump.then(|| "1".to_owned()),
+                max,
+                crashes: crashes.then(|| "1".to_owned()),
+                tail,
+                ..logcat::Query::default()
+            };
+            let args = logcat::cli::Args {
+                apps: app,
+                foreground,
+                query,
+                json,
+                clear,
+            };
+            logcat::cli::run(&session, &device, args, &out).await
         }
         Commands::DesktopEntries { dir } => {
             let dir = dir.unwrap_or_else(|| {
