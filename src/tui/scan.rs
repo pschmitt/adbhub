@@ -280,6 +280,43 @@ fn fit(text: &str, width: usize) -> String {
     }
 }
 
+/// The name of a result: the known device's label (with its form-factor icon) or the best
+/// name the scan could build.
+fn named(th: &Theme, row: &Row) -> String {
+    if row.device_label.is_some() {
+        th.st.with_icon(kind_glyph(row), &row.title())
+    } else {
+        row.title()
+    }
+}
+
+/// The identifying details under a result: MAC and vendor, and the reverse-DNS name.
+fn detail(f: &crate::scan::model::Found) -> Option<String> {
+    let parts: Vec<&str> = [f.mac.as_deref(), f.vendor.as_deref(), f.hostname.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// The icon of a result's device: its form factor when it is a known device.
+fn kind_glyph(row: &Row) -> Glyph {
+    match row.device_kind.as_deref() {
+        Some("tablet") => Glyph::Tablet,
+        Some("tv") => Glyph::Tv,
+        _ => Glyph::Phone,
+    }
+}
+
+/// How many lines a result takes.
+fn row_height(row: &Row, w: usize) -> usize {
+    match columns(w) {
+        Columns::Stacked => 2,
+        _ if detail(&row.entry.found).is_some() => 2,
+        _ => 1,
+    }
+}
+
 /// One result's line.
 fn row_lines<'a>(th: &Theme, row: &Row, selected: bool, w: usize) -> Vec<Line<'a>> {
     let f = &row.entry.found;
@@ -319,7 +356,7 @@ fn row_lines<'a>(th: &Theme, row: &Row, selected: bool, w: usize) -> Vec<Line<'a
                 Span::raw(" "),
                 Span::styled(fit(&f.target(), 21), th.bold()),
                 Span::raw("  "),
-                Span::raw(fit(&f.title(), device_w)),
+                Span::raw(fit(&named(th, row), device_w)),
                 Span::raw("  "),
                 Span::styled(fit(&sources.join("+"), 12), th.dim()),
                 Span::raw("  "),
@@ -354,9 +391,12 @@ fn row_lines<'a>(th: &Theme, row: &Row, selected: bool, w: usize) -> Vec<Line<'a
             top.push(Span::raw(" "));
             top.push(status);
             let mut bottom = vec![Span::raw("  "), state];
-            let title = f.title();
+            let title = named(th, row);
             if !title.is_empty() {
                 bottom.push(Span::styled(format!(" · {title}"), th.dim()));
+            }
+            if let Some(d) = detail(f) {
+                bottom.push(Span::styled(format!(" · {d}"), th.dim()));
             }
             vec![
                 Line::from(layout::clip_spans(top, w)),
@@ -364,6 +404,15 @@ fn row_lines<'a>(th: &Theme, row: &Row, selected: bool, w: usize) -> Vec<Line<'a
             ]
         }
     };
+    let mut lines = lines;
+    if columns(w) != Columns::Stacked
+        && let Some(d) = detail(f)
+    {
+        lines.push(Line::from(layout::clip_spans(
+            vec![Span::raw("    "), Span::styled(d, th.dim())],
+            w,
+        )));
+    }
     if selected {
         lines.into_iter().map(|l| l.style(th.selected())).collect()
     } else {
@@ -539,11 +588,24 @@ pub fn draw(f: &mut Frame<'_>, v: &ScanView, notice: Option<&Notice>, th: &Theme
                 ));
             }
             // Whole results only, from the one that keeps the selection in view.
-            let per = if columns(w) == Columns::Stacked { 2 } else { 1 };
-            let capacity = ((body.height as usize).saturating_sub(lines.len()) / per).max(1);
-            let offset = (v.selected + 1).saturating_sub(capacity);
-            for (i, row) in rows.iter().enumerate().skip(offset).take(capacity) {
+            let avail = (body.height as usize).saturating_sub(lines.len());
+            let mut offset = v.selected.min(rows.len().saturating_sub(1));
+            let mut used = rows.get(offset).map_or(0, |r| row_height(r, w));
+            while offset > 0 && used + row_height(rows[offset - 1], w) <= avail {
+                offset -= 1;
+                used += row_height(rows[offset], w);
+            }
+            let mut left = avail;
+            for (i, row) in rows.iter().enumerate().skip(offset) {
+                let h = row_height(row, w);
+                if h > left && left > 0 && i > offset {
+                    break;
+                }
                 lines.extend(row_lines(th, row, i == v.selected, w));
+                left = left.saturating_sub(h);
+                if left == 0 {
+                    break;
+                }
             }
             f.render_widget(Paragraph::new(lines), body);
         }
@@ -703,6 +765,34 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn rows_show_mac_vendor_and_the_known_devices_label() {
+        let mut v = view();
+        let mut o = overview();
+        {
+            let rows = &mut o.hosts[0].results;
+            let f = &mut rows[0].entry.found;
+            f.state = ScanState::Authorized;
+            f.mac = Some("02:00:5e:00:53:01".into());
+            f.vendor = Some("randomized MAC".into());
+            f.hostname = Some("streamer.lan".into());
+            rows[1].device_label = Some("Living room TV".into());
+            rows[1].device_kind = Some("tv".into());
+        }
+        v.set_overview(o);
+        let out = render(&v, Style::plain());
+        for want in [
+            "authorized",
+            "02:00:5e:00:53:01 · randomized MAC · streamer.lan",
+            "Living room TV",
+        ] {
+            assert!(out.contains(want), "missing {want:?}\n{out}");
+        }
+        // Narrow: the details follow the name on the second line.
+        let narrow = render_at(&v, Style::plain(), 45, 30);
+        assert!(narrow.contains("02:00:5e:00:53:01"), "{narrow}");
     }
 
     #[test]

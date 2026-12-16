@@ -6,6 +6,8 @@
   stdenv,
   scrcpy,
   android-tools,
+  nmap,
+  getent,
   nasm,
   craneLib,
   adbhub-web,
@@ -38,6 +40,12 @@ let
     };
     cargoExtraArgs = "--locked";
   };
+
+  # The OUI database of the scan's MAC vendors: just nmap's prefix list (no
+  # runtime reference to nmap itself), fetched at build time, never at runtime.
+  ouiFile = runCommand "adbhub-oui" { } ''
+    cp ${nmap}/share/nmap/nmap-mac-prefixes $out
+  '';
 
   depsSrc = runCommand "adbhub-deps-src" { } ''
     mkdir -p $out/src
@@ -89,14 +97,20 @@ craneLib.buildPackage (
     # `--scrcpy`/`ADBHUB_SCRCPY` still override. The daemon's scrcpy-server jar
     # comes from its config (`scrcpy_server_jar`), not from this PATH; the
     # bundled scrcpy brings its own matching server for the CLI.
+    # `getent` reverse-resolves scanned addresses; `ADBHUB_OUI_FILE` is the MAC
+    # vendor list (left alone when the caller sets its own).
     postInstall = ''
       wrapProgram $out/bin/adbhub \
         --suffix PATH : ${
-          lib.makeBinPath [
-            scrcpy
-            android-tools
-          ]
-        }
+          lib.makeBinPath (
+            [
+              scrcpy
+              android-tools
+            ]
+            ++ lib.optional stdenv.hostPlatform.isLinux getent
+          )
+        } \
+        --set-default ADBHUB_OUI_FILE ${ouiFile}
 
       # Dynamic completion: small registration scripts that call back into the
       # binary, so subcommands, flags and live device ids all complete.

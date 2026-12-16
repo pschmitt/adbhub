@@ -1,6 +1,9 @@
-.scan-card {
-  max-width: 760px;
-  max-height: calc(100vh - 32px);
+/* Wide on desktop: the result list needs the room for address, name with its
+   MAC line, source, state and actions without a horizontal scrollbar. */
+.modal-card.scan-card {
+  width: min(1100px, 94vw);
+  max-width: none;
+  max-height: min(calc(100vh - 32px), 920px);
   overflow-y: auto;
 }
 
@@ -112,27 +115,52 @@
   font-size: 0.85rem;
 }
 
-.scan-table-wrap {
-  overflow-x: auto;
+/* The results scroll inside the dialog, under a sticky header. */
+.scan-list {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
 }
 
-.scan-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.82rem;
+.scan-body {
+  max-height: min(46vh, 520px);
+  min-height: 60px;
+  overflow-y: auto;
 }
 
-.scan-table th {
-  text-align: left;
+.scan-head,
+.scan-row {
+  display: grid;
+  grid-template-columns: 11.5rem minmax(0, 1fr) 8.5rem 9.5rem auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+}
+
+.scan-head {
+  font-size: 0.74rem;
   font-weight: 500;
   color: var(--muted);
-  padding: 4px 8px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
 }
 
-.scan-table td {
-  padding: 6px 8px;
+.scan-row {
+  font-size: 0.84rem;
   border-top: 1px solid var(--border);
-  vertical-align: middle;
+}
+
+.scan-row:first-child {
+  border-top: 0;
+}
+
+.scan-row:hover {
+  background: var(--surface-hover);
 }
 
 .scan-row.dismissed {
@@ -144,25 +172,105 @@
   white-space: nowrap;
 }
 
-.scan-src {
+.scan-dev {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.scan-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.scan-title-text {
+  overflow-wrap: anywhere;
+}
+
+.scan-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent, var(--live));
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.scan-open:hover {
+  text-decoration: underline;
+}
+
+.scan-ident {
+  font-size: 0.74rem;
   color: var(--muted);
+  font-family: ui-monospace, monospace;
+  overflow-wrap: anywhere;
+}
+
+.scan-ident.random {
+  font-style: italic;
+}
+
+.scan-src {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.scan-source {
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 0.7rem;
+  white-space: nowrap;
+}
+
+.scan-state {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-size: 0.72rem;
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 .scan-state.connectable {
   color: var(--live);
+  background: var(--live-soft);
+  border-color: transparent;
+}
+
+.scan-state.authorized {
+  color: var(--live);
+  background: var(--live-soft);
+  border-color: var(--live);
 }
 
 .scan-state.needs_pairing,
 .scan-state.needs_authorization {
   color: var(--warn, #fbbf24);
+  background: rgba(251, 191, 36, 0.12);
+  border-color: transparent;
 }
 
 .scan-tag {
-  margin-left: 6px;
   padding: 1px 6px;
   border-radius: 999px;
   border: 1px solid var(--border);
   font-size: 0.7rem;
+  font-weight: 400;
   color: var(--muted);
 }
 
@@ -183,6 +291,54 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+/* Phones: each result is a card, the header goes. */
+@media (max-width: 900px) {
+  .modal-card.scan-card {
+    width: 100%;
+  }
+
+  .scan-head {
+    display: none;
+  }
+
+  .scan-body {
+    max-height: 52vh;
+  }
+
+  .scan-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "dev dev"
+      "addr state"
+      "src src"
+      "act act";
+    row-gap: 6px;
+    padding: 10px 12px;
+  }
+
+  .scan-row > .scan-dev {
+    grid-area: dev;
+  }
+
+  .scan-row > .scan-addr {
+    grid-area: addr;
+  }
+
+  .scan-row > .scan-statecell {
+    grid-area: state;
+    text-align: right;
+  }
+
+  .scan-row > .scan-src {
+    grid-area: src;
+  }
+
+  .scan-row > .scan-actions {
+    grid-area: act;
+    justify-content: flex-start;
+  }
 }
 
 .scan-badge {

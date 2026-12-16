@@ -8,18 +8,28 @@ export interface ScanFound {
   ip: string;
   port: number;
   sources: string[];
-  state: "connectable" | "needs_pairing" | "needs_authorization";
+  state: "connectable" | "authorized" | "needs_pairing" | "needs_authorization";
   name?: string | null;
   model?: string | null;
   device?: string | null;
   product?: string | null;
   serial?: string | null;
   tls?: boolean;
+  /** MAC from the scanning host's neighbour table (same L2 segment only). */
+  mac?: string | null;
+  /** The MAC's maker, or "randomized MAC". */
+  vendor?: string | null;
+  mac_random?: boolean;
+  /** What the address reverse-resolves to. */
+  hostname?: string | null;
   first_seen: number;
   last_seen: number;
   status: "new" | "known" | "dismissed";
   /** The id of the device it is, when known. */
   device_id?: string | null;
+  /** The known device's label and form factor (phone, tablet, tv). */
+  device_label?: string | null;
+  device_kind?: string | null;
 }
 
 export interface ScanHost {
@@ -48,6 +58,8 @@ interface Props {
   onClose: () => void;
   /** Fresh results (the count for the badge). */
   onOverview: (o: ScanOverview) => void;
+  /** Open a known device (closes the dialog). */
+  onOpen?: (id: string) => void;
 }
 
 const SVG = {
@@ -88,6 +100,27 @@ const ICONS = {
   ),
   close: <path d="M18 6 6 18M6 6l12 12" />,
   plus: <path d="M12 5v14M5 12h14" />,
+  open: <path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />,
+  phone: (
+    <>
+      <rect x="6" y="2" width="12" height="20" rx="2.5" />
+      <path d="M12 18h.01" />
+    </>
+  ),
+  tablet: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <path d="M18 12h.01" />
+    </>
+  ),
+  tv: (
+    <>
+      <rect x="2" y="3" width="20" height="11" rx="2" />
+      <path d="M12 14v2.5" />
+      <rect x="7" y="17" width="10" height="4" rx="1.6" />
+      <path d="M15 19h.01" />
+    </>
+  ),
 };
 
 function Icon({ name, size = 15 }: { name: keyof typeof ICONS; size?: number }) {
@@ -100,6 +133,7 @@ function Icon({ name, size = 15 }: { name: keyof typeof ICONS; size?: number }) 
 
 const STATE_TEXT: Record<ScanFound["state"], string> = {
   connectable: "connectable",
+  authorized: "authorized",
   needs_pairing: "needs pairing",
   needs_authorization: "needs authorization",
 };
@@ -121,7 +155,24 @@ export function ago(unix: number, now = Date.now() / 1000): string {
 }
 
 const target = (r: ScanFound) => `${r.ip}:${r.port}`;
-const title = (r: ScanFound) => r.model || r.name || r.product || r.device || "unknown device";
+/** What to call a result: the known device's label, else the best name the scan has
+ * (banner, mDNS name, reverse DNS, "<vendor> device"); mirrors `Found::title` on the server. */
+export const title = (r: ScanFound) =>
+  r.device_label ||
+  r.model ||
+  r.product ||
+  r.device ||
+  r.name ||
+  r.hostname ||
+  (r.vendor && !r.mac_random ? `${r.vendor} device` : "") ||
+  "unknown device";
+
+/** MAC, vendor and reverse-DNS name, for the line under the name. */
+export const identity = (r: ScanFound) =>
+  [r.mac, r.vendor, r.hostname && r.hostname !== title(r) ? r.hostname : null].filter(Boolean) as string[];
+
+const kindIcon = (kind?: string | null): keyof typeof ICONS =>
+  kind === "tv" ? "tv" : kind === "tablet" ? "tablet" : "phone";
 
 /** A name usable as a Nix attribute (mirrors `suggest_device_id` on the server). */
 export function suggestId(text: string): string {
@@ -174,7 +225,7 @@ async function readEvents(res: Response, on: (event: string, data: string) => vo
 }
 
 /** Scan the network and connect or pair by hand: the one place to add a device. */
-export function AddDevice({ onClose, onOverview }: Props) {
+export function AddDevice({ onClose, onOverview, onOpen }: Props) {
   const [overview, setOverview] = useState<ScanOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [host, setHost] = useState<string | null>(null);
@@ -440,34 +491,67 @@ export function AddDevice({ onClose, onOverview }: Props) {
                 <span>Press Scan to look on {current?.host ?? "this host"}'s networks.</span>
               </div>
             ) : (
-              <div class="scan-table-wrap">
-                <table class="scan-table">
-                  <thead>
-                    <tr>
-                      <th>Address</th>
-                      <th>Device</th>
-                      <th>Source</th>
-                      <th>State</th>
-                      <th />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rows.map((r) => (
-                      <tr key={target(r)} class={`scan-row ${r.status}`}>
-                        <td class="scan-addr">{target(r)}</td>
-                        <td>
-                          {title(r)}
-                          {r.status === "known" && <span class="scan-tag known">known: {r.device_id}</span>}
-                          {r.status === "new" && <span class="scan-tag new">new</span>}
-                          {r.status === "dismissed" && <span class="scan-tag">dismissed</span>}
-                        </td>
-                        <td class="scan-src">{[...new Set(r.sources.map((s) => SOURCE_TEXT[s] ?? s))].join(" + ")}</td>
-                        <td class={`scan-state ${r.state}`}>{STATE_TEXT[r.state]}</td>
-                        <td class="scan-actions">
-                          {r.state === "connectable" && (
+              <div class="scan-list" role="table" aria-label="Scan results">
+                <div class="scan-head" role="row">
+                  <span role="columnheader">Address</span>
+                  <span role="columnheader">Device</span>
+                  <span role="columnheader">Source</span>
+                  <span role="columnheader">State</span>
+                  <span role="columnheader" />
+                </div>
+                <div class="scan-body">
+                  {rows.map((r) => {
+                    const ident = identity(r);
+                    const connectable = r.state === "connectable" || r.state === "authorized";
+                    return (
+                      <div key={target(r)} class={`scan-row ${r.status}`} role="row">
+                        <span class="scan-addr" role="cell">
+                          {target(r)}
+                        </span>
+                        <span class="scan-dev" role="cell">
+                          <span class="scan-name">
+                            {r.status === "known" && r.device_id ? (
+                              <button
+                                class="scan-open"
+                                title={`Open ${r.device_label || r.device_id}`}
+                                onClick={() => onOpen?.(r.device_id as string)}
+                              >
+                                <Icon name={kindIcon(r.device_kind)} size={15} />
+                                <span>{title(r)}</span>
+                                <Icon name="open" size={12} />
+                              </button>
+                            ) : (
+                              <span class="scan-title-text">{title(r)}</span>
+                            )}
+                            {r.status === "known" && r.device_id && r.device_id !== title(r) && (
+                              <span class="scan-tag known">{r.device_id}</span>
+                            )}
+                            {r.status === "new" && <span class="scan-tag new">new</span>}
+                            {r.status === "dismissed" && <span class="scan-tag">dismissed</span>}
+                          </span>
+                          {ident.length > 0 && (
+                            <span class={r.mac_random ? "scan-ident random" : "scan-ident"}>{ident.join(" · ")}</span>
+                          )}
+                        </span>
+                        <span class="scan-src" role="cell">
+                          {[...new Set(r.sources.map((x) => SOURCE_TEXT[x] ?? x))].map((x) => (
+                            <span key={x} class="scan-source">
+                              {x}
+                            </span>
+                          ))}
+                        </span>
+                        <span class="scan-statecell" role="cell">
+                          <span class={`scan-state ${r.state}`}>{STATE_TEXT[r.state]}</span>
+                        </span>
+                        <span class="scan-actions" role="cell">
+                          {connectable && (
                             <button
-                              class="btn scan-act"
-                              title="adb connect"
+                              class={r.state === "authorized" ? "btn primary scan-act" : "btn scan-act"}
+                              title={
+                                r.state === "authorized"
+                                  ? "adb connect: this host's key is accepted, no prompt"
+                                  : "adb connect"
+                              }
                               disabled={busy === target(r)}
                               onClick={() => void act(r, "connect")}
                             >
@@ -475,7 +559,7 @@ export function AddDevice({ onClose, onOverview }: Props) {
                               Connect
                             </button>
                           )}
-                          {r.state !== "connectable" && (
+                          {!connectable && (
                             <button
                               class="btn scan-act"
                               title="Pair with a code"
@@ -509,11 +593,11 @@ export function AddDevice({ onClose, onOverview }: Props) {
                               <Icon name="hide" />
                             </button>
                           )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </>

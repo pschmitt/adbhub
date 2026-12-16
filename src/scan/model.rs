@@ -38,6 +38,9 @@ impl Source {
 pub enum ScanState {
     /// `adb connect` should work.
     Connectable,
+    /// The device asked for a key and accepted the one of the user running adbhub
+    /// (its CNXN banner is in the result): `adb connect` works without a prompt.
+    Authorized,
     /// The pairing dialog is open: pair with the code first.
     NeedsPairing,
     /// The device asked for a key: authorize this host on the device.
@@ -48,6 +51,7 @@ impl ScanState {
     pub fn label(self) -> &'static str {
         match self {
             Self::Connectable => "connectable",
+            Self::Authorized => "authorized",
             Self::NeedsPairing => "needs pairing",
             Self::NeedsAuthorization => "needs authorization",
         }
@@ -76,6 +80,18 @@ pub struct Found {
     /// The device speaks ADB over TLS.
     #[serde(default)]
     pub tls: bool,
+    /// The MAC address from the scanning host's neighbour table (same L2 only).
+    #[serde(default)]
+    pub mac: Option<String>,
+    /// Who made the MAC (from the OUI database), or `randomized MAC`.
+    #[serde(default)]
+    pub vendor: Option<String>,
+    /// The MAC is locally administered, i.e. randomized: it says nothing about the maker.
+    #[serde(default)]
+    pub mac_random: bool,
+    /// The name the address reverse-resolves to (PTR).
+    #[serde(default)]
+    pub hostname: Option<String>,
 }
 
 impl Found {
@@ -91,6 +107,10 @@ impl Found {
             product: None,
             serial: None,
             tls: false,
+            mac: None,
+            vendor: None,
+            mac_random: false,
+            hostname: None,
         }
     }
 
@@ -99,15 +119,24 @@ impl Found {
         format!("{}:{}", self.ip, self.port)
     }
 
-    /// The best name to show: model, else product or device, else the mDNS name.
+    /// The best name to show: model, else product or device, else the mDNS name,
+    /// else the reverse-DNS name, else "<vendor> device" (a randomized MAC says
+    /// nothing), else "unknown device".
     pub fn title(&self) -> String {
-        self.model
+        let named = self
+            .model
             .as_deref()
             .or(self.product.as_deref())
             .or(self.device.as_deref())
             .or(self.name.as_deref())
-            .unwrap_or("unknown device")
-            .to_owned()
+            .or(self.hostname.as_deref());
+        if let Some(n) = named {
+            return n.to_owned();
+        }
+        match self.vendor.as_deref().filter(|_| !self.mac_random) {
+            Some(v) => format!("{v} device"),
+            None => "unknown device".to_owned(),
+        }
     }
 
     /// Whether `adb connect` is the thing to do (not pairing).
@@ -153,6 +182,10 @@ fn absorb(into: &mut Found, other: Found) {
     fill(&mut into.device, &other.device);
     fill(&mut into.product, &other.product);
     fill(&mut into.serial, &other.serial);
+    fill(&mut into.mac, &other.mac);
+    fill(&mut into.vendor, &other.vendor);
+    fill(&mut into.hostname, &other.hostname);
+    into.mac_random |= other.mac_random;
     into.tls |= other.tls;
     if other.state == ScanState::NeedsPairing {
         into.state = ScanState::NeedsPairing;
@@ -269,6 +302,47 @@ mod tests {
         assert_eq!(first.name.as_deref(), Some("adb-ABC-xyz"));
         // The handshake beats what mDNS implies.
         assert_eq!(first.state, ScanState::NeedsAuthorization);
+    }
+
+    #[test]
+    fn titles_fall_back_from_banner_to_names_to_vendor() {
+        let mut f = found("192.0.2.9", 5555, Source::Probe, ScanState::Authorized);
+        assert_eq!(f.title(), "unknown device");
+        f.mac = Some("02:00:5e:00:00:01".into());
+        f.vendor = Some("randomized MAC".into());
+        f.mac_random = true;
+        assert_eq!(f.title(), "unknown device");
+        f.vendor = Some("Example Corp".into());
+        f.mac_random = false;
+        assert_eq!(f.title(), "Example Corp device");
+        f.hostname = Some("tv.lan".into());
+        assert_eq!(f.title(), "tv.lan");
+        f.name = Some("adb-ABC-xyz".into());
+        assert_eq!(f.title(), "adb-ABC-xyz");
+        f.model = Some("Pixel".into());
+        assert_eq!(f.title(), "Pixel");
+        assert!(f.can_connect());
+    }
+
+    #[test]
+    fn merge_keeps_mac_vendor_and_hostname_from_any_source() {
+        let mut a = found("192.0.2.9", 5555, Source::MdnsAdb, ScanState::Connectable);
+        a.hostname = Some("tv.lan".into());
+        let mut b = found("192.0.2.9", 5555, Source::Probe, ScanState::Authorized);
+        b.mac = Some("02:00:5e:00:00:01".into());
+        b.vendor = Some("randomized MAC".into());
+        b.mac_random = true;
+        let m = &merge([vec![a], vec![b]])[0];
+        assert_eq!(m.state, ScanState::Authorized);
+        assert_eq!(m.mac.as_deref(), Some("02:00:5e:00:00:01"));
+        assert!(m.mac_random);
+        assert_eq!(m.hostname.as_deref(), Some("tv.lan"));
+        // An older node's JSON has none of the new fields.
+        let old: Found = serde_json::from_str(
+            r#"{"ip":"192.0.2.9","port":5555,"sources":["probe"],"state":"connectable"}"#,
+        )
+        .unwrap();
+        assert_eq!(old.mac, None);
     }
 
     #[test]

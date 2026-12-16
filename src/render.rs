@@ -14,12 +14,12 @@ pub fn transport_glyph(transport: &str) -> Glyph {
     }
 }
 
-/// Phone or tablet icon of a device.
+/// Phone, tablet or TV icon of a device.
 pub fn kind_glyph(device: &DeviceView) -> Glyph {
-    if device.form_factor == "tablet" {
-        Glyph::Tablet
-    } else {
-        Glyph::Phone
+    match device.form_factor.as_str() {
+        "tablet" => Glyph::Tablet,
+        "tv" => Glyph::Tv,
+        _ => Glyph::Phone,
     }
 }
 
@@ -145,6 +145,7 @@ pub fn ago(now: u64, then: u64) -> String {
 pub fn scan_state_look(state: ScanState) -> (Paint, Glyph) {
     match state {
         ScanState::Connectable => (Paint::Green, Glyph::Wifi),
+        ScanState::Authorized => (Paint::Green, Glyph::Authorized),
         ScanState::NeedsPairing => (Paint::Yellow, Glyph::Pair),
         ScanState::NeedsAuthorization => (Paint::Yellow, Glyph::Auth),
     }
@@ -162,10 +163,12 @@ pub fn scan_status_text(row: &Row) -> String {
 
 /// The `adbhub scan` table: one result per line.
 pub fn scan_table(rows: &[Row], st: &Style) -> String {
-    let header: Vec<String> = ["TARGET", "DEVICE", "SOURCE", "STATE", "STATUS"]
-        .iter()
-        .map(|h| st.paint(Paint::Bold, &st.paint(Paint::Dim, h)))
-        .collect();
+    let header: Vec<String> = [
+        "TARGET", "DEVICE", "MAC", "VENDOR", "SOURCE", "STATE", "STATUS",
+    ]
+    .iter()
+    .map(|h| st.paint(Paint::Bold, &st.paint(Paint::Dim, h)))
+    .collect();
     let mut table = vec![header];
     for row in rows {
         let f = &row.entry.found;
@@ -186,7 +189,14 @@ pub fn scan_table(rows: &[Row], st: &Style) -> String {
         };
         table.push(vec![
             st.paint(Paint::Bold, &st.with_icon(Glyph::Phone, &f.target())),
-            f.title(),
+            match row.device_kind.as_deref() {
+                Some("tablet") => st.with_icon(Glyph::Tablet, &row.title()),
+                Some("tv") => st.with_icon(Glyph::Tv, &row.title()),
+                Some(_) => st.with_icon(Glyph::Phone, &row.title()),
+                None => row.title(),
+            },
+            or_dash(st, f.mac.as_deref()),
+            or_dash(st, f.vendor.as_deref()),
             st.paint(Paint::Dim, &sources.join("+")),
             st.paint(paint, &st.with_icon(glyph, f.state.label())),
             status,
@@ -372,7 +382,27 @@ pub(crate) mod tests {
             },
             status,
             device: device.map(str::to_owned),
+            device_label: device.map(|_| "Pixel 4a".to_owned()),
+            device_kind: device.map(|_| "phone".to_owned()),
         }
+    }
+
+    #[test]
+    fn scan_table_shows_mac_vendor_and_the_known_label() {
+        let mut row = scan_row(
+            "192.0.2.9",
+            ScanState::Authorized,
+            Status::Known,
+            Some("tv"),
+        );
+        row.entry.found.mac = Some("02:00:5e:00:53:01".into());
+        row.entry.found.vendor = Some("randomized MAC".into());
+        row.device_label = Some("Living room".into());
+        row.device_kind = Some("tv".into());
+        let out = scan_table(&[row], &Style::plain());
+        assert!(out.contains("MAC") && out.contains("VENDOR"), "{out}");
+        assert!(out.contains("02:00:5e:00:53:01") && out.contains("randomized MAC"));
+        assert!(out.contains("Living room") && out.contains("authorized"));
     }
 
     #[test]

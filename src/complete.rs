@@ -100,7 +100,7 @@ pub fn scan_target_candidates(overview: &Overview, prefix: &str) -> Vec<Completi
             }
             let help = format!(
                 "{} · {} · {} · {}",
-                row.entry.found.title(),
+                row.title(),
                 host.host,
                 row.entry.found.state.label(),
                 crate::render::scan_status_text(row)

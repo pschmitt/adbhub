@@ -11,9 +11,15 @@ button, the mobile chip and the command palette all open it; a notification open
 with the scan section focused, `/?scan=1`). It holds the scan and, below it, the manual
 **Connect or pair** form (host and port, pairing code, or QR code):
 
+- The dialog is wide on desktop (up to 1100 px) with the results scrolling inside it,
+  and the rows become cards on a phone. A row shows the address, the device name with
+  its MAC, vendor and reverse-DNS name underneath, the source as a small badge and the
+  state as a coloured pill.
 - It shows the last results at once and scans on its own only when the host was never
   scanned; **Scan** rescans. Each result offers Connect or Pair, copy of the Nix
-  snippet and dismiss.
+  snippet and dismiss. For a known device the name is its label with its phone, tablet
+  or TV icon, and a click opens it; an `authorized` result has Connect as its primary
+  button.
 - **Pair** on a result fills the manual form below (pairing code tab, address and node
   prefilled) and focuses the code field: no second dialog.
 - With scanning off (`scan.enable = false`) the scan section only says so; the manual
@@ -31,7 +37,28 @@ prefills that address and asks for the code.
 2. **Probe**: a TCP connect (300 ms timeout) to every address of the host's own subnets
    on `scan.ports` (default 5555), then the ADB `CNXN` handshake. The answer tells the
    device's model and name from its banner, and whether it needs authorization
-   (`AUTH`) or speaks ADB over TLS (`STLS`).
+   (`AUTH`) or speaks ADB over TLS (`STLS`). When the device sends an `AUTH` token it
+   is signed with the adb key of the user running adbhub (the files of
+   `ADB_VENDOR_KEYS`, then `$ANDROID_USER_HOME/.android/adbkey`, then
+   `~/.android/adbkey`; RSA PKCS#1 v1.5 over the token, as adb does). A device that
+   trusts that key answers with its full banner (state `authorized`, with product and
+   model); one that does not sends a new token and stays `needs authorization`. Only
+   the signature is ever sent, never the public key, so a scan cannot make a stranger's
+   device show an authorization prompt. The connection is closed right after.
+3. **Identify**: the scanning host's neighbour table (`/proc/net/arp`) gives each found
+   address its **MAC**, when the device is on the same L2 segment (a routed device has
+   none). Its **vendor** comes from an OUI database, never fetched at runtime: the Nix
+   package points `ADBHUB_OUI_FILE` at nmap's `nmap-mac-prefixes` (lines of
+   `XXXXXX Vendor`); without the variable (a development build) no vendors are shown.
+   A locally administered MAC (bit `0x02` of the first octet: the private addresses of
+   phones) shows `randomized MAC` instead of a vendor. The **reverse-DNS** name of the
+   address (`getent hosts`, 1.5 s timeout, cached for an hour) is kept as `hostname`.
+   The cluster channel carries all of it, so a node's results have them too (the
+   fields are optional: an older node simply sends none).
+
+A result is named, best first: the known device's label, the banner's model, product or
+device, the mDNS name, the reverse-DNS name, `<vendor> device`, and only then
+`unknown device`.
 
 The subnets are those of the host's IPv4 interfaces plus `scan.subnets`. Interfaces of
 VPNs (`nb-`, `wt`, `tailscale`), containers (`docker`, `br-`, `virbr`, `veth`,
@@ -44,9 +71,10 @@ and a state:
 
 | State | Meaning | Action |
 | --- | --- | --- |
-| connectable | answers the handshake | Connect (`adb connect`) |
+| connectable | answers the handshake without asking for a key | Connect (`adb connect`) |
+| authorized | asked for a key and accepted this host's | Connect (`adb connect`), no prompt |
 | needs pairing | only the pairing service is advertised | Pair with the code |
-| needs authorization | answers, but wants the RSA key accepted | accept on the device, then Connect |
+| needs authorization | answers, but does not trust this host's key (or this host has none) | accept on the device, then Connect |
 
 A result is **known** when it is already one of the devices. Its address is compared with
 everything adbhub knows about each device's addresses:
@@ -106,7 +134,8 @@ interval = "1h"          # unset: 1h on the hub, off on a node; "off" disables
 ```
 
 NixOS: `services.adbhub.scan.{enable,subnets,ports,interval}` (see [NixOS](nix.md)).
-The service gets `avahi` and `iproute2` in its `PATH`.
+The service gets `avahi` and `iproute2` in its `PATH`; the package's wrapper adds `getent`
+and sets `ADBHUB_OUI_FILE`.
 
 ## HTTP API
 
@@ -119,8 +148,10 @@ All routes need the usual sign-in or API token.
 | `POST /api/scan/dismiss` | `{"host", "target", "undo"}` |
 | `POST /api/scan/connect` | `{"host", "target"}`: `adb connect` on that host's adb server |
 
-A result row has `ip`, `port`, `sources`, `state`, `model`, `name`, `status`
-(`new`, `known`, `dismissed`) and `device_id` (the known device). On a node's local
+A result row has `ip`, `port`, `sources`, `state` (`connectable`, `authorized`,
+`needs_pairing`, `needs_authorization`), `model`, `name`, `mac`, `vendor`, `mac_random`,
+`hostname`, `status` (`new`, `known`, `dismissed`), `device_id` (the known device) and
+for a known device `device_label` and `device_kind` (`phone`, `tablet`, `tv`). On a node's local
 socket the same routes exist without bodies (`POST /api/scan?subnets=a,b&ports=1,2`,
 `POST /api/scan/dismiss?target=ip:port&undo=1`), as the CLI uses them.
 
@@ -131,7 +162,7 @@ background scan finds new devices. Web Push uses the reserved subscription devic
 ## CLI
 
 ```sh
-adbhub scan [--node NODE] [--subnet CIDR]... [--port N]... [--json]
+adbhub scan [--node NODE] [--subnet CIDR]... [--port N]... [--json]   # table with MAC and vendor columns
 adbhub scan --cached [--node NODE] [--json]   # the last results, no scan
 adbhub scan dismiss <ip:port> [--node NODE] [--undo]
 adbhub scan connect <ip:port> [--node NODE]

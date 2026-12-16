@@ -117,7 +117,7 @@ impl ScanHub {
                 if row.status == Status::New && s.announce(name, &target) {
                     found.push(NewDevice {
                         host: name.to_owned(),
-                        title: row.entry.found.title(),
+                        title: row.title(),
                         ip: row.entry.found.ip.clone(),
                         target,
                     });

@@ -3,9 +3,15 @@
 //!
 //! * `CNXN` with a banner (`device::ro.product.name=...;ro.product.model=...;`):
 //!   the device accepts the connection without asking for a key.
-//! * `AUTH`: the device wants a signed token, so this host's key has to be
-//!   authorized on the device first ("needs authorization").
+//! * `AUTH`: the device wants a signed token. The scan signs it with the adb key
+//!   of the user running adbhub; a device that trusts the key answers `CNXN`
+//!   ("authorized"), otherwise this host's key has to be authorized on the device
+//!   first ("needs authorization").
 //! * `STLS`: the device speaks ADB over TLS (Android 11+ wireless debugging).
+
+/// `AUTH` argument 0: the device's token to sign / our signature of it.
+pub const AUTH_TOKEN: u32 = 1;
+pub const AUTH_SIGNATURE: u32 = 2;
 
 /// `CNXN`, `AUTH` and `STLS` as little-endian command words.
 pub const A_CNXN: u32 = 0x4e58_4e43;
@@ -35,6 +41,25 @@ pub fn cnxn_packet() -> Vec<u8> {
         out.extend_from_slice(&word.to_le_bytes());
     }
     out.extend_from_slice(data);
+    out
+}
+
+/// The host's answer to an `AUTH TOKEN`: the token signed with an adb key. The
+/// public key is never offered (it would ask the user of the device to approve us).
+pub fn auth_signature_packet(signature: &[u8]) -> Vec<u8> {
+    let checksum: u32 = signature.iter().map(|b| u32::from(*b)).sum();
+    let mut out = Vec::with_capacity(HEADER_LEN + signature.len());
+    for word in [
+        A_AUTH,
+        AUTH_SIGNATURE,
+        0,
+        signature.len() as u32,
+        checksum,
+        A_AUTH ^ 0xffff_ffff,
+    ] {
+        out.extend_from_slice(&word.to_le_bytes());
+    }
+    out.extend_from_slice(signature);
     out
 }
 
@@ -99,6 +124,8 @@ pub fn parse_banner(text: &str) -> Banner {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reply {
     Banner(Banner),
+    /// A banner the device only gave after accepting our signature.
+    Authorized(Banner),
     Auth,
     Tls,
 }
@@ -182,6 +209,14 @@ mod tests {
         );
         let other = packet(0x1234_5678, b"");
         assert_eq!(classify(parse_header(&other).unwrap(), &[]), None);
+    }
+
+    #[test]
+    fn the_signature_packet_carries_only_a_signature() {
+        let p = auth_signature_packet(&[9; 256]);
+        let h = parse_header(&p).unwrap();
+        assert_eq!((h.command, h.arg0, h.len), (A_AUTH, AUTH_SIGNATURE, 256));
+        assert_eq!(p.len(), HEADER_LEN + 256);
     }
 
     #[test]

@@ -64,6 +64,21 @@ pub struct Row {
     /// `device` is the flattened banner's own field).
     #[serde(default, rename = "device_id")]
     pub device: Option<String>,
+    /// The known device's label, to show instead of the banner's name.
+    #[serde(default)]
+    pub device_label: Option<String>,
+    /// The known device's form factor (`phone`, `tablet`, `tv`).
+    #[serde(default)]
+    pub device_kind: Option<String>,
+}
+
+impl Row {
+    /// The name to show: the known device's label, else the best name of the result.
+    pub fn title(&self) -> String {
+        self.device_label
+            .clone()
+            .unwrap_or_else(|| self.entry.found.title())
+    }
 }
 
 impl ScanStore {
@@ -149,6 +164,9 @@ impl ScanStore {
             .iter()
             .map(|e| {
                 let device = known_device(&e.found, devices);
+                let known = device
+                    .as_deref()
+                    .and_then(|id| devices.iter().find(|d| d.id == id));
                 let status = if device.is_some() {
                     Status::Known
                 } else if self.is_dismissed(host, &e.found.target()) {
@@ -159,6 +177,8 @@ impl ScanStore {
                 Row {
                     entry: e.clone(),
                     status,
+                    device_label: known.map(|d| d.label.clone()),
+                    device_kind: known.map(|d| d.form_factor.clone()),
                     device,
                 }
             })
@@ -325,6 +345,8 @@ mod tests {
             },
             status: Status::Known,
             device: Some("zf10".into()),
+            device_label: Some("Living room".into()),
+            device_kind: Some("tv".into()),
         };
         let json = serde_json::to_value(&row).unwrap();
         assert_eq!(json["device"], "flame");

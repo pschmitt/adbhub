@@ -7,6 +7,8 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
+use super::adbauth;
+use super::identify;
 use super::model::{Found, ScanState, Source, merge, serial_of_mdns_name};
 use super::net::{self, Iface};
 use super::probe;
@@ -181,13 +183,18 @@ impl Scanner {
             found_count.fetch_add(all.len(), std::sync::atomic::Ordering::Relaxed);
             all
         };
+        // The adb key of the user running adbhub answers AUTH tokens (signature only).
+        let keys = std::sync::Arc::new(adbauth::load_keys());
         let sweep = async {
             let pairs: Vec<(Ipv4Addr, u16)> = hosts
                 .iter()
                 .flat_map(|ip| ports.iter().map(move |p| (*ip, *p)))
                 .collect();
             let mut results = futures_util::stream::iter(pairs)
-                .map(|(ip, port)| async move { probe::probe(ip, port).await })
+                .map(|(ip, port)| {
+                    let keys = keys.clone();
+                    async move { probe::probe(ip, port, &keys).await }
+                })
                 .buffer_unordered(concurrency.max(1));
             let mut found = Vec::new();
             let mut done = 0;
@@ -204,7 +211,9 @@ impl Scanner {
             found
         };
         let (mdns_found, probed) = tokio::join!(browse, sweep);
-        let found = merge([mdns_found, probed]);
+        let mut found = merge([mdns_found, probed]);
+        // MAC, vendor and reverse-DNS name, from this host's own view of the network.
+        identify::enrich(&mut found).await;
         found_count.store(found.len(), std::sync::atomic::Ordering::Relaxed);
         report("done", total);
         Ok(ScanReply {

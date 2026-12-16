@@ -3,9 +3,11 @@
 //! ([`model`]), how they are kept between runs ([`store`]), the scan itself
 //! ([`probe`], [`scanner`]) and the per-daemon service ([`service`]). See `docs/scan.md`.
 
+pub mod adbauth;
 pub mod api;
 pub mod banner;
 pub mod hub;
+pub mod identify;
 pub mod model;
 pub mod net;
 pub mod periodic;

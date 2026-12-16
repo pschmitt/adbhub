@@ -74,6 +74,10 @@ pub enum Glyph {
     Phone,
     /// nf-md-tablet
     Tablet,
+    /// nf-md-television
+    Tv,
+    /// nf-md-shield_check (this host's key is accepted)
+    Authorized,
     /// nf-md-lan (a cluster node)
     Node,
     /// nf-md-lan_connect (a relay on this host)
@@ -110,6 +114,8 @@ impl Glyph {
             Self::Offline => "\u{f015b}",
             Self::Phone => "\u{f011c}",
             Self::Tablet => "\u{f04f6}",
+            Self::Tv => "\u{f0502}",
+            Self::Authorized => "\u{f0565}",
             Self::Node => "\u{f0317}",
             Self::Lock => "\u{f033e}",
             Self::Port => "\u{f06f3}",
@@ -342,6 +348,8 @@ mod tests {
             Glyph::Offline,
             Glyph::Phone,
             Glyph::Tablet,
+            Glyph::Tv,
+            Glyph::Authorized,
             Glyph::Node,
             Glyph::Link,
             Glyph::Lock,
