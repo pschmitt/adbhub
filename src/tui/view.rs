@@ -30,6 +30,8 @@ pub enum Action {
     OpenShell,
     /// Open the network scan view.
     OpenScan,
+    /// Show the device log in the right pane and focus it.
+    OpenLogcat,
 }
 
 /// The tabs of the right pane.
@@ -38,16 +40,18 @@ pub enum Tab {
     #[default]
     Screen,
     Shell,
+    Logcat,
     Info,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 3] = [Tab::Screen, Tab::Shell, Tab::Info];
+    pub const ALL: [Tab; 4] = [Tab::Screen, Tab::Shell, Tab::Logcat, Tab::Info];
 
     pub fn title(self) -> &'static str {
         match self {
             Tab::Screen => "Screen",
             Tab::Shell => "Shell",
+            Tab::Logcat => "Logcat",
             Tab::Info => "Info",
         }
     }
@@ -55,7 +59,8 @@ impl Tab {
     pub fn next(self) -> Tab {
         match self {
             Tab::Screen => Tab::Shell,
-            Tab::Shell => Tab::Info,
+            Tab::Shell => Tab::Logcat,
+            Tab::Logcat => Tab::Info,
             Tab::Info => Tab::Screen,
         }
     }
@@ -223,6 +228,7 @@ impl Model {
             KeyCode::Char('r') => Action::Refresh,
             KeyCode::Enter => Action::OpenScreen,
             KeyCode::Char('s') => Action::OpenShell,
+            KeyCode::Char('l') => Action::OpenLogcat,
             KeyCode::Char('S') => Action::Shell,
             KeyCode::Char('v') => Action::Scrcpy,
             KeyCode::Char('c') => Action::Connect,
@@ -525,6 +531,8 @@ pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme, ui: &mut Ui) {
                 th,
                 &[("shift+pgup/pgdn", "scrollback"), ("^]", "back to list")],
             ),
+            // The tab draws its own keys.
+            Tab::Logcat => Line::raw(""),
             Tab::Info => hints(
                 th,
                 &[
@@ -541,6 +549,7 @@ pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme, ui: &mut Ui) {
                 ("↑↓", "navigate"),
                 ("⏎", "screen"),
                 ("s", "shell"),
+                ("l", "log"),
                 ("S", "full shell"),
                 ("v", "scrcpy"),
                 ("c", "connect"),
@@ -777,8 +786,8 @@ mod tests {
             "usb",
             "127.0.0.1:55556",
             "via gk4",
-            "↑↓ navigate · ⏎ screen · s shell · S full shell · v scrcpy · c connect · n network scan · P screenshot · tab tabs · / filter · q quit",
-            "Screen │ Shell │ Info",
+            "↑↓ navigate · ⏎ screen · s shell · l log · S full shell · v scrcpy · c connect · n network scan · P screenshot · tab tabs · / filter · q quit",
+            "Screen │ Shell │ Logcat │ Info",
             "Press ⏎ to show the screen",
         ] {
             assert!(out.contains(want), "missing {want:?}\n{out}");
@@ -873,6 +882,7 @@ mod tests {
         assert_eq!(m.handle_key(key(KeyCode::Esc)), Action::Quit);
         assert_eq!(m.handle_key(key(KeyCode::Char('s'))), Action::OpenShell);
         assert_eq!(m.handle_key(key(KeyCode::Char('S'))), Action::Shell);
+        assert_eq!(m.handle_key(key(KeyCode::Char('l'))), Action::OpenLogcat);
         assert_eq!(m.handle_key(key(KeyCode::Char('v'))), Action::Scrcpy);
         assert_eq!(m.handle_key(key(KeyCode::Enter)), Action::OpenScreen);
         assert_eq!(m.handle_key(key(KeyCode::Char('c'))), Action::Connect);

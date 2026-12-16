@@ -42,6 +42,16 @@ impl Level {
         }
     }
 
+    pub const ALL: [Level; 7] = [
+        Level::V,
+        Level::D,
+        Level::I,
+        Level::W,
+        Level::E,
+        Level::F,
+        Level::A,
+    ];
+
     /// `W`, `warn`, `warning` and `Warning` all name the same level.
     pub fn parse(s: &str) -> Option<Level> {
         let s = s.trim().to_ascii_lowercase();

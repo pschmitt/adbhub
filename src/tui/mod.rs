@@ -5,6 +5,7 @@
 //! `adbhub connect` does (local USB or tcp, or the node's relay), so the hub and a
 //! node behave the same.
 
+mod logcat;
 mod panes;
 mod scan;
 mod screen;
@@ -311,9 +312,42 @@ impl App {
                     self.ui.shells.insert(name.to_owned(), shell);
                 }
             }
+            Action::OpenLogcat => {
+                self.m.tab = Tab::Logcat;
+                self.ensure_logcat(name).await?;
+            }
             _ => {}
         }
         self.m.focus = Focus::Pane;
+        Ok(())
+    }
+
+    /// Start (or keep) the log stream of `name`, with the view's filters.
+    async fn ensure_logcat(&mut self, name: &str) -> Result<()> {
+        let running = self.ui.logs.get(name).is_some_and(|v| v.running());
+        if running {
+            return Ok(());
+        }
+        let live = self.live.as_ref().context("not connected")?;
+        let adb = live.session.adb().clone();
+        let serial = live.serial.clone();
+        let view = self.ui.logs.entry(name.to_owned()).or_default();
+        if view.catalog.is_empty() {
+            view.catalog = crate::logcat::cli::catalog(&live.session, name, &serial).await;
+        }
+        let clock = crate::logcat::stream::device_clock(&adb, &serial).await;
+        let plan = match view.opts.to_query().compile(&clock) {
+            Ok(p) => p,
+            Err(err) => {
+                view.fail(format!("{err:#}"));
+                return Ok(());
+            }
+        };
+        let (tx, rx) = mpsc::channel(64);
+        let task = tokio::spawn(crate::logcat::stream::run(
+            adb, serial, plan, clock, tx, true,
+        ));
+        view.attach(rx, task);
         Ok(())
     }
 
@@ -366,7 +400,7 @@ impl App {
             return Ok(());
         }
         match action {
-            Action::OpenScreen | Action::OpenShell => {
+            Action::OpenScreen | Action::OpenShell | Action::OpenLogcat => {
                 self.m.notify(Level::Info, format!("connecting {label}"));
                 self.draw(terminal)?;
                 match self.open(terminal, &name, action).await {
@@ -431,6 +465,11 @@ impl App {
             if let Some(img) = latest {
                 let device = live.device.clone();
                 self.ui.set_frame(&device, img);
+                self.dirty = true;
+            }
+        }
+        for view in self.ui.logs.values_mut() {
+            if view.pump() {
                 self.dirty = true;
             }
         }
@@ -629,7 +668,8 @@ impl App {
         let screen =
             self.m.tab == Tab::Screen && self.live.as_ref().is_some_and(|l| l.grabber.is_some());
         let shell = self.m.tab == Tab::Shell && !self.ui.shells.is_empty();
-        screen || shell
+        let log = self.m.tab == Tab::Logcat && self.ui.logs.values().any(|v| v.running());
+        screen || shell || log
     }
 
     /// The key a focused pane gets; the inputs for the device are returned.
@@ -663,6 +703,8 @@ impl App {
                 }
                 Vec::new()
             }
+            // Handled by `logcat_key`, which can wait on the device.
+            Tab::Logcat => Vec::new(),
             Tab::Info => {
                 match key.code {
                     KeyCode::Tab => self.m.tab = self.m.tab.next(),
@@ -742,6 +784,7 @@ pub async fn run_tui(
     let res = app.event_loop(&mut terminal).await;
 
     app.ui.shells.clear();
+    app.ui.logs.clear();
     app.live = None;
     suspend(&mut terminal)?;
     res
@@ -827,6 +870,55 @@ impl App {
         }
     }
 
+    /// A key for the Logcat tab: edits the view, may restart the stream or clear
+    /// the device's buffers.
+    async fn logcat_key(&mut self, key: KeyEvent) {
+        let Some(id) = self.m.selected_device().map(|d| d.id.clone()) else {
+            return;
+        };
+        let Some(view) = self.ui.logs.get_mut(&id) else {
+            self.m.focus = Focus::List;
+            return;
+        };
+        match view.key(key) {
+            logcat::LogAction::None => {}
+            logcat::LogAction::Back => self.m.focus = Focus::List,
+            logcat::LogAction::Restart => {
+                if let Some(v) = self.ui.logs.get_mut(&id) {
+                    // `ensure_logcat` only restarts a stopped stream.
+                    if let Some(t) = v.task.take() {
+                        t.abort();
+                    }
+                    v.rx = None;
+                }
+                if let Err(err) = self.ensure_logcat(&id).await {
+                    self.m.notify(Level::Err, format!("{err:#}"));
+                }
+            }
+            logcat::LogAction::ClearDevice => {
+                let result = match self.live.as_ref() {
+                    Some(live) => live
+                        .session
+                        .adb()
+                        .shell(&live.serial, "logcat -c")
+                        .await
+                        .map_err(|e| format!("{e:#}")),
+                    None => Err("not connected".to_owned()),
+                };
+                match result {
+                    Ok(out) if out.trim().is_empty() => {
+                        self.m.notify(Level::Ok, "device log buffers cleared");
+                        if let Some(v) = self.ui.logs.get_mut(&id) {
+                            v.entries.clear();
+                        }
+                    }
+                    Ok(out) => self.m.notify(Level::Err, out.trim().to_owned()),
+                    Err(err) => self.m.notify(Level::Err, err),
+                }
+            }
+        }
+    }
+
     /// Handle a key; true: quit.
     async fn key(
         &mut self,
@@ -848,6 +940,10 @@ impl App {
         }
         if self.m.scan.is_some() {
             self.scan_key(key);
+            return Ok(false);
+        }
+        if self.m.focus == Focus::Pane && self.m.tab == Tab::Logcat {
+            self.logcat_key(key).await;
             return Ok(false);
         }
         if self.m.focus == Focus::Pane {

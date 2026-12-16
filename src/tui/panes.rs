@@ -50,6 +50,7 @@ pub struct Ui {
     pub picker: Option<Picker>,
     pub screen: Option<ScreenView>,
     pub shells: HashMap<String, Shell>,
+    pub logs: HashMap<String, super::logcat::LogView>,
 }
 
 impl Ui {
@@ -100,6 +101,7 @@ pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme, ui: &mut Ui, area: Rect) {
     match m.tab {
         Tab::Screen => draw_screen(f, th, ui, device, inner),
         Tab::Shell => draw_shell(f, th, ui, device, inner),
+        Tab::Logcat => draw_logcat(f, th, ui, device, inner),
         Tab::Info => draw_info(f, m, th, device, inner),
     }
 }
@@ -161,6 +163,17 @@ fn draw_shell(f: &mut Frame<'_>, th: &Theme, ui: &mut Ui, d: &DeviceView, inner:
             Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
         f.render_widget(note, bottom);
     }
+}
+
+fn draw_logcat(f: &mut Frame<'_>, th: &Theme, ui: &mut Ui, d: &DeviceView, inner: Rect) {
+    let Some(view) = ui.logs.get_mut(&d.id) else {
+        f.render_widget(
+            hint_lines(th, d.label.clone(), "Press l to show the log", inner),
+            inner,
+        );
+        return;
+    };
+    super::logcat::draw(f, th, view, inner);
 }
 
 fn draw_info(f: &mut Frame<'_>, m: &Model, th: &Theme, d: &DeviceView, inner: Rect) {

@@ -74,6 +74,29 @@ impl TextQuery {
             TextQuery::Regex(re) => re.is_match(text),
         }
     }
+
+    /// Byte ranges of the matches in `text`, for highlighting.
+    pub fn ranges(&self, text: &str) -> Vec<(usize, usize)> {
+        match self {
+            TextQuery::Substring(s) if !s.is_empty() => {
+                // Lowercasing can change byte lengths; only trust it when it does not.
+                let lower = text.to_lowercase();
+                if lower.len() != text.len() {
+                    return Vec::new();
+                }
+                lower
+                    .match_indices(s.as_str())
+                    .map(|(i, m)| (i, i + m.len()))
+                    .collect()
+            }
+            TextQuery::Substring(_) => Vec::new(),
+            TextQuery::Regex(re) => re
+                .find_iter(text)
+                .filter(|m| !m.is_empty())
+                .map(|m| (m.start(), m.end()))
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -256,6 +279,15 @@ mod tests {
             TextQuery::Substring(_)
         ));
         assert!(TextQuery::parse("/(unclosed/").is_err());
+    }
+
+    #[test]
+    fn highlight_ranges() {
+        let q = TextQuery::parse("ab").unwrap();
+        assert_eq!(q.ranges("xAbyab"), [(1, 3), (4, 6)]);
+        let q = TextQuery::parse(r"/\d+/").unwrap();
+        assert_eq!(q.ranges("a12b345"), [(1, 3), (4, 7)]);
+        assert!(TextQuery::parse("").unwrap().ranges("abc").is_empty());
     }
 
     #[test]
