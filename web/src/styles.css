@@ -2602,3 +2602,58 @@ html {
     animation: none;
   }
 }
+
+/* "<App> closed" with a Reopen action over the stream (M3 snackbar). */
+.app-snackbar {
+  position: absolute;
+  left: 50%;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  z-index: 19;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: min(92%, 420px);
+  min-height: 48px;
+  padding: 6px 8px 6px 16px;
+  transform: translateX(-50%);
+  border-radius: 4px;
+  background: #322f35;
+  color: #f5eff7;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.4);
+  font-size: 0.9rem;
+  animation: app-snackbar-in 0.2s ease-out;
+}
+
+.app-snackbar-text {
+  flex: 1;
+}
+
+.app-snackbar-action {
+  flex: none;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 20px;
+  background: transparent;
+  color: #d0bcff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.app-snackbar-action:hover {
+  background: rgba(208, 188, 255, 0.12);
+}
+
+@keyframes app-snackbar-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 12px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-snackbar {
+    animation: none;
+  }
+}

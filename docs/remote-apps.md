@@ -67,6 +67,36 @@ everything else is in the dialog:
   navigates its history). The `adbhub tui` has no counterpart: it is a browser-only
   concern, a terminal has no native Back.
 
+## When the app closes
+
+A remote app that finishes (the forwarded Back at its root, an in-app "Exit")
+leaves its virtual display empty. The hub notices and tells every viewer
+(`{"type":"app_exited","package":...}`):
+
+- **Detection**: the hub reads the activity manager's task list for the
+  session's display (`dumpsys activity activities`, filtered to the `Display #`
+  headers and `* Hist` activity records on the device, about 100 ms per
+  check; the display id comes from the scrcpy-server log). It looks 0.3 s,
+  0.45 s, 0.7 s, 1.1 s and 1.8 s after each forwarded Back, and every 10 s
+  otherwise. The app counts as gone when two checks in a row find no activity
+  of its package on that display, so it is announced about 0.5 s after the
+  Back (the record of a finishing app disappears within ~300 ms; checked on
+  Android 17). An app is only ever judged gone after it was seen running, so a
+  slow start is not an exit. An app that merely sends its task to the back
+  (Android's behaviour for a launcher root activity) keeps its record and is
+  not reported: it is still on screen.
+- **Installed app (standalone)**: the Back interception is released at once
+  and the page calls `window.close()`. Chrome allows that for a window with
+  fewer than two session history entries, which an installed app has (the
+  `CloseWatcher` path adds none); where it refuses, the next Back gesture
+  closes the app natively.
+- **Everywhere** (installed app, hub page, desktop): a snackbar says "<app>
+  closed" (with "Swipe back to leave" in the installed app) and offers
+  **Reopen**, which starts the app on the display again (`start_app`). The app
+  is never restarted on its own.
+
+The `adbhub tui` has no counterpart: it has no app streams.
+
 The app page keeps its own display-size choice (`adbhub.appDisplayPreset`, default
 "Window"), separate from the hub's.
 

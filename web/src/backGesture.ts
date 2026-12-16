@@ -188,3 +188,20 @@ export function useBackGesture(enabled: boolean, onBack: () => void) {
     };
   }, [enabled]);
 }
+
+/**
+ * Close the installed app's window, after the remote app it showed is gone.
+ *
+ * Chrome lets a script close a window only when a script opened it or when
+ * its session history has fewer than two entries (textslashplain.com
+ * "window.close() Restrictions", Chromium 88+). An installed app (WebAPK)
+ * starts with one entry, and the CloseWatcher path adds none, so this
+ * normally works; the history-trap fallback has pushed a sentinel entry,
+ * which it pops first (the entry stays as a forward one, so the close may
+ * still be refused). Where it is refused nothing happens: the caller shows a
+ * notice, and with the interception released the next Back closes the app.
+ */
+export function closeInstalledApp() {
+  if (window.history.state?.[SENTINEL]) window.history.back();
+  window.close();
+}

@@ -6,7 +6,7 @@ import { isLite, noteStreamStall, policy, useConnection, useLite } from "../conn
 import { createDecoder, VideoMeta, VideoSink } from "../scrcpy";
 import { done as toastDone, toast, ToastIcon, useToastSink } from "../toast";
 import { isStandalone } from "../install";
-import { useBackGesture, useBackToDevice } from "../backGesture";
+import { closeInstalledApp, useBackGesture, useBackToDevice } from "../backGesture";
 import { FloatingNav, useNavStyle } from "./FloatingNav";
 import { loadStatsForNerds, StatsForNerds } from "./StatsForNerds";
 import { portalRoot } from "../portal";
@@ -66,6 +66,8 @@ export type AudioRole = "off" | "owner" | "other";
 interface Props {
   deviceId: string;
   startApp?: string;
+  /** The app's name for "<app> closed" (the package name when unset). */
+  appLabel?: string;
   displayPreset?: DisplayPreset;
   standalone?: boolean;
   stayAwake?: boolean;
@@ -168,6 +170,7 @@ const BUSY = /^(Connecting|Starting|Reconnecting|Waiting|Unlocking)/;
 export function ScrcpyViewer({
   deviceId,
   startApp,
+  appLabel,
   displayPreset = "window",
   standalone = false,
   stayAwake: stayAwakeProp,
@@ -202,6 +205,9 @@ export function ScrcpyViewer({
   // `attempt` reconnects, which takes the stream back.
   const [closed, setClosed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  // The remote app finished (e.g. the forwarded Back at its root): the hub
+  // says so, the display is empty.
+  const [appExited, setAppExited] = useState(false);
   // A device that wants confirmation (`confirm.connect`) is not streamed before the user
   // said yes; the answer holds for this page session only (a new tab asks again).
   const confirmKey = `adbhub.confirm.${deviceId}`;
@@ -715,6 +721,7 @@ export function ScrcpyViewer({
         if (msg.type === "meta") {
           const m = msg.meta as VideoMeta;
           setMeta(m);
+          setAppExited(false);
           onSizeRef.current?.({ width: m.width, height: m.height });
           const pending = pendingResizeRef.current;
           if (pending) {
@@ -768,6 +775,10 @@ export function ScrcpyViewer({
           if (!msg.target) vibrate(false);
         } else if (msg.type === "vibration_unavailable") {
           toast(String(msg.reason ?? "vibration unavailable"), "info", "screen");
+        } else if (msg.type === "app_exited") {
+          setAppExited(true);
+        } else if (msg.type === "app_started") {
+          setAppExited(false);
         } else if (msg.type === "clipboard") {
           clipFromDeviceRef.current(String(msg.text ?? ""));
         } else if (msg.type === "error") {
@@ -993,7 +1004,23 @@ export function ScrcpyViewer({
   };
   // Android's native Back in an installed app goes to the device, not out of the PWA.
   const [backToDevice] = useBackToDevice();
-  useBackGesture(standalone && backToDevice && isStandalone(), () => sendKey(4));
+  // Once the app is gone the interception is released, so the next Back
+  // leaves the installed app natively.
+  const installed = standalone && isStandalone();
+  useBackGesture(installed && backToDevice && !appExited, () => sendKey(4));
+  // An installed app page has nothing left to show: close it where the
+  // browser allows (see `closeInstalledApp`); the notice below stays for
+  // where it does not.
+  useEffect(() => {
+    if (!appExited || !installed) return;
+    const t = window.setTimeout(closeInstalledApp, 200);
+    return () => window.clearTimeout(t);
+  }, [appExited, installed]);
+  const reopenApp = () => {
+    if (!startApp) return;
+    sendControl({ type: "start_app", package: startApp });
+    setAppExited(false);
+  };
 
   // Right-click menu (mouse only: a touch long-press goes to the device).
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
@@ -1264,6 +1291,17 @@ export function ScrcpyViewer({
               </button>
             )}
           </div>
+        </div>
+      )}
+      {appExited && startApp && (
+        <div class="app-snackbar" role="status" aria-live="polite">
+          <span class="app-snackbar-text">
+            {appLabel || startApp} closed
+            {installed ? ". Swipe back to leave" : ""}
+          </span>
+          <button class="app-snackbar-action" onClick={reopenApp}>
+            Reopen
+          </button>
         </div>
       )}
       {notices.length > 0 && (

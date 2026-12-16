@@ -833,6 +833,7 @@ function RemoteAppViewer({ device, pkg }: { device: string; pkg: string }) {
       <ScrcpyViewer
         deviceId={device}
         startApp={pkg}
+        appLabel={document.title.replace(/\s*\([^)]*\)\s*$/, "") || pkg}
         // The app's own display, sized to this screen.
         displayPreset={prefs.displayPreset}
         standalone
@@ -1937,6 +1938,7 @@ export function App() {
                   key={`${selected.id}:${selected.transport}:${activeRemoteApp}:${displayPreset}`}
                   deviceId={selected.id}
                   startApp={activeRemoteApp}
+                  appLabel={apps.find((a) => a.package === activeRemoteApp)?.label}
                   displayPreset={displayPreset}
                   stayAwake={stayAwake}
                   orientation={orientation}

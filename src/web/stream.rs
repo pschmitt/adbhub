@@ -371,6 +371,7 @@ async fn run_session(
         is_v5,
         server_log,
         encoder,
+        display_id,
     } = session;
 
     // Note apps that block screenshots while they are on screen.
@@ -388,6 +389,23 @@ async fn run_session(
                 wait = Duration::from_secs(20);
             }
         })
+    };
+    // A remote app that finishes (the forwarded Back at its root) leaves its
+    // virtual display empty: the viewers are told so.
+    let (exit_tx, exit_rx) = mpsc::unbounded_channel::<ExitCmd>();
+    let exit_watch = match (&opts.start_app, scrcpy::virtual_size(&opts)) {
+        (Some(package), Some(_)) => {
+            let adb = state.registry.adb_for(&dev).clone();
+            Some(tokio::spawn(watch_app_exit(
+                adb,
+                dev.serial.clone(),
+                package.clone(),
+                display_id,
+                fanout.clone(),
+                exit_rx,
+            )))
+        }
+        _ => None,
     };
     // The control socket is two-way: commands go out, and the device sends
     // its clipboard back whenever it changes (scrcpy's clipboard autosync).
@@ -505,6 +523,23 @@ async fn run_session(
                 None => break true,
             },
         };
+        if exit_watch.is_some() {
+            match &event {
+                // Back may finish the app (or its last screen).
+                ControlEvent::Key {
+                    action: 1,
+                    keycode: 4,
+                    ..
+                }
+                | ControlEvent::BackOrScreenOn { action: 1 } => {
+                    let _ = exit_tx.send(ExitCmd::Check);
+                }
+                ControlEvent::StartApp { .. } => {
+                    let _ = exit_tx.send(ExitCmd::Restarted);
+                }
+                _ => {}
+            }
+        }
         // A manual resize changes what "rotated" means.
         if let (ControlEvent::ResizeDisplay { width, height }, Some(size)) =
             (&event, virtual_size.as_mut())
@@ -540,6 +575,9 @@ async fn run_session(
 
     video_task.abort();
     secure_scan.abort();
+    if let Some(task) = &exit_watch {
+        task.abort();
+    }
     encoder_task.abort();
     clipboard_task.abort();
     if let Some(task) = &audio_task {
@@ -635,6 +673,102 @@ pub(super) async fn handle(
     drop(sub);
     slot.detach(&id, me).await;
     slot.sync_vibration(&state, &id);
+}
+
+/// What the control loop tells the app-exit watcher.
+enum ExitCmd {
+    /// A key that may have ended the app was sent: look soon.
+    Check,
+    /// The app is being started again.
+    Restarted,
+}
+
+/// When, after a Back, the app's task list is looked at (the record of a
+/// finishing app is gone within ~300 ms; two misses in a row make an exit).
+const EXIT_CHECKS: [Duration; 5] = [
+    Duration::from_millis(300),
+    Duration::from_millis(450),
+    Duration::from_millis(700),
+    Duration::from_millis(1100),
+    Duration::from_millis(1800),
+];
+/// Without a Back, an app that quit by itself is noticed this often.
+const EXIT_IDLE_POLL: Duration = Duration::from_secs(10);
+
+async fn app_present(
+    adb: &crate::adb::AdbClient,
+    serial: &str,
+    display: u32,
+    package: &str,
+) -> Option<bool> {
+    match adb.shell(serial, scrcpy::appexit::DUMP_CMD).await {
+        Ok(dump) => Some(scrcpy::appexit::app_on_display(&dump, display, package)),
+        Err(err) => {
+            debug!(%serial, "app task list failed: {err:#}");
+            None
+        }
+    }
+}
+
+/// Watches whether `package` is still on the session's virtual display and
+/// tells the viewers once it is not (see [`scrcpy::appexit`]).
+async fn watch_app_exit(
+    adb: crate::adb::AdbClient,
+    serial: String,
+    package: String,
+    mut display_id: tokio::sync::watch::Receiver<Option<u32>>,
+    fanout: Arc<Fanout>,
+    mut cmds: mpsc::UnboundedReceiver<ExitCmd>,
+) {
+    let display = loop {
+        if let Some(id) = *display_id.borrow_and_update() {
+            break id;
+        }
+        if display_id.changed().await.is_err() {
+            debug!(%serial, "no virtual display id: not watching the app");
+            return;
+        }
+    };
+    let mut detector = scrcpy::appexit::ExitDetector::default();
+    loop {
+        // Once the app is gone only a viewer's command matters.
+        let cmd = if detector.is_gone() {
+            cmds.recv().await.map(Some)
+        } else {
+            tokio::select! {
+                cmd = cmds.recv() => cmd.map(Some),
+                _ = tokio::time::sleep(EXIT_IDLE_POLL) => Some(None),
+            }
+        };
+        let burst = match cmd {
+            None => return,
+            Some(Some(ExitCmd::Restarted)) => {
+                detector.restart();
+                fanout.set_app_exited(None);
+                continue;
+            }
+            Some(Some(ExitCmd::Check)) => true,
+            Some(None) => false,
+        };
+        let mut earlier = Duration::ZERO;
+        for at in EXIT_CHECKS {
+            tokio::time::sleep(at.saturating_sub(earlier)).await;
+            earlier = at;
+            let Some(present) = app_present(&adb, &serial, display, &package).await else {
+                continue;
+            };
+            if detector.observe(present) {
+                info!(%serial, %package, "remote app left its virtual display");
+                fanout.set_app_exited(Some(package.clone()));
+                break;
+            }
+            // An idle check goes on only to confirm a miss of an app seen
+            // before; one after a Back runs its course.
+            if !burst && !detector.is_missing() {
+                break;
+            }
+        }
+    }
 }
 
 /// A text message from a viewer: a stream command or a control event. True

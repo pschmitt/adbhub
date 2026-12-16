@@ -9,6 +9,7 @@ use tracing::{debug, info, warn};
 
 use crate::adb::AdbClient;
 
+pub mod appexit;
 pub mod share;
 
 pub const REMOTE_SCRCPY_JAR: &str = "/data/local/tmp/adbhub-scrcpy-server.jar";
@@ -266,6 +267,8 @@ pub struct ScrcpySession {
     pub server_log: ServerLog,
     /// The video encoder the server picked, once it logged it (after the handshake).
     pub encoder: tokio::sync::watch::Receiver<Option<String>>,
+    /// The virtual display's id, once the server logged it (`new_display`).
+    pub display_id: tokio::sync::watch::Receiver<Option<u32>>,
 }
 
 /// Background reader of the scrcpy-server shell output. The task owns the
@@ -288,8 +291,13 @@ pub fn parse_encoder_line(line: &str) -> Option<String> {
 /// Reads the shell output until it ends, publishing the encoder name.
 fn spawn_server_log(
     mut shell: TcpStream,
-) -> (ServerLog, tokio::sync::watch::Receiver<Option<String>>) {
+) -> (
+    ServerLog,
+    tokio::sync::watch::Receiver<Option<String>>,
+    tokio::sync::watch::Receiver<Option<u32>>,
+) {
     let (tx, rx) = tokio::sync::watch::channel(None);
+    let (display_tx, display_rx) = tokio::sync::watch::channel(None);
     let task = tokio::spawn(async move {
         let mut buf = vec![0u8; 4096];
         let mut line: Vec<u8> = Vec::new();
@@ -305,6 +313,10 @@ fn spawn_server_log(
                         debug!(encoder = %name, "scrcpy-server encoder");
                         let _ = tx.send(Some(name));
                     }
+                    if let Some(id) = appexit::parse_display_line(&text) {
+                        debug!(display = id, "scrcpy-server virtual display");
+                        let _ = display_tx.send(Some(id));
+                    }
                     line.clear();
                 } else if line.len() < 8192 {
                     line.push(b);
@@ -312,7 +324,7 @@ fn spawn_server_log(
             }
         }
     });
-    (ServerLog(task), rx)
+    (ServerLog(task), rx, display_rx)
 }
 
 pub enum VideoPacket {
@@ -353,7 +365,7 @@ pub fn find_scrcpy_server_jar(configured: Option<&Path>) -> Result<PathBuf> {
 }
 
 /// The size of the virtual display asked for, if any.
-fn virtual_size(opts: &ScrcpyOptions) -> Option<(u32, u32)> {
+pub(crate) fn virtual_size(opts: &ScrcpyOptions) -> Option<(u32, u32)> {
     match (opts.width, opts.height) {
         (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
         _ => None,
@@ -506,7 +518,7 @@ pub async fn start_session_at(
                     debug!(%serial, "could not switch the screen off: {e:#}");
                 }
             }
-            let (server_log, encoder) = spawn_server_log(server_shell);
+            let (server_log, encoder, display_id) = spawn_server_log(server_shell);
             Ok(ScrcpySession {
                 meta,
                 video,
@@ -515,6 +527,7 @@ pub async fn start_session_at(
                 is_v5,
                 server_log,
                 encoder,
+                display_id,
             })
         }
         Err(err) => {

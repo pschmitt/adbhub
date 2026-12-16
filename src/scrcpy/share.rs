@@ -87,6 +87,9 @@ struct Inner {
     /// Why the device's vibrations cannot be forwarded (told to every
     /// viewer that asks for them).
     vib_unavailable: Option<String>,
+    /// The remote app that left its virtual display (told to every viewer,
+    /// also to one that joins later).
+    app_exited: Option<String>,
 }
 
 /// The viewers of one device's stream.
@@ -278,6 +281,7 @@ impl Fanout {
                 owner: None,
                 vib_seq: 0,
                 vib_unavailable: None,
+                app_exited: None,
             }),
         }
     }
@@ -293,6 +297,7 @@ impl Fanout {
         let mut g = self.lock();
         g.meta = Some(meta.clone());
         g.encoder = None;
+        g.app_exited = None;
         g.video_config = None;
         g.audio_config = None;
         g.owner = None;
@@ -338,6 +343,12 @@ impl Fanout {
         }
         if let Some(name) = g.encoder.clone() {
             g.text(id, json_text(json!({ "type": "encoder", "encoder": name })));
+        }
+        if let Some(package) = g.app_exited.clone() {
+            g.text(
+                id,
+                json_text(json!({ "type": "app_exited", "package": package })),
+            );
         }
         if claim_audio && tagged && g.audio_active() && g.owner.is_none() {
             g.owner = Some(id);
@@ -521,6 +532,18 @@ impl Fanout {
         let mut g = self.lock();
         g.text_all(json_text(json!({ "type": "encoder", "encoder": name })));
         g.encoder = Some(name);
+    }
+
+    /// The remote app left its virtual display (`Some`) or is being started
+    /// again (`None`): everybody is told, a later joiner too.
+    pub fn set_app_exited(&self, package: Option<String>) {
+        let mut g = self.lock();
+        let msg = match &package {
+            Some(package) => json!({ "type": "app_exited", "package": package }),
+            None => json!({ "type": "app_started" }),
+        };
+        g.app_exited = package;
+        g.text_all(json_text(msg));
     }
 
     /// A text message for everybody (the device clipboard).
@@ -759,6 +782,34 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn an_exited_app_is_told_to_everybody_and_to_a_later_joiner() {
+        let f = Fanout::default();
+        let mut a = f.join(false, false);
+        drain(&mut a);
+        f.set_app_exited(Some("com.example.app".into()));
+        let got = texts(&drain(&mut a));
+        assert!(
+            got.iter()
+                .any(|v| v["type"] == "app_exited" && v["package"] == "com.example.app")
+        );
+        let mut b = f.join(false, false);
+        let got = texts(&drain(&mut b));
+        assert!(got.iter().any(|v| v["type"] == "app_exited"));
+        f.set_app_exited(None);
+        assert!(
+            texts(&drain(&mut a))
+                .iter()
+                .any(|v| v["type"] == "app_started")
+        );
+        let mut c = f.join(false, false);
+        assert!(
+            !texts(&drain(&mut c))
+                .iter()
+                .any(|v| v["type"] == "app_exited")
+        );
     }
 
     fn videos(msgs: &[Out]) -> Vec<Vec<u8>> {
