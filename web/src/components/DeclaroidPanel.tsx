@@ -757,40 +757,6 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
         )}
 
         {moduleRows.length > 0 && (
-          <span class={`dp-chip ${moduleDrift > 0 ? "dp-extra" : "dp-keep"}`}>
-            Modules <b>{moduleRows.length}</b>
-          </span>
-        )}
-        {busy && <span class="dp-chip dp-running"><span class="dp-spin" /> {phase === "applying" ? "Applying" : "Planning"} {deviceLabel}</span>}
-      </div>
-
-      {issues.length > 0 && <IssueBanner issues={issues} onJump={jumpTo} />}
-      {error && <div class="dp-error">{error}</div>}
-      {textMode && (
-        <div class="dp-note">
-          The installed declaroid has no structured output yet; showing its plain log instead. Update declaroid for the
-          native view.
-        </div>
-      )}
-      {!online && <div class="dp-note">This device is offline.</div>}
-
-      <div class="dp-body">
-        {!hasRows && !busy && planned && !textMode && <div class="dp-empty">Nothing to show: the device matches its config.</div>}
-        {!hasRows && !busy && !planned && online && <div class="dp-empty">No plan yet. Press Refresh plan.</div>}
-
-        <Section title="To install" kind="install" rows={groups.install} deviceId={deviceId} open />
-        <Section title="To update" kind="update" rows={groups.update} deviceId={deviceId} open />
-        <Section title="To remove" kind="remove" rows={groups.remove} deviceId={deviceId} open />
-        <Section
-          title="Not in the config"
-          kind="extra"
-          rows={groups.extra}
-          deviceId={deviceId}
-          hint="removed by Apply with enforce"
-        />
-        <Section title="Unchanged" kind="keep" rows={groups.keep} deviceId={deviceId} open={pending === 0 && groups.total < 12} />
-
-        {moduleRows.length > 0 && (
           <details class="dp-section" open={moduleDrift > 0}>
             <summary>
               <DpIcon name="chip" />
