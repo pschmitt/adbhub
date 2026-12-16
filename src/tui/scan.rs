@@ -1,5 +1,6 @@
-//! The TUI's network scan view (`n`): the hosts to scan from, their results and
-//! the actions on a result. The view is pure state; `mod.rs` runs the requests.
+//! The TUI's add-device view (`n`): the hosts to scan from, their results, the
+//! actions on a result and manual connect / pair entry. The view is pure state;
+//! `mod.rs` runs the requests.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
@@ -29,14 +30,29 @@ pub enum Act {
     Dismiss(bool),
     /// Put the `devices.<id>.connect` snippet of the selected result in the clipboard.
     Copy,
-    /// Pair with the selected result using this code.
-    Pair(String),
+    /// `adb connect` a typed host:port.
+    ConnectTarget(String),
+    /// Pair with a host:port using a code.
+    Pair {
+        target: String,
+        code: String,
+    },
 }
 
+/// Which field of the manual entry takes the keys.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Field {
+    #[default]
+    Target,
+    Code,
+}
+
+/// Manual entry: a host:port to connect to, or (with a code) to pair with.
 #[derive(Debug, Clone, Default)]
-pub struct PairInput {
+pub struct ManualInput {
     pub target: String,
     pub code: String,
+    pub field: Field,
 }
 
 #[derive(Debug, Default)]
@@ -50,9 +66,18 @@ pub struct ScanView {
     pub show_dismissed: bool,
     /// Set while a scan runs.
     pub progress: Option<Progress>,
-    /// The pairing code being typed.
-    pub pair: Option<PairInput>,
+    /// The manual connect / pair entry being typed.
+    pub manual: Option<ManualInput>,
     pub tick: usize,
+}
+
+impl ManualInput {
+    fn field_mut(&mut self) -> &mut String {
+        match self.field {
+            Field::Target => &mut self.target,
+            Field::Code => &mut self.code,
+        }
+    }
 }
 
 impl ScanView {
@@ -127,21 +152,43 @@ impl ScanView {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> Act {
-        if let Some(input) = self.pair.as_mut() {
+        if let Some(input) = self.manual.as_mut() {
             match key.code {
-                KeyCode::Esc => self.pair = None,
+                KeyCode::Esc => self.manual = None,
+                KeyCode::Tab | KeyCode::BackTab | KeyCode::Up | KeyCode::Down => {
+                    input.field = match input.field {
+                        Field::Target => Field::Code,
+                        Field::Code => Field::Target,
+                    };
+                }
                 KeyCode::Enter => {
+                    let target = input.target.trim().to_owned();
                     let code = input.code.trim().to_owned();
-                    self.pair = None;
-                    if !code.is_empty() {
-                        return Act::Pair(code);
+                    if target.is_empty() {
+                        input.field = Field::Target;
+                    } else if code.is_empty() && input.field == Field::Code {
+                        // Nothing typed to pair with yet.
+                    } else {
+                        self.manual = None;
+                        return if code.is_empty() {
+                            Act::ConnectTarget(target)
+                        } else {
+                            Act::Pair { target, code }
+                        };
                     }
                 }
                 KeyCode::Backspace => {
-                    input.code.pop();
+                    input.field_mut().pop();
                 }
-                KeyCode::Char(c) if c.is_ascii_alphanumeric() && input.code.len() < 12 => {
-                    input.code.push(c);
+                KeyCode::Char(c) => {
+                    let ok = match input.field {
+                        Field::Target => !c.is_whitespace() && !c.is_control(),
+                        Field::Code => c.is_ascii_alphanumeric(),
+                    };
+                    let max = if input.field == Field::Target { 64 } else { 12 };
+                    if ok && input.field_mut().len() < max {
+                        input.field_mut().push(c);
+                    }
                 }
                 _ => {}
             }
@@ -183,13 +230,20 @@ impl ScanView {
             KeyCode::Char('c') if self.row().is_some_and(|r| r.entry.found.can_connect()) => {
                 Act::Connect
             }
+            // Pair with the selected result: its address is prefilled, type the code.
             KeyCode::Char('p') => {
                 if let Some(row) = self.row() {
-                    self.pair = Some(PairInput {
+                    self.manual = Some(ManualInput {
                         target: row.entry.found.target(),
                         code: String::new(),
+                        field: Field::Code,
                     });
                 }
+                Act::None
+            }
+            // Type a host:port to connect to, or pair with (Tab, then the code).
+            KeyCode::Char('m' | '+') => {
+                self.manual = Some(ManualInput::default());
                 Act::None
             }
             KeyCode::Char('d') if self.row().is_some_and(|r| r.status != Status::Dismissed) => {
@@ -296,7 +350,7 @@ pub fn draw(f: &mut Frame<'_>, v: &ScanView, notice: Option<&Notice>, th: &Theme
 
     // Header: the title, and the hosts to scan from (the selected one marked).
     let left = vec![Span::styled(
-        th.st.with_icon(Glyph::Scan, "network scan"),
+        th.st.with_icon(Glyph::Scan, "add device"),
         th.accent().add_modifier(Modifier::BOLD),
     )];
     let mut right: Vec<Span> = Vec::new();
@@ -385,7 +439,10 @@ pub fn draw(f: &mut Frame<'_>, v: &ScanView, notice: Option<&Notice>, th: &Theme
         if rows.is_empty() {
             let lines = vec![
                 Line::styled("No ADB devices found", th.bold()),
-                Line::styled("⏎ scans from the selected host.", th.dim()),
+                Line::styled(
+                    "⏎ scans from the selected host, m connects or pairs by address.",
+                    th.dim(),
+                ),
             ];
             f.render_widget(centered(lines, body), body);
         } else {
@@ -423,13 +480,28 @@ pub fn draw(f: &mut Frame<'_>, v: &ScanView, notice: Option<&Notice>, th: &Theme
         };
         f.render_widget(Paragraph::new(Line::styled(n.text.as_str(), style)), note);
     }
-    let line = if let Some(p) = &v.pair {
-        Line::from(vec![
-            Span::styled(format!("Pairing code for {}: ", p.target), th.accent()),
-            Span::raw(p.code.clone()),
-            Span::styled("▏", th.accent()),
-            Span::styled("  ⏎ pair · esc cancel", th.dim()),
-        ])
+    let line = if let Some(m) = &v.manual {
+        let field = |label: &str, text: &str, active: bool| {
+            let mut spans = vec![
+                Span::styled(
+                    format!("{label}: "),
+                    if active { th.accent() } else { th.dim() },
+                ),
+                Span::raw(text.to_owned()),
+            ];
+            if active {
+                spans.push(Span::styled("▏", th.accent()));
+            }
+            spans
+        };
+        let mut spans = field("host:port", &m.target, m.field == Field::Target);
+        spans.push(Span::raw("  "));
+        spans.extend(field("pairing code", &m.code, m.field == Field::Code));
+        spans.push(Span::styled(
+            "  ⏎ connect (pair with a code) · tab field · esc cancel",
+            th.dim(),
+        ));
+        Line::from(spans)
     } else {
         hints(
             th,
@@ -439,6 +511,7 @@ pub fn draw(f: &mut Frame<'_>, v: &ScanView, notice: Option<&Notice>, th: &Theme
                 ("⏎", "scan"),
                 ("c", "connect"),
                 ("p", "pair"),
+                ("m", "by address"),
                 ("d", "dismiss"),
                 ("u", "restore"),
                 ("a", "dismissed"),
@@ -573,21 +646,67 @@ mod tests {
         assert_eq!(v.handle_key(key(KeyCode::Char('d'))), Act::None);
     }
 
+    fn type_text(v: &mut ScanView, text: &str) {
+        for c in text.chars() {
+            v.handle_key(key(KeyCode::Char(c)));
+        }
+    }
+
     #[test]
-    fn pairing_asks_for_the_code() {
+    fn pairing_a_result_asks_for_the_code() {
         let mut v = view();
         v.handle_key(key(KeyCode::Down));
         assert_eq!(v.handle_key(key(KeyCode::Char('p'))), Act::None);
-        assert_eq!(v.pair.as_ref().unwrap().target, "10.0.0.3:5555");
-        for c in "12x45".chars() {
-            v.handle_key(key(KeyCode::Char(c)));
-        }
+        assert_eq!(v.manual.as_ref().unwrap().target, "10.0.0.3:5555");
+        type_text(&mut v, "12x45");
         v.handle_key(key(KeyCode::Backspace));
-        assert_eq!(v.handle_key(key(KeyCode::Enter)), Act::Pair("12x4".into()));
-        assert!(v.pair.is_none());
+        assert_eq!(
+            v.handle_key(key(KeyCode::Enter)),
+            Act::Pair {
+                target: "10.0.0.3:5555".into(),
+                code: "12x4".into()
+            }
+        );
+        assert!(v.manual.is_none());
         v.handle_key(key(KeyCode::Char('p')));
         assert_eq!(v.handle_key(key(KeyCode::Esc)), Act::None);
-        assert!(v.pair.is_none());
+        assert!(v.manual.is_none());
+    }
+
+    #[test]
+    fn manual_entry_connects_or_pairs_by_address() {
+        let mut v = view();
+        v.handle_key(key(KeyCode::Char('m')));
+        // No address yet: stays open.
+        assert_eq!(v.handle_key(key(KeyCode::Enter)), Act::None);
+        assert!(v.manual.is_some());
+        type_text(&mut v, "10.0.0.9:5555");
+        assert_eq!(
+            v.handle_key(key(KeyCode::Enter)),
+            Act::ConnectTarget("10.0.0.9:5555".into())
+        );
+        assert!(v.manual.is_none());
+        // Tab to the code: pairs.
+        v.handle_key(key(KeyCode::Char('m')));
+        type_text(&mut v, "10.0.0.9:37123");
+        v.handle_key(key(KeyCode::Tab));
+        // Enter without a code does nothing.
+        assert_eq!(v.handle_key(key(KeyCode::Enter)), Act::None);
+        type_text(&mut v, "123456");
+        assert_eq!(
+            v.handle_key(key(KeyCode::Enter)),
+            Act::Pair {
+                target: "10.0.0.9:37123".into(),
+                code: "123456".into()
+            }
+        );
+    }
+
+    #[test]
+    fn manual_entry_works_without_results() {
+        let mut v = ScanView::default();
+        v.handle_key(key(KeyCode::Char('m')));
+        assert!(v.manual.is_some());
     }
 
     #[test]
@@ -603,7 +722,7 @@ mod tests {
         let mut v = view();
         let out = render(&v, Style::plain());
         for want in [
-            "network scan",
+            "add device",
             "fnuc ★",
             "gk4 (offline)",
             "10.0.0.2:5555",
@@ -628,11 +747,14 @@ mod tests {
         });
         assert!(render(&v, Style::plain()).contains("probing 64/1022"));
         v.progress = None;
-        v.pair = Some(PairInput {
+        v.manual = Some(ManualInput {
             target: "10.0.0.3:5555".into(),
             code: "12".into(),
+            field: Field::Code,
         });
-        assert!(render(&v, Style::plain()).contains("Pairing code for 10.0.0.3:5555: 12"));
+        let out = render(&v, Style::plain());
+        assert!(out.contains("host:port: 10.0.0.3:5555"), "{out}");
+        assert!(out.contains("pairing code: 12"), "{out}");
         let icons = render(
             &view(),
             Style {

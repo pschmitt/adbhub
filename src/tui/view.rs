@@ -505,9 +505,9 @@ pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme, ui: &mut Ui) {
         f.render_widget(Paragraph::new(Line::styled(n.text.as_str(), style)), note);
     }
     let scan_label = if m.scan_new > 0 {
-        format!("network scan ★{}", m.scan_new)
+        format!("add device ★{}", m.scan_new)
     } else {
-        "network scan".to_owned()
+        "add device".to_owned()
     };
     let line = if m.ask.is_some() {
         hints(th, &[("y", "yes, connect"), ("n", "cancel")])
@@ -786,7 +786,7 @@ mod tests {
             "usb",
             "127.0.0.1:55556",
             "via gk4",
-            "↑↓ navigate · ⏎ screen · s shell · l log · S full shell · v scrcpy · c connect · n network scan · P screenshot · tab tabs · / filter · q quit",
+            "↑↓ navigate · ⏎ screen · s shell · l log · S full shell · v scrcpy · c connect · n add device · P screenshot · tab tabs · / filter · q quit",
             "Screen │ Shell │ Logcat │ Info",
             "Press ⏎ to show the screen",
         ] {
@@ -833,7 +833,7 @@ mod tests {
         assert!(!render(&m, Style::plain(), 160, 20).contains('★'));
         m.scan_new = 2;
         let out = render(&m, Style::plain(), 160, 20);
-        assert!(out.contains("n network scan ★2"), "{out}");
+        assert!(out.contains("n add device ★2"), "{out}");
     }
 
     #[test]

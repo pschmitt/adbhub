@@ -685,7 +685,13 @@ impl App {
                     Ok(text)
                 });
             }
-            (ScanAct::Pair(code), Some((target, ..))) => {
+            (ScanAct::ConnectTarget(target), _) => {
+                self.m.notify(Level::Info, format!("connecting {target}"));
+                self.scan_request(move |c| async move {
+                    c.scan_connect(host.as_deref(), &target).await
+                });
+            }
+            (ScanAct::Pair { target, code }, _) => {
                 self.m.notify(Level::Info, format!("pairing {target}"));
                 self.scan_request(
                     move |c| async move { c.pair(host.as_deref(), &target, &code).await },
