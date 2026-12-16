@@ -87,3 +87,8 @@ html.lite .float-nav-panel {
 .lite-modes .seg-btn {
   flex: 1;
 }
+
+/* Opens over the stream settings page (z-index 60) */
+.modal-backdrop.lite-backdrop {
+  z-index: 65;
+}

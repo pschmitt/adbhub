@@ -37,6 +37,10 @@
 }
 
 /* Top app bar */
+.modal-backdrop.sset-backdrop {
+  z-index: 60;
+}
+
 .modal-card.sset-card:focus {
   outline: none;
 }
@@ -193,6 +197,15 @@
   opacity: 0.38;
 }
 
+.sset-chev {
+  flex: none;
+  color: var(--m-on-var);
+}
+
+.sset-tap:disabled .sset-chev {
+  opacity: 0.38;
+}
+
 .sset-icon {
   flex: none;
   display: grid;
@@ -329,8 +342,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 0 12px;
+  gap: 4px;
+  padding: 0 4px;
   border: 0;
   border-left: 1px solid var(--m-outline);
   background: transparent;
@@ -447,14 +460,12 @@
   -webkit-tap-highlight-color: transparent;
 }
 
-.sset-tonal svg,
-.sset-foot .btn svg {
+.sset-tonal svg {
   width: 18px;
   height: 18px;
 }
 
-.sset-tonal,
-.sset-foot .btn {
+.sset-tonal {
   background: var(--m-sec);
   color: var(--m-on);
 }
@@ -495,32 +506,6 @@
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-}
-
-/* Footer lines (lite mode reason): supporting text plus a tonal button */
-.sset-foot {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 0 24px 16px 64px;
-  font-size: 0.875rem;
-  line-height: 1.25rem;
-  color: var(--m-on-var);
-}
-
-.sset-foot .btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  height: 40px;
-  padding: 0 24px;
-  border: 0;
-  border-radius: 20px;
-  font: inherit;
-  font-size: 0.875rem;
-  font-weight: 500;
-  cursor: pointer;
 }
 
 /* Phones: a full-screen page, Back/close at the top left */
@@ -573,11 +558,6 @@
 
   .sset-control {
     padding-left: 16px;
-    padding-right: 16px;
-  }
-
-  .sset-foot {
-    padding-left: 56px;
     padding-right: 16px;
   }
 

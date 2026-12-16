@@ -53,7 +53,7 @@ export function LiteDialog() {
   if (!dialog) return null;
   const p = policy(true);
   return createPortal(
-    <div class="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && openLiteSettings(false)}>
+    <div class="modal-backdrop lite-backdrop" onPointerDown={(e) => e.target === e.currentTarget && openLiteSettings(false)}>
       <div class="modal-card" role="dialog" aria-modal="true" aria-label="Lite mode">
         <div class="modal-header">
           <h2>Lite mode</h2>

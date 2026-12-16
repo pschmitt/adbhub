@@ -11,10 +11,10 @@ import {
   saveStayAwake,
 } from "./components/ScrcpyViewer";
 import { loadStatsForNerds, saveStatsForNerds } from "./components/StatsForNerds";
-import { LITE_MODES, setLiteMode, type ConnectionState, type LiteMode } from "./connection";
+import { LITE_MODES, openLiteSettings, setLiteMode, type ConnectionState, type LiteMode } from "./connection";
 import type { NotifyState } from "./notify";
 import type { NavStyle } from "./components/FloatingNav";
-import { liteSummary } from "./liteQuick";
+import { liteHint } from "./liteQuick";
 import { loadAudio, loadVolume, saveAudio } from "./audio";
 import { loadVibration, saveVibration, vibrationUnsupported } from "./vibration";
 import { toast } from "./toast";
@@ -151,7 +151,6 @@ export function buildStreamSettings(ctx: StreamSettingsContext): Setting[] {
     statsForNerds, toggleStatsForNerds, audioOn, setAudio, vibrationProblem, vibrationOn, toggleVibration,
     audioInLite, setAudioInLite, setVolumeTick, backToDevice, setBackToDevice,
   } = prefs;
-  const summary = liteSummary(conn);
   const out: Setting[] = [];
   const viewing = Boolean(dev?.online && (tab === "screen" || activeRemoteApp));
   const liteNoAudio = conn.decision.active && !audioInLite;
@@ -162,7 +161,7 @@ export function buildStreamSettings(ctx: StreamSettingsContext): Setting[] {
       group: "picture",
       icon: icon("rotate"),
       title: "Orientation",
-      hint: "Turn the picture to a fixed orientation in this browser; Auto follows the device.",
+      hint: "Fixed orientation in this browser; Auto follows the device.",
       restarts: true,
       control: {
         kind: "choice",
@@ -266,7 +265,7 @@ export function buildStreamSettings(ctx: StreamSettingsContext): Setting[] {
       title: "Vibration",
       hint: vibrationProblem
         ? `${vibrationProblem} (Chrome on Android can).`
-        : "Vibrate this device when the phone vibrates (Android 12+). The window that plays the audio gets it; otherwise the last one that switched it on. Allowed in lite mode (tiny data).",
+        : "Vibrate this device when the phone vibrates (Android 12+).",
       disabled: vibrationProblem !== null,
       control: { kind: "switch", value: vibrationOn, set: (v) => v !== vibrationOn && toggleVibration() },
     });
@@ -326,13 +325,21 @@ export function buildStreamSettings(ctx: StreamSettingsContext): Setting[] {
     group: "connection",
     icon: icon("leaf"),
     title: "Lite mode",
-    hint: `${summary}. A lighter stream and UI on a slow or metered link; audio stays off. Applies at the next stream connect.`,
+    hint: liteHint(conn),
     control: {
       kind: "choice",
       value: conn.mode,
       options: LITE_MODES.map((m) => ({ id: m.id, label: m.label, title: m.title })),
       set: (v) => setLiteMode(v as LiteMode),
     },
+  });
+  out.push({
+    id: "signals",
+    group: "connection",
+    icon: icon("scan"),
+    title: "Connection signals",
+    hint: "Why lite mode is on or off",
+    control: { kind: "action", chevron: true, run: () => openLiteSettings() },
   });
   const { notify, layout } = ctx;
   if (dev && viewing && layout) {
@@ -341,19 +348,13 @@ export function buildStreamSettings(ctx: StreamSettingsContext): Setting[] {
       group: "connection",
       icon: icon("refresh"),
       title: "Reconnect stream",
+      hint: "Restart the stream from this device",
       control: {
-        kind: "actions",
-        actions: [
-          {
-            id: "reconnect",
-            label: "Reconnect",
-            icon: icon("refresh"),
-            run: () => {
-              viewerActionsRef.current?.reconnect();
-              toast("Reconnecting the stream…", "info", "screen");
-            },
-          },
-        ],
+        kind: "action",
+        run: () => {
+          viewerActionsRef.current?.reconnect();
+          toast("Reconnecting the stream…", "info", "screen");
+        },
       },
     });
   }
@@ -363,20 +364,10 @@ export function buildStreamSettings(ctx: StreamSettingsContext): Setting[] {
       group: "notifications",
       icon: icon("bell"),
       title: "Forward notifications",
-      hint: notify.text,
+      hint: notify.enforced && notify.status === "on" ? `${notify.text} · tap to check` : notify.text,
       disabled: notify.busy,
       control: notify.enforced
-        ? {
-            kind: "actions",
-            actions: [
-              {
-                id: "check",
-                label: notify.status === "on" ? "Check / repair" : "Enable",
-                icon: icon("bell"),
-                run: notify.check,
-              },
-            ],
-          }
+        ? { kind: "action", run: notify.check }
         : { kind: "switch", value: notify.status === "on", set: notify.setOn },
     });
   }

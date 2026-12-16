@@ -28,6 +28,8 @@ export type Control =
   | { kind: "switch"; value: boolean; set: (v: boolean) => void }
   | { kind: "choice"; value: string; options: { id: string; label: string; title?: string }[]; set: (v: string) => void }
   | { kind: "slider"; value: number; min: number; max: number; set: (v: number) => void; format?: (v: number) => string }
+  /** A single tappable row (no widget): tapping runs it; `chevron` marks one that opens something. */
+  | { kind: "action"; run: () => void; chevron?: boolean }
   | { kind: "actions"; actions: { id: string; label: string; title?: string; icon?: JSX.Element; run: () => void }[] };
 
 /**
@@ -54,8 +56,6 @@ export interface Setting {
 
 interface Props {
   settings: Setting[];
-  /** Shown under the Connection group (the reason, a link to the signals). */
-  footer?: Partial<Record<SettingGroup, ComponentChildren>>;
   onClose: () => void;
   /** Called after "Apply" ran the staged changes. */
   onApplied: (restarted: number) => void;
@@ -72,7 +72,7 @@ function sameValue(c: Control, v: unknown): boolean {
  * that restart the stream are staged (shown as pending) and applied together
  * with one restart; the others apply at once.
  */
-export function StreamSettingsDialog({ settings, footer, onClose, onApplied }: Props) {
+export function StreamSettingsDialog({ settings, onClose, onApplied }: Props) {
   const [draft, setDraft] = useState<Draft>({});
   const cardRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -80,7 +80,7 @@ export function StreamSettingsDialog({ settings, footer, onClose, onApplied }: P
     const card = cardRef.current;
     card?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") return onClose();
+      if (e.key === "Escape") return document.querySelector(".lite-backdrop") ? undefined : onClose();
       if (e.key !== "Tab" || !card) return;
       // Keep Tab inside the dialog.
       const items = [...card.querySelectorAll<HTMLElement>("button:not(:disabled), input, [href], [tabindex]:not([tabindex='-1'])")];
@@ -171,6 +171,21 @@ export function StreamSettingsDialog({ settings, footer, onClose, onApplied }: P
         </div>
       );
     }
+    if (c.kind === "action") {
+      return (
+        <div key={s.id} class={cls}>
+          <button class="sset-item sset-tap" disabled={s.disabled} onClick={c.run}>
+            <span class="sset-icon">{s.icon}</span>
+            {text}
+            {c.chevron && (
+              <svg class="sset-chev" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m9 6 6 6-6 6" />
+              </svg>
+            )}
+          </button>
+        </div>
+      );
+    }
     return (
       <div key={s.id} class={cls}>
         <div class="sset-item">
@@ -189,7 +204,7 @@ export function StreamSettingsDialog({ settings, footer, onClose, onApplied }: P
                   onClick={() => change(s, o.id)}
                 >
                   {shown === o.id && (
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <path d="M5 12.5l4.5 4.5L19 7.5" />
                     </svg>
                   )}
@@ -242,12 +257,11 @@ export function StreamSettingsDialog({ settings, footer, onClose, onApplied }: P
         <div class="sset-body">
           {SETTING_GROUPS.map((g) => {
             const rows = settings.filter((s) => s.group === g.id);
-            if (rows.length === 0 && !footer?.[g.id]) return null;
+            if (rows.length === 0) return null;
             return (
               <section key={g.id} class="sset-group" aria-label={g.title}>
                 <h3>{g.title}</h3>
                 {rows.map(row)}
-                {footer?.[g.id]}
               </section>
             );
           })}

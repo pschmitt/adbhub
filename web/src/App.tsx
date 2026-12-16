@@ -368,8 +368,11 @@ const MENU_ICONS: Record<string, JSX.Element> = {
   stats: <path d="M3 12h4l3-8 4 16 3-8h4" />,
   touch: (
     <>
-      <circle cx="12" cy="12" r="3" />
-      <circle cx="12" cy="12" r="8" stroke-dasharray="3 3" />
+      <path d="M22 14a8 8 0 0 1-8 8" />
+      <path d="M18 11v-1a2 2 0 0 0-2-2a2 2 0 0 0-2 2" />
+      <path d="M14 10V9a2 2 0 0 0-2-2a2 2 0 0 0-2 2v1" />
+      <path d="M10 9.5V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v10" />
+      <path d="M18 11a2 2 0 1 1 4 0v3a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />
     </>
   ),
   resize: (
@@ -850,16 +853,6 @@ function RemoteAppViewer({ device, pkg }: { device: string; pkg: string }) {
         createPortal(
           <StreamSettingsDialog
             settings={settings}
-            footer={{
-              connection: (
-                <div class="sset-foot">
-                  <span>{conn.decision.active ? `Lite mode is on: ${conn.decision.reason}.` : "Lite mode is off."}</span>
-                  <button class="btn" onClick={() => openLiteSettings()}>
-                    Show connection signals
-                  </button>
-                </div>
-              ),
-            }}
             onClose={() => setShowSettings(false)}
             onApplied={(n) => {
               toast(`${n} setting${n > 1 ? "s" : ""} applied (restarting the stream)`, "ok", "screen");
@@ -2243,16 +2236,6 @@ export function App() {
           {showSettings && (
             <StreamSettingsDialog
               settings={streamSettings()}
-              footer={{
-                connection: (
-                  <div class="sset-foot">
-                    <span>{conn.decision.active ? `Lite mode is on: ${conn.decision.reason}.` : "Lite mode is off."}</span>
-                    <button class="btn" onClick={() => openLiteSettings()}>
-                      Show connection signals
-                    </button>
-                  </div>
-                ),
-              }}
               onClose={() => setShowSettings(false)}
               onApplied={(n) => {
                 toast(`${n} setting${n > 1 ? "s" : ""} applied (restarting the stream)`, "ok", "screen");

@@ -21,3 +21,10 @@ export function cycleLite(conn: ConnectionState) {
     "screen",
   );
 }
+
+/** The state line under the "Lite mode" setting: short, no explanation (that is in the signals dialog). */
+export function liteHint(conn: ConnectionState): string {
+  if (conn.mode === "on") return "Always on";
+  if (conn.mode === "off") return "Always off";
+  return conn.decision.active ? `On · ${conn.decision.reason}` : "Off · switches on by itself on slow or metered links";
+}
