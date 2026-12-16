@@ -261,6 +261,9 @@ struct App {
     scan_rx: mpsc::UnboundedReceiver<ScanMsg>,
     notif_tx: mpsc::UnboundedSender<NotifMsg>,
     notif_rx: mpsc::UnboundedReceiver<NotifMsg>,
+    /// Stored last pictures of offline devices, decoded in the background.
+    shot_tx: mpsc::UnboundedSender<(String, Option<(DynamicImage, u64)>)>,
+    shot_rx: mpsc::UnboundedReceiver<(String, Option<(DynamicImage, u64)>)>,
     client: HubClient,
     tools: Tools,
     theme: Theme,
@@ -465,6 +468,7 @@ impl App {
         };
         let name = device.id.clone();
         let label = device.label.clone();
+        let device_online = device.online;
         let ask_connect = device.confirm.connect
             && !self.confirmed.contains(&name)
             && action.needs_connect_confirmation();
@@ -486,6 +490,23 @@ impl App {
                 self.draw(terminal)?;
                 match self.open(terminal, &name, action).await {
                     Ok(()) => self.m.notice = None,
+                    Err(err) => self.m.notify(Level::Err, format!("{err:#}")),
+                }
+            }
+            Action::Screenshot if !device_online => {
+                // Offline: the stored last picture instead of a new capture.
+                let saved = match self.client.lastshot(&name).await {
+                    Ok(Some((jpeg, at))) => {
+                        screenshot::save_jpeg_to_pictures(&name, at, &jpeg).await
+                    }
+                    Ok(None) => Err(anyhow::anyhow!("no stored screenshot of {label}")),
+                    Err(err) => Err(err),
+                };
+                match saved {
+                    Ok(path) => self.m.notify(
+                        Level::Ok,
+                        format!("saved {} (last screenshot, offline)", path.display()),
+                    ),
                     Err(err) => self.m.notify(Level::Err, format!("{err:#}")),
                 }
             }
@@ -652,6 +673,48 @@ impl App {
                 self.dirty = true;
             }
         }
+    }
+
+    /// The Screen tab of an offline device shows the hub's stored last picture:
+    /// ask for it once, and ask again after the device was online in between.
+    fn poll_lastshots(&mut self) {
+        let online: Vec<String> = self
+            .m
+            .devices
+            .iter()
+            .filter(|d| d.online)
+            .map(|d| d.id.clone())
+            .collect();
+        self.ui.lastshots.retain(|id, _| !online.contains(id));
+        while let Ok((device, shot)) = self.shot_rx.try_recv() {
+            self.ui.set_lastshot(&device, shot);
+            self.dirty = true;
+        }
+        let Some(d) = self.m.selected_device() else {
+            return;
+        };
+        if self.m.tab != Tab::Screen
+            || d.online
+            || self.client.is_node()
+            || self.ui.lastshots.contains_key(&d.id)
+        {
+            return;
+        }
+        let id = d.id.clone();
+        self.ui.lastshots.insert(id.clone(), Default::default());
+        let (client, tx) = (self.client.clone(), self.shot_tx.clone());
+        tokio::spawn(async move {
+            let shot = match client.lastshot(&id).await {
+                Ok(Some((jpeg, at))) => tokio::task::spawn_blocking(move || {
+                    image::load_from_memory(&jpeg).ok().map(|img| (img, at))
+                })
+                .await
+                .ok()
+                .flatten(),
+                _ => None,
+            };
+            let _ = tx.send((id, shot));
+        });
     }
 
     /// Fetch the cached scan results into the scan view.
@@ -1149,7 +1212,10 @@ pub async fn run_tui(
     let client = HubClient::new(base_url, token_file);
     let (scan_tx, scan_rx) = mpsc::unbounded_channel();
     let (notif_tx, notif_rx) = mpsc::unbounded_channel();
+    let (shot_tx, shot_rx) = mpsc::unbounded_channel();
     let mut app = App {
+        shot_tx,
+        shot_rx,
         scan_tx,
         scan_rx,
         notif_tx,
@@ -1219,6 +1285,7 @@ impl App {
                 self.dirty = true;
             }
             self.poll_panes();
+            self.poll_lastshots();
             self.poll_scan();
             self.poll_notifs();
             if self.dirty {

@@ -873,6 +873,46 @@ mod tests {
     }
 
     #[test]
+    fn lastshot_completes_its_flags_and_parses() {
+        use clap::{CommandFactory, Parser};
+        let mut cmd = crate::Cli::command();
+        let args: Vec<std::ffi::OsString> = ["adbhub", "lastshot", "--"]
+            .iter()
+            .map(Into::into)
+            .collect();
+        let got = values(clap_complete::engine::complete(&mut cmd, args, 2, None).unwrap());
+        for want in ["--output", "--json"] {
+            assert!(got.iter().any(|s| s == want), "{want} in {got:?}");
+        }
+        let subs = values(
+            clap_complete::engine::complete(
+                &mut crate::Cli::command(),
+                ["adbhub", "lastsh"].iter().map(Into::into).collect(),
+                1,
+                None,
+            )
+            .unwrap(),
+        );
+        assert_eq!(subs, ["lastshot"]);
+        match crate::Cli::try_parse_from(["adbhub", "lastshot", "p11", "-o", "-"])
+            .unwrap()
+            .command
+        {
+            crate::Commands::Lastshot {
+                device,
+                output,
+                json,
+            } => {
+                assert_eq!(device.as_deref(), Some("p11"));
+                assert_eq!(output, Some(std::path::PathBuf::from("-")));
+                assert!(!json);
+            }
+            _ => panic!("not the lastshot command"),
+        }
+        assert!(crate::Cli::try_parse_from(["adbhub", "lastshot", "--json"]).is_ok());
+    }
+
+    #[test]
     fn scrcpy_completes_its_audio_flag_and_defaults_to_off() {
         use clap::{CommandFactory, Parser};
         let mut cmd = crate::Cli::command();

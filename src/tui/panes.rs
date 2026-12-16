@@ -58,6 +58,17 @@ impl ScreenView {
     }
 }
 
+/// The stored last screen-on picture of a device (see `lastshot`), grayed out,
+/// shown on the Screen tab while the device is offline. `proto` stays `None`
+/// while it loads or when the hub has none.
+#[derive(Default)]
+pub struct LastShotView {
+    pub proto: Option<StatefulProtocol>,
+    pub size: (u32, u32),
+    /// When it was taken (Unix seconds).
+    pub at: u64,
+}
+
 /// What the panes show; the event loop owns and feeds it.
 #[derive(Default)]
 pub struct Ui {
@@ -66,6 +77,8 @@ pub struct Ui {
     pub screen: Option<ScreenView>,
     pub shells: HashMap<String, Shell>,
     pub logs: HashMap<String, super::logcat::LogView>,
+    /// Per device: asked for already (even when there is none).
+    pub lastshots: HashMap<String, LastShotView>,
 }
 
 impl Ui {
@@ -81,6 +94,21 @@ impl Ui {
         if let Some(screen) = self.screen.as_mut().filter(|s| s.device == device) {
             screen.size = (img.width(), img.height());
             screen.proto = Some(picker.new_resize_protocol(img));
+        }
+    }
+}
+
+impl Ui {
+    /// Show the stored picture `img` of `device`, taken at `at`.
+    pub fn set_lastshot(&mut self, device: &str, img: Option<(DynamicImage, u64)>) {
+        let Some(picker) = self.picker.as_ref() else {
+            return;
+        };
+        let view = self.lastshots.entry(device.to_owned()).or_default();
+        if let Some((img, at)) = img {
+            view.size = (img.width(), img.height());
+            view.at = at;
+            view.proto = Some(picker.new_resize_protocol(img.grayscale()));
         }
     }
 }
@@ -185,6 +213,13 @@ fn draw_screen(
 ) {
     let font = ui.font_size();
     let Some(screen) = ui.screen.as_mut().filter(|s| s.device == d.id) else {
+        if !d.online
+            && let Some(shot) = ui.lastshots.get_mut(&d.id)
+            && shot.proto.is_some()
+        {
+            draw_lastshot(f, th, shot, font, inner);
+            return;
+        }
         f.render_widget(
             hint_lines(th, d.label.clone(), "Press ⏎ to show the screen", inner),
             inner,
@@ -228,6 +263,32 @@ fn draw_screen(
                 inner,
             );
         }
+    }
+}
+
+/// An offline device's stored last picture, grayed, under a line that says
+/// when it was taken.
+fn draw_lastshot(
+    f: &mut Frame<'_>,
+    th: &Theme,
+    shot: &mut LastShotView,
+    font: (u16, u16),
+    inner: Rect,
+) {
+    let [note, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
+    let text = format!(
+        " {}",
+        crate::lastshot::caption(true, crate::lastshot::now_secs(), shot.at)
+    );
+    let text = layout::clip(&text, note.width as usize);
+    f.render_widget(Paragraph::new(Line::styled(text, th.dim())), note);
+    if let Some(proto) = shot.proto.as_mut() {
+        let fit = fit_rect(rest, shot.size, font);
+        f.render_stateful_widget(
+            StatefulImage::default().resize(Resize::Fit(None)),
+            fit,
+            proto,
+        );
     }
 }
 

@@ -422,9 +422,9 @@ pub fn pictures_dir() -> PathBuf {
     base.join("adbhub")
 }
 
-/// `<device>-<YYYYmmdd-HHMMSS>.png` (local time), without path separators.
-pub fn file_name(device: &str) -> String {
-    let safe: String = device
+/// `device` as a file name part: anything but letters, digits and `-_.` becomes `_`.
+pub fn safe_name(device: &str) -> String {
+    device
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
@@ -433,9 +433,14 @@ pub fn file_name(device: &str) -> String {
                 '_'
             }
         })
-        .collect();
+        .collect()
+}
+
+/// `<device>-<YYYYmmdd-HHMMSS>.png` (local time), without path separators.
+pub fn file_name(device: &str) -> String {
     format!(
-        "{safe}-{}.png",
+        "{}-{}.png",
+        safe_name(device),
         chrono::Local::now().format("%Y%m%d-%H%M%S")
     )
 }
@@ -448,6 +453,19 @@ pub async fn save_to_pictures(device: &str, png: &[u8]) -> Result<PathBuf> {
         .with_context(|| format!("creating {}", dir.display()))?;
     let path = dir.join(file_name(device));
     tokio::fs::write(&path, png)
+        .await
+        .with_context(|| format!("writing {}", path.display()))?;
+    Ok(path)
+}
+
+/// Write a stored last picture (`jpeg`, taken at `at`) into [`pictures_dir`].
+pub async fn save_jpeg_to_pictures(device: &str, at: u64, jpeg: &[u8]) -> Result<PathBuf> {
+    let dir = pictures_dir();
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .with_context(|| format!("creating {}", dir.display()))?;
+    let path = dir.join(crate::lastshot::file_name(device, at));
+    tokio::fs::write(&path, jpeg)
         .await
         .with_context(|| format!("writing {}", path.display()))?;
     Ok(path)

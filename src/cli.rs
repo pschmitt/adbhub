@@ -294,6 +294,31 @@ impl HubClient {
         })
     }
 
+    /// The hub's stored last screen-on picture of `device` (JPEG) and when it was
+    /// taken (Unix seconds); `None` when there is none. Never touches the device.
+    pub async fn lastshot(&self, device: &str) -> Result<Option<(Vec<u8>, u64)>> {
+        self.require_http()?;
+        let url = format!("{}/api/devices/{device}/lastshot", self.base);
+        let resp = self
+            .http
+            .get(&url)
+            .send()
+            .await
+            .with_context(|| format!("GET {url}"))?;
+        let status = resp.status();
+        let at = resp
+            .headers()
+            .get("x-shot-at")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok());
+        let body = resp.bytes().await?;
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        anyhow::ensure!(status.is_success(), "{}", error_text(&body));
+        Ok(Some((body.to_vec(), at.unwrap_or(0))))
+    }
+
     pub async fn declaroid_stream(&self, device: &str, apply: bool, enforce: bool) -> Result<()> {
         self.require_http()?;
         let resp = if apply {

@@ -45,6 +45,29 @@ On the hub the CLI calls the HTTP API; on a node it captures locally through the
 relay with this host's adb and scrcpy (the version comes from `scrcpy --version`, the
 jar from `SCRCPY_SERVER_PATH` or next to the `scrcpy` binary).
 
+## Last screenshot
+
+The hub keeps the last picture taken while a device's screen was on (one JPEG per
+device, in its cache directory). The web dashboard shows it grayed out for a device
+whose screen is off or that is offline ("Offline · last seen 5m ago").
+
+```sh
+adbhub lastshot [DEVICE] [-o FILE|-] [--json]
+```
+
+- Reads the stored picture from the hub and never touches the device. Without `-o` it
+  is saved to `./<device>-lastshot-<yyyymmdd-HHMMSS>.jpg`, where the time is when the
+  picture was taken. `-o -` writes it to stdout (refused on a terminal).
+- A status line on stderr says how old it is; `--json` prints
+  `{"device": ..., "shot_at": <unix seconds>, "path": ...}` instead.
+- Without a stored picture it fails with a clear error (use `adbhub screenshot` for a
+  new one). Needs the hub's HTTP API, so not a node's socket.
+- TUI: the Screen tab of an offline device shows the stored picture grayed out under
+  "Offline · last seen <age>" (when the picture is there, else the usual hint), and `P`
+  on an offline device saves it to the pictures directory instead of capturing.
+- API: `GET /api/devices/{id}/lastshot` answers the JPEG with `X-Shot-At` (Unix
+  seconds), or `404`.
+
 ## API
 
 `GET /api/devices/{id}/screenshot?mode=auto|screencap|scrcpy&full=1&max_side=N&format=png|jpeg`

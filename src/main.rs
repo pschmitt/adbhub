@@ -261,6 +261,19 @@ enum Commands {
         #[arg(short, long)]
         yes: bool,
     },
+    /// Save the last screenshot the hub stored while the device's screen was on
+    /// (a JPEG, as the dashboard shows it for a device that is off or offline).
+    /// Never touches the device. Default file: `./<device>-lastshot-<time>.jpg`.
+    Lastshot {
+        #[arg(add = ArgValueCompleter::new(complete::device))]
+        device: Option<String>,
+        /// Write the JPEG to FILE (`-`: to stdout) instead of `./<device>-lastshot-<time>.jpg`.
+        #[arg(short, long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+        output: Option<PathBuf>,
+        /// Print `{device, shot_at, path}` as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show the device log (logcat), filtered by app, level, tag, text and time.
     Logcat {
         #[arg(add = ArgValueCompleter::new(complete::device))]
@@ -809,6 +822,15 @@ async fn run() -> Result<()> {
             }
             deliver_screenshot(&id, &shot, output.as_deref(), copy, open, &out).await
         }
+        Commands::Lastshot {
+            device,
+            output,
+            json,
+        } => {
+            let client = HubClient::new(&url, &cli.token_file);
+            let id = pick(&client, device, cli.strict, &tools).await?;
+            lastshot_command(&client, &id, output.as_deref(), json, &out).await
+        }
         Commands::Logcat {
             device,
             app,
@@ -1079,6 +1101,56 @@ fn print_scan_rows(rows: &[scan::store::Row], show_connected: bool, out: &style:
         print!("{}", render::scan_table(&shown, out));
     }
     hidden
+}
+
+/// `adbhub lastshot`: save the hub's stored last screen-on picture of `id`.
+async fn lastshot_command(
+    client: &HubClient,
+    id: &str,
+    output: Option<&std::path::Path>,
+    json: bool,
+    out: &style::Style,
+) -> Result<()> {
+    use std::io::{IsTerminal, Write};
+    let (jpeg, at) = client.lastshot(id).await?.ok_or_else(|| {
+        anyhow::anyhow!(
+            "no stored screenshot of {id}: the hub keeps one only after the screen was on \
+             while it was watched (use `adbhub screenshot` for a new one)"
+        )
+    })?;
+    let age = render::ago(lastshot::now_secs(), at);
+    if output == Some(std::path::Path::new("-")) {
+        anyhow::ensure!(!json, "--json needs a file: leave out `-o -`");
+        anyhow::ensure!(
+            !std::io::stdout().is_terminal(),
+            "refusing to write a JPEG to the terminal: redirect stdout or give a file with -o"
+        );
+        let mut stdout = std::io::stdout().lock();
+        stdout.write_all(&jpeg)?;
+        stdout.flush()?;
+        style::success(&format!("last screenshot of {id}, taken {age}"));
+        return Ok(());
+    }
+    let path = output.map_or_else(
+        || PathBuf::from(lastshot::file_name(id, at)),
+        std::path::Path::to_path_buf,
+    );
+    tokio::fs::write(&path, &jpeg)
+        .await
+        .map_err(|e| anyhow::anyhow!("writing {}: {e}", path.display()))?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&lastshot::json(id, at, &path))?
+        );
+    } else {
+        style::success(&format!("last screenshot of {id}, taken {age}"));
+        println!(
+            "{}",
+            out.paint(style::Paint::Green, &path.display().to_string())
+        );
+    }
+    Ok(())
 }
 
 /// Hand a screenshot to where the options say: stdout, a file, the clipboard,

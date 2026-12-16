@@ -34,6 +34,7 @@ adbhub key <device> <key>...                  # press device keys: home, back, p
 adbhub screen <device> on|off                 # wake the screen or turn it off
 adbhub volume <device> [N|N%|+N|-N|mute|unmute]  # show or change the media volume
 adbhub screenshot [device] [-o FILE|-] [-s|--screencap] [--copy] [--open]  # smart screenshot
+adbhub lastshot [device] [-o FILE|-] [--json]  # the hub's stored last screen-on screenshot (never touches the device)
 adbhub logcat <device> [FILTERS]              # the device log, filtered and colored (see logcat.md)
 adbhub notifications [device] [--all|--hidden] [--no-silent] [--no-system] [--keys] [--json]  # the notification manager's list (see notifications.md)
 adbhub notification hide|unhide <device> <key> | --app PKG | --channel PKG:CHANNEL  # hide from adbhub's view (not dismiss, not mute)
@@ -43,7 +44,7 @@ adbhub desktop-entries [--dir DIR]            # one scrcpy launcher per configur
 ```
 
 `volume` is described in [Device audio](audio.md#device-volume-and-mute). `key` and `screen` are described in [Device actions](device-actions.md), which also lists
-the web menu and the shortcuts. `scan` is described in [Network scan](scan.md), `screenshot` in [Screenshots](screenshot.md),
+the web menu and the shortcuts. `scan` is described in [Network scan](scan.md), `screenshot` and `lastshot` in [Screenshots](screenshot.md),
 `logcat` in [Logcat](logcat.md), device audio (`scrcpy --audio`) in [Device audio](audio.md), `vibrations` in [Device vibration](vibration.md).
 
 `connect`, `scrcpy`, `shell`, `key`, `screen`, `volume`, `screenshot`, `logcat` and `vibrations` are meant for [cluster nodes](cluster.md#the-cli-on-a-node).

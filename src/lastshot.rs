@@ -96,6 +96,47 @@ pub fn load(cache_dir: &Path, id: &str) -> Option<(Vec<u8>, u64)> {
     Some((bytes, at))
 }
 
+/// `<device>-lastshot-<YYYYmmdd-HHMMSS>.jpg`: the time is when the picture was
+/// taken (`at`, Unix seconds, local time), not when it is saved.
+pub fn file_name(device: &str, at: u64) -> String {
+    let when = i64::try_from(at)
+        .ok()
+        .and_then(|s| chrono::DateTime::from_timestamp(s, 0))
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%Y%m%d-%H%M%S")
+                .to_string()
+        })
+        .unwrap_or_else(|| at.to_string());
+    format!(
+        "{}-lastshot-{when}.jpg",
+        crate::screenshot::safe_name(device)
+    )
+}
+
+/// The line the dashboard and the TUI put under a stored picture:
+/// `Offline · last seen 5m ago` (or `Screen off · ...`).
+pub fn caption(offline: bool, now: u64, at: u64) -> String {
+    let state = if offline { "Offline" } else { "Screen off" };
+    format!("{state} \u{b7} last seen {}", crate::render::ago(now, at))
+}
+
+/// The current Unix time in seconds.
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// What `adbhub lastshot --json` prints.
+pub fn json(device: &str, at: u64, path: &Path) -> serde_json::Value {
+    serde_json::json!({
+        "device": device,
+        "shot_at": at,
+        "path": path.display().to_string(),
+    })
+}
+
 /// Backdate the stored picture (tests only).
 #[cfg(test)]
 fn set_taken_at(cache_dir: &Path, id: &str, at: std::time::SystemTime) {
@@ -115,6 +156,47 @@ mod tests {
         let d = std::env::temp_dir().join(format!("adbhub-lastshot-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn file_names_carry_the_shot_time_and_are_safe() {
+        let n = file_name("my phone/x", 1_700_000_000);
+        assert!(
+            n.starts_with("my_phone_x-lastshot-") && n.ends_with(".jpg"),
+            "{n}"
+        );
+        assert!(!n.contains('/') && !n.contains(' '));
+        // The same time gives the same name; another time another one.
+        assert_eq!(n, file_name("my phone/x", 1_700_000_000));
+        assert_ne!(n, file_name("my phone/x", 1_700_003_600));
+        // `YYYYmmdd-HHMMSS` between the marker and the extension.
+        let stamp = n
+            .trim_end_matches(".jpg")
+            .rsplit("lastshot-")
+            .next()
+            .unwrap();
+        assert_eq!(stamp.len(), 15, "{stamp}");
+    }
+
+    #[test]
+    fn captions_name_the_state_and_the_age() {
+        assert_eq!(
+            caption(true, 1000 + 300, 1000),
+            "Offline \u{b7} last seen 5m ago"
+        );
+        assert_eq!(
+            caption(false, 1000 + 7200, 1000),
+            "Screen off \u{b7} last seen 2h ago"
+        );
+    }
+
+    #[test]
+    fn json_has_device_time_and_path() {
+        let v = json("p11", 42, Path::new("/tmp/p11.jpg"));
+        assert_eq!(
+            v,
+            serde_json::json!({"device": "p11", "shot_at": 42, "path": "/tmp/p11.jpg"})
+        );
     }
 
     #[test]
