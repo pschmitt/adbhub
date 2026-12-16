@@ -54,6 +54,8 @@ interface Props {
   transport?: string | null;
   actionsRef?: { current: ViewerActions | null };
   onExitRemoteApp?: () => void;
+  /** Take a screenshot (the right-click menu offers it when set). */
+  onScreenshot?: () => void;
   /** The stream's current size (shown in the page menu). */
   onSize?: (size: { width: number; height: number } | null) => void;
 }
@@ -76,6 +78,7 @@ const CTX_ICONS = {
   fit: "M15 3h6v6 M9 21H3v-6 M21 3l-7 7 M3 21l7-7",
   fullscreen: "M8 3H5a2 2 0 0 0-2 2v3 M21 8V5a2 2 0 0 0-2-2h-3 M3 16v3a2 2 0 0 0 2 2h3 M16 21h3a2 2 0 0 0 2-2v-3",
   reconnect: "M3 12a9 9 0 1 0 3-6.7L3 8 M3 3v5h5",
+  camera: "M4 8h3l2-3h6l2 3h3v11H4z M12 9.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z",
 } as const;
 
 function CtxIcon({ name }: { name: keyof typeof CTX_ICONS }) {
@@ -106,6 +109,7 @@ export function ScrcpyViewer({
   transport,
   actionsRef,
   onExitRemoteApp,
+  onScreenshot,
   onSize,
 }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -728,7 +732,7 @@ export function ScrcpyViewer({
     if ((e as PointerEvent).pointerType && (e as PointerEvent).pointerType !== "mouse") return;
     if (e.button !== 2) return;
     const w = 240;
-    const h = 510;
+    const h = 550;
     setCtxMenu({
       x: Math.max(8, Math.min(e.clientX, window.innerWidth - w - 8)),
       y: Math.max(8, Math.min(e.clientY, window.innerHeight - h - 8)),
@@ -1043,6 +1047,9 @@ export function ScrcpyViewer({
                 ["rotate", "Rotate", "", rotate],
                 ...(displayPreset !== "device" || startApp
                   ? [["fit", "Fit the window", "", resizeToViewport] as const]
+                  : []),
+                ...(onScreenshot
+                  ? [["camera", "Screenshot", "Alt+Shift+S", onScreenshot] as const]
                   : []),
                 ["fullscreen", "Fullscreen", "", toggleFullscreen],
                 null,

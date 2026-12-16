@@ -292,7 +292,7 @@ function DeviceCard({
   // Staggered, so the devices are not all captured in the same second.
   useLoop(
     async () => {
-      const res = await fetch(`/api/devices/${id}/screenshot`);
+      const res = await fetch(`/api/devices/${id}/screenshot?mode=screencap`);
       if (!alive.current) return;
       if (res.status === 409) {
         setShot((s) => ({ ...s, off: true }));

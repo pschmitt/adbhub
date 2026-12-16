@@ -30,6 +30,7 @@ import {
 import { loadStatsForNerds, saveStatsForNerds } from "./components/StatsForNerds";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { ShellPane } from "./components/ShellPane";
+import { ScreenshotDialog, type ShotMode } from "./components/Screenshot";
 import { toast, withToast } from "./toast";
 import { promptInstall, useInstallable } from "./install";
 
@@ -426,6 +427,12 @@ const MENU_ICONS: Record<string, JSX.Element> = {
     </>
   ),
   play: <path d="m7 4 13 8-13 8z" />,
+  camera: (
+    <>
+      <path d="M4 8h3l2-3h6l2 3h3v11H4z" />
+      <circle cx="12" cy="13" r="3.5" />
+    </>
+  ),
   info: (
     <>
       <circle cx="12" cy="12" r="9" />
@@ -694,6 +701,8 @@ export function App() {
   const [showNotify, setShowNotify] = useState(false);
   const [infoFor, setInfoFor] = useState<string | null>(null);
   const [showPalette, setShowPalette] = useState(false);
+  // The screenshot dialog (the capture runs inside it).
+  const [shotReq, setShotReq] = useState<{ id: string; label: string; mode: ShotMode } | null>(null);
   // Ctrl/Cmd-K anywhere, ahead of the stream and shell (capture phase).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -878,6 +887,24 @@ export function App() {
   const selected = devices.find((d) => d.id === selectedId) ?? null;
   const selectedIdRef = useRef(selectedId);
   selectedIdRef.current = selectedId;
+  const openShot = (mode: ShotMode = "auto") => {
+    if (selected?.online) setShotReq({ id: selected.id, label: selected.label, mode });
+  };
+  // Alt+Shift+S takes a screenshot of the selected device, also while the
+  // stream has focus (where every plain key is typed into the device).
+  const openShotRef = useRef(openShot);
+  openShotRef.current = openShot;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === "KeyS") {
+        e.preventDefault();
+        e.stopPropagation();
+        openShotRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
   const apps = appsState && appsState.device === selectedId ? appsState.apps : [];
 
   const loadApps = async (deviceId: string, refresh = false) => {
@@ -1054,6 +1081,8 @@ export function App() {
         setActiveRemoteApp(null);
         setScreenVirtual((v) => !v);
       }, screenVirtual ? "Virtual" : "Physical");
+      a("shot", "Screenshot", "camera", () => openShot("auto"), "Alt+Shift+S", "capture image png picture screencap");
+      a("shot-scrcpy", "Screenshot (force scrcpy)", "camera", () => openShot("scrcpy"), undefined, "capture image png secure black");
       a("info", "Device info", "info", () => setInfoFor(dev.id), undefined, "serial imei mac ip details about");
       a("refresh-apps", "Refresh app list", "refresh", () => {
         setTab("apps");
@@ -1577,6 +1606,29 @@ export function App() {
                       {selected.online && (
                         <button
                           class="menu-item"
+                          title="Alt+Shift+S"
+                          onClick={() => {
+                            openShot("auto");
+                            setMenuOpen(false);
+                          }}
+                        >
+                          <span class="menu-item-icon"><MenuIcon name="camera" />Screenshot</span>
+                        </button>
+                      )}
+                      {selected.online && (
+                        <button
+                          class="menu-item"
+                          onClick={() => {
+                            openShot("scrcpy");
+                            setMenuOpen(false);
+                          }}
+                        >
+                          <span class="menu-item-icon"><MenuIcon name="camera" />Screenshot (force scrcpy)</span>
+                        </button>
+                      )}
+                      {selected.online && (
+                        <button
+                          class="menu-item"
                           onClick={() => {
                             setInfoFor(selected.id);
                             setMenuOpen(false);
@@ -1641,6 +1693,7 @@ export function App() {
                   statsForNerds={statsForNerds}
                   transport={selected.transport}
                   actionsRef={viewerActionsRef}
+                  onScreenshot={() => openShot("auto")}
                   onSize={setStreamSize}
                   onExitRemoteApp={() => setActiveRemoteApp(null)}
                 />
@@ -1660,6 +1713,7 @@ export function App() {
                   statsForNerds={statsForNerds}
                   transport={selected.transport}
                   actionsRef={viewerActionsRef}
+                  onScreenshot={() => openShot("auto")}
                   onSize={setStreamSize}
                 />
               ) : tab === "shell" ? (
@@ -1902,6 +1956,15 @@ export function App() {
               deviceLabel={devices.find((d) => d.id === infoFor)!.label}
               avatar={<DeviceAvatar device={devices.find((d) => d.id === infoFor)!} />}
               onClose={() => setInfoFor(null)}
+            />
+          )}
+          {shotReq && (
+            <ScreenshotDialog
+              key={`${shotReq.id}:${shotReq.mode}`}
+              deviceId={shotReq.id}
+              deviceLabel={shotReq.label}
+              mode={shotReq.mode}
+              onClose={() => setShotReq(null)}
             />
           )}
           {showNotify && selected && (
