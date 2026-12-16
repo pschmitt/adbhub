@@ -40,7 +40,10 @@ make no vibrator call and there is nothing to forward. With the stock server
 `dumpsys display` shows `FLAG_TOUCH_FEEDBACK_DISABLED` on the scrcpy display.
 
 adbhub therefore ships a **patched scrcpy-server** (`nix/scrcpy-server.nix`,
-`packages.x86_64-linux.scrcpy-server`; the NixOS module uses it by default, see
+`packages.<system>.scrcpy-server`, a trivial package around the committed
+`helper/scrcpy-server` jar; the from-source build is
+`packages.x86_64-linux.scrcpy-server-from-source`, refreshed with
+`nix run .#update-helper`; the NixOS module uses it by default, see
 `services.adbhub.scrcpyServerPackage`). It is scrcpy 5.0.1 built from source
 with scrcpy's own `build_without_gradle.sh` and one new option,
 `vd_touch_feedback=true|false`. Default `false` leaves the flag set exactly as

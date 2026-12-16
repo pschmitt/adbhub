@@ -32,7 +32,8 @@
           };
           adbhub-helper = pkgsAndroid.callPackage ./nix/helper.nix { };
           adbhub-vibwatch = pkgsAndroid.callPackage ./nix/vibwatch.nix { };
-          scrcpy-server = pkgsAndroid.callPackage ./nix/scrcpy-server.nix { };
+          scrcpy-server-from-source = pkgsAndroid.callPackage ./nix/scrcpy-server.nix { };
+          scrcpy-server = pkgs.callPackage ./nix/scrcpy-server-prebuilt.nix { };
           adbhub-web = pkgs.callPackage ./nix/web.nix { };
           adbhub = pkgs.callPackage ./nix/package.nix {
             craneLib = crane.mkLib pkgs;
@@ -42,9 +43,9 @@
         {
           packages = {
             default = adbhub;
-            inherit adbhub adbhub-web;
+            inherit adbhub adbhub-web scrcpy-server;
           }
-          // lib.optionalAttrs isX86 { inherit adbhub-helper adbhub-vibwatch scrcpy-server; };
+          // lib.optionalAttrs isX86 { inherit adbhub-helper adbhub-vibwatch scrcpy-server-from-source; };
 
           apps = {
             default = {
@@ -53,7 +54,8 @@
             };
           }
           // lib.optionalAttrs isX86 {
-            # Rebuild helper/adbhub-helper.apk and helper/vibwatch.jar from
+            # Rebuild helper/adbhub-helper.apk, helper/vibwatch.jar and
+            # helper/scrcpy-server from
             # helper/ (run in the checkout).
             update-helper = {
               type = "app";
@@ -64,6 +66,8 @@
                   echo "updated helper/adbhub-helper.apk"
                   install -m644 ${adbhub-vibwatch}/vibwatch.jar helper/vibwatch.jar
                   echo "updated helper/vibwatch.jar"
+                  install -m644 ${scrcpy-server-from-source}/share/scrcpy/scrcpy-server helper/scrcpy-server
+                  echo "updated helper/scrcpy-server"
                 ''
               );
             };
@@ -110,6 +114,20 @@
                   if ! cmp -s <(unzip -p ${./helper/vibwatch.jar} classes.dex) \
                               <(unzip -p ${adbhub-vibwatch}/vibwatch.jar classes.dex); then
                     echo "helper/vibwatch.jar is stale: run nix run .#update-helper" >&2
+                    exit 1
+                  fi
+                  touch $out
+                '';
+            # And for the patched scrcpy-server (its dex only).
+            scrcpy-server-up-to-date =
+              pkgs.runCommand "adbhub-scrcpy-server-up-to-date"
+                {
+                  nativeBuildInputs = [ pkgs.unzip ];
+                }
+                ''
+                  if ! cmp -s <(unzip -p ${./helper/scrcpy-server} classes.dex) \
+                              <(unzip -p ${scrcpy-server-from-source}/share/scrcpy/scrcpy-server classes.dex); then
+                    echo "helper/scrcpy-server is stale: run nix run .#update-helper" >&2
                     exit 1
                   fi
                   touch $out

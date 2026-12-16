@@ -59,5 +59,9 @@ adbhub is a Rust (axum) ADB device hub with a Preact/TypeScript web UI in
 - Package: `nix build .#adbhub`.
 - After a change in `helper/`, rebuild the committed APK with
   `nix run .#update-helper`; the `helper-up-to-date` check fails otherwise.
+  The same command refreshes `helper/vibwatch.jar` and `helper/scrcpy-server`
+  (checks `vibwatch-up-to-date`, `scrcpy-server-up-to-date`). Hosts use the
+  committed jars, never the from-source builds (they need the x86_64-only
+  Android SDK).
 - Never run destructive commands (uninstall, clear data, disable) against
   real devices to test a change.

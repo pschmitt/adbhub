@@ -418,11 +418,12 @@ in
     scrcpyServerPackage = mkOption {
       type = types.nullOr types.package;
       default = self.packages.${pkgs.stdenv.hostPlatform.system}.scrcpy-server or null;
-      defaultText = lib.literalExpression "adbhub's patched scrcpy-server (x86_64-linux), else null";
+      defaultText = lib.literalExpression "adbhub's patched scrcpy-server (prebuilt jar, all systems)";
       description = ''
         Package providing `share/scrcpy/scrcpy-server`, which adbhub pushes to
-        the devices. The default is scrcpy-server built from source without
-        a `vd_touch_feedback` option that adbhub sets for viewers playing the
+        the devices. The default is adbhub's patched scrcpy-server (the jar
+        committed as `helper/scrcpy-server`, built from source by
+        `scrcpy-server-from-source`) with a `vd_touch_feedback` option that adbhub sets for viewers playing the
         device's vibrations (without it apps on a `new_display` display never
         vibrate, so there is nothing to forward; see docs/vibration.md). It must have the version of
         `scrcpyPackage`. Set to `null` for the stock server of `scrcpyPackage`.
