@@ -1101,13 +1101,19 @@ export function App() {
   // stream has focus (where every plain key is typed into the device).
   const openShotRef = useRef(openShot);
   openShotRef.current = openShot;
+  // Stream-only entries (Lite mode, stream settings and their Alt+Shift+O)
+  // belong to the live screen: the Screen tab and a remote app's page.
+  const streamView = tab === "screen" || !!activeRemoteApp;
+  const streamViewRef = useRef(streamView);
+  streamViewRef.current = streamView;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === "KeyS") {
         e.preventDefault();
         e.stopPropagation();
         openShotRef.current();
-      } else if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === "KeyO") {
+      } else if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === "KeyO" && streamViewRef.current) {
+        // Only where the stream settings are on offer (the menu hides them elsewhere).
         e.preventDefault();
         e.stopPropagation();
         setShowSettings((v) => !v);
@@ -1799,25 +1805,29 @@ export function App() {
                           <div class="menu-sep" />
                         </>
                       )}
-                      <button
-                        class="menu-item"
-                        title={`Lite mode: ${summary}. Click to switch Auto, On, Off (details in Settings)`}
-                        onClick={() => cycleLite(conn)}
-                      >
-                        <span class="menu-item-icon"><MenuIcon name="leaf" />Lite mode</span>
-                        <span class="menu-kbd">{summary}</span>
-                      </button>
-                      <button
-                        class="menu-item"
-                        title="Picture, sound, device and connection settings (Alt+Shift+O)"
-                        onClick={() => {
-                          setShowSettings(true);
-                          setMenuOpen(false);
-                        }}
-                      >
-                        <span class="menu-item-icon"><MenuIcon name="settings" />Settings…</span>
-                        <span class="menu-kbd">Alt+Shift+O</span>
-                      </button>
+                      {streamView && (
+                        <>
+                          <button
+                            class="menu-item"
+                            title={`Lite mode: ${summary}. Click to switch Auto, On, Off (details in Settings)`}
+                            onClick={() => cycleLite(conn)}
+                          >
+                            <span class="menu-item-icon"><MenuIcon name="leaf" />Lite mode</span>
+                            <span class="menu-kbd">{summary}</span>
+                          </button>
+                          <button
+                            class="menu-item"
+                            title="Picture, sound, device and connection settings (Alt+Shift+O)"
+                            onClick={() => {
+                              setShowSettings(true);
+                              setMenuOpen(false);
+                            }}
+                          >
+                            <span class="menu-item-icon"><MenuIcon name="settings" />Stream settings…</span>
+                            <span class="menu-kbd">Alt+Shift+O</span>
+                          </button>
+                        </>
+                      )}
                       {selected.configured && (
                         <button
                           class="menu-item"
