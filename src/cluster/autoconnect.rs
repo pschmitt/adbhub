@@ -34,11 +34,7 @@ pub enum Action {
 pub fn remote_candidates<'a>(devices: &'a [DeviceView], locals: &[AdbDevice]) -> Vec<&'a str> {
     devices
         .iter()
-        .filter(|d| {
-            d.configured
-                && d.online
-                && local_serial(d, devices, locals).is_none()
-        })
+        .filter(|d| d.configured && d.online && local_serial(d, devices, locals).is_none())
         .map(|d| d.id.as_str())
         .collect()
 }
