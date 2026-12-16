@@ -289,6 +289,23 @@ mod tests {
     }
 
     #[test]
+    fn learned_addresses_turn_cached_results_known() {
+        let mut store = ScanStore::default();
+        store.update_host("fnuc", vec![found("192.0.2.20", 5555)], 1);
+        store.update_host("gk4", vec![found("192.0.2.20", 5555)], 1);
+        let mut d = view("px5", "device", Some("usb"), None);
+        d.connect_targets = vec!["phone.example:5555".into()];
+        assert_eq!(store.new_count(std::slice::from_ref(&d)), 2);
+        // The hostname resolves, or the device reports the address: the results
+        // already in the store flip to known without a new scan.
+        d.addresses = vec!["192.0.2.20".into()];
+        assert_eq!(store.new_count(std::slice::from_ref(&d)), 0);
+        let rows = store.rows("fnuc", &[d]);
+        assert_eq!(rows[0].status, Status::Known);
+        assert_eq!(rows[0].device.as_deref(), Some("px5"));
+    }
+
+    #[test]
     fn announcements_happen_once() {
         let mut store = ScanStore::default();
         assert!(store.announce("fnuc", "10.0.0.2:5555"));

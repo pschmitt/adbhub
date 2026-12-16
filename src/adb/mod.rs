@@ -1,3 +1,5 @@
+mod addrs;
+
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -461,6 +463,10 @@ pub struct DeviceView {
     pub device: Option<String>,
     pub proxy_port: Option<u16>,
     pub connect_targets: Vec<String>,
+    /// The device's network addresses as far as we know them: what its connect
+    /// targets resolve to and what it reported itself (see `addrs`).
+    #[serde(default)]
+    pub addresses: Vec<String>,
     pub commands: Vec<DeviceCommandView>,
     pub can_unlock: bool,
     /// USB cable attached but adb has no USB transport (see `usbheal`).
@@ -507,6 +513,7 @@ pub struct DeviceRegistry {
     sources: RwLock<BTreeMap<Option<String>, Vec<AdbDevice>>>,
     preferred_transport: RwLock<HashMap<String, String>>,
     events: broadcast::Sender<Vec<DeviceView>>,
+    addrs: addrs::AddrCache,
 }
 
 impl DeviceRegistry {
@@ -525,6 +532,7 @@ impl DeviceRegistry {
             sources: RwLock::new(BTreeMap::new()),
             preferred_transport: RwLock::new(HashMap::new()),
             events,
+            addrs: addrs::AddrCache::default(),
         })
     }
 
@@ -740,6 +748,7 @@ impl DeviceRegistry {
 
     /// Spawn the `host:track-devices-l` background loops (local and per peer).
     pub fn spawn_tracker(self: &Arc<Self>) {
+        self.spawn_address_refresher();
         self.spawn_source(None, self.adb.clone(), None);
         for (name, link) in &self.peers {
             self.spawn_source(
@@ -879,6 +888,7 @@ impl DeviceRegistry {
                     device: dev.device.clone(),
                     proxy_port: cfg.proxy.as_ref().filter(|p| p.enable).map(|p| p.port),
                     connect_targets: cfg.connect.clone(),
+                    addresses: self.addrs.for_device(name, &cfg.connect),
                     commands,
                     can_unlock: cfg.rbw_pin.is_some() || cfg.pin_command.is_some(),
                     usb_stuck: crate::usbheal::is_usb_stuck(name),
@@ -905,6 +915,7 @@ impl DeviceRegistry {
                     device: None,
                     proxy_port: cfg.proxy.as_ref().filter(|p| p.enable).map(|p| p.port),
                     connect_targets: cfg.connect.clone(),
+                    addresses: self.addrs.for_device(name, &cfg.connect),
                     commands,
                     can_unlock: cfg.rbw_pin.is_some() || cfg.pin_command.is_some(),
                     usb_stuck: crate::usbheal::is_usb_stuck(name),
@@ -965,6 +976,7 @@ impl DeviceRegistry {
                 device: dev.device.clone(),
                 proxy_port: None,
                 connect_targets: Vec::new(),
+                addresses: self.addrs.for_device(&extra_id(dev), &[]),
                 commands: Vec::new(),
                 can_unlock: false,
                 usb_stuck: false,

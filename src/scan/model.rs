@@ -186,9 +186,11 @@ fn host_of(serial: &str) -> &str {
     serial.rsplit_once(':').map_or(serial, |(h, _)| h)
 }
 
-/// The id of the device `found` is, when adbhub knows it: a configured `connect`
-/// target on the same address, a transport whose serial is `ip:port` of that
-/// address, or one carrying the serial from the mDNS name.
+/// The id of the device `found` is, when adbhub knows it: its address is one of the
+/// device's known addresses (what its connect-target hostnames resolve to and what
+/// the device reported, see `DeviceView::addresses`) or the host of a literal
+/// connect target, a transport serial is `ip:port` of that address, or one carries
+/// the serial from the mDNS name. The model alone never matches.
 pub fn known_device(found: &Found, devices: &[DeviceView]) -> Option<String> {
     let target = found.target();
     let serial = found
@@ -198,10 +200,10 @@ pub fn known_device(found: &Found, devices: &[DeviceView]) -> Option<String> {
     devices
         .iter()
         .find(|d| {
-            let by_target = d
-                .connect_targets
-                .iter()
-                .any(|t| *t == target || host_of(t) == found.ip);
+            let by_address = d.addresses.contains(&found.ip)
+                || d.connect_targets
+                    .iter()
+                    .any(|t| *t == target || host_of(t) == found.ip);
             let by_serial = d.serial.as_deref().is_some_and(|s| {
                 s == target
                     || host_of(s) == found.ip
@@ -209,7 +211,7 @@ pub fn known_device(found: &Found, devices: &[DeviceView]) -> Option<String> {
                         .as_deref()
                         .is_some_and(|want| s == want || s.starts_with(&format!("adb-{want}-")))
             });
-            by_target || by_serial
+            by_address || by_serial
         })
         .map(|d| d.id.clone())
 }
@@ -328,5 +330,28 @@ mod tests {
         by_serial.serial = Some("SER555".into());
         assert_eq!(known_device(&by_serial, &devices).as_deref(), Some("px5"));
         assert_eq!(known_device(&probe("192.168.1.99", 5555), &devices), None);
+    }
+
+    #[test]
+    fn known_by_resolved_hostname_and_device_reported_address() {
+        // Connect targets are hostnames; the registry resolved them to `addresses`.
+        let mut px5 = view("px5", "device", Some("tcp"), None);
+        px5.connect_targets = vec!["phone.example:5555".into()];
+        px5.addresses = vec!["192.0.2.20".into()];
+        // No connect target at all: the device told us its own address.
+        let mut usb = view("usb", "device", Some("usb"), None);
+        usb.connect_targets = Vec::new();
+        usb.addresses = vec!["192.0.2.30".into(), "2001:db8::30".into()];
+        let devices = [px5, usb];
+
+        let probe = |ip: &str| {
+            let mut f = found(ip, 5555, Source::Probe, ScanState::NeedsAuthorization);
+            // A banner with the same model as a known device is not enough.
+            f.model = Some("PIXEL".into());
+            known_device(&f, &devices)
+        };
+        assert_eq!(probe("192.0.2.20").as_deref(), Some("px5"));
+        assert_eq!(probe("192.0.2.30").as_deref(), Some("usb"));
+        assert_eq!(probe("192.0.2.99"), None);
     }
 }

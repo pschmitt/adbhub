@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
@@ -14,6 +15,10 @@ use super::service::ScanService;
 use super::store::Status;
 use crate::adb::DeviceRegistry;
 use crate::cluster::hub::HubCtx;
+
+/// Device addresses learned less than this long ago are not asked for again when a
+/// scan's results are matched.
+const ADDRESS_MAX_AGE: Duration = Duration::from_secs(120);
 
 /// A host a scan runs on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +107,8 @@ impl ScanHub {
     /// Mark the new results of `name` as seen; a background scan also tells
     /// subscribers about them (once per host and target).
     async fn surface(&self, name: &str, manual: bool) {
+        // Results are matched against what the devices' addresses are.
+        self.registry.refresh_addresses(ADDRESS_MAX_AGE).await;
         let devices = self.registry.snapshot().await;
         let (found, new) = self.svc.with_store(|s| {
             let mut found = Vec::new();

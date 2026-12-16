@@ -663,6 +663,7 @@ mod tests {
             device: Some("pixel".to_owned()),
             proxy_port: Some(15555),
             connect_targets: Vec::new(),
+            addresses: Vec::new(),
             commands: Vec::new(),
             can_unlock: false,
             usb_stuck: false,
