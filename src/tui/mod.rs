@@ -402,7 +402,7 @@ impl App {
                     .await
                     .map(|serial| format!("connected {name} ({serial})")),
                 Action::Scrcpy => session
-                    .scrcpy(name, &[], false)
+                    .scrcpy(name, &[], false, false)
                     .await
                     .map(|code| format!("scrcpy for {name} ended ({code})")),
                 _ => session

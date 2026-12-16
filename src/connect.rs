@@ -187,6 +187,11 @@ pub fn classify_exit(code: Option<i32>) -> Ended {
     }
 }
 
+/// The scrcpy flag for the audio choice: scrcpy forwards audio unless told not to.
+fn audio_args(audio: bool) -> &'static [&'static str] {
+    if audio { &[] } else { &["--no-audio"] }
+}
+
 /// `adbhub-scrcpy-<id>.desktop` for a hub device.
 pub fn desktop_entry(id: &str, label: &str) -> String {
     format!(
@@ -509,7 +514,15 @@ impl Session {
     }
 
     /// Focus the scrcpy window of `name`, or run a reconnecting session; the exit code.
-    pub async fn scrcpy(&self, name: &str, args: &[String], notify: bool) -> Result<i32> {
+    /// `audio` forwards the device's sound (scrcpy's own default); without it
+    /// the session runs with `--no-audio`.
+    pub async fn scrcpy(
+        &self,
+        name: &str,
+        args: &[String],
+        notify: bool,
+        audio: bool,
+    ) -> Result<i32> {
         let title = format!("scrcpy ({name})");
         if focus_window(&title).await {
             return Ok(0);
@@ -550,6 +563,7 @@ impl Session {
             let mut command = tokio::process::Command::new(&self.tools.scrcpy);
             command
                 .args(["--serial", &serial, "--window-title", &title])
+                .args(audio_args(audio))
                 .args(args)
                 .stdin(Stdio::null());
             for (k, v) in self.adb_env() {
@@ -793,6 +807,12 @@ mod tests {
         assert_eq!(next_backoff(s(16), s(1)), s(30));
         assert_eq!(next_backoff(s(30), s(1)), s(30));
         assert_eq!(next_backoff(s(30), s(60)), s(1));
+    }
+
+    #[test]
+    fn audio_is_off_unless_asked_for() {
+        assert_eq!(audio_args(false), ["--no-audio"]);
+        assert!(audio_args(true).is_empty());
     }
 
     #[test]
