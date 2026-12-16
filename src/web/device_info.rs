@@ -440,17 +440,22 @@ pub fn parse_battery(body: &str) -> Option<String> {
     let mut level = None;
     let mut status = None;
     let mut temp = None;
+    let mut present = true;
     for line in body.lines() {
         let Some((k, v)) = line.split_once(':') else {
             continue;
         };
         let v = v.trim();
         match k.trim() {
+            "present" => present = v != "false",
             "level" => level = v.parse::<u32>().ok(),
             "status" => status = v.parse::<u32>().ok(),
             "temperature" => temp = v.parse::<i32>().ok(),
             _ => {}
         }
+    }
+    if !present {
+        return None;
     }
     let level = level?;
     let mut extra = Vec::new();
@@ -701,6 +706,8 @@ mod tests {
             parse_battery(bat).as_deref(),
             Some("85% (discharging, 25.1 °C)")
         );
+        let tv = "Current Battery Service state:\n  AC powered: true\n  status: 2\n  present: false\n  level: 100\n  scale: 100\n  temperature: 25\n  technology:\n";
+        assert_eq!(parse_battery(tv), None);
         let df = "Filesystem 1K-blocks Used Available Use% Mounted on\n/dev/block/dm-9 100663296 41943040 58720256 42% /data\n";
         assert_eq!(
             parse_df(df).as_deref(),

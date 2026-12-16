@@ -59,6 +59,7 @@ pub fn parse_glance(out: &str) -> Glance {
     let (battery, power) = out.split_once("@@power").unwrap_or((out, ""));
     let mut g = Glance::default();
     let mut powered = None::<bool>;
+    let mut present = true;
     for line in battery.lines().map(str::trim) {
         for key in [
             "AC powered:",
@@ -70,13 +71,22 @@ pub fn parse_glance(out: &str) -> Glance {
                 powered = Some(powered.unwrap_or(false) || on);
             }
         }
-        if let Some(v) = line.strip_prefix("level:") {
+        if let Some(v) = line.strip_prefix("present:") {
+            present = v.trim() != "false";
+        } else if let Some(v) = line.strip_prefix("level:") {
             g.battery_level = v.trim().parse::<u8>().ok().filter(|l| *l <= 100);
         } else if let Some(v) = line.strip_prefix("temperature:") {
             g.temperature = v.trim().parse::<i32>().ok().map(|t| t as f32 / 10.0);
         }
     }
     g.charging = powered;
+    // Devices without a battery (TV boxes) report framework defaults
+    // (level 100, AC powered, 2.5 °C): report no battery at all.
+    if !present {
+        g.battery_level = None;
+        g.charging = None;
+        g.temperature = None;
+    }
     if power.contains("mWakefulness=Awake") || power.contains("state=ON") {
         g.screen_on = Some(true);
     } else if power.contains("mWakefulness=") || power.contains("state=") {
@@ -385,6 +395,32 @@ mod tests {
         let g = parse_glance(&out);
         assert_eq!(g.charging, Some(false));
         assert_eq!(g.screen_on, Some(false));
+    }
+
+    #[test]
+    fn batteryless_device_reports_no_battery() {
+        let tv = "Current Battery Service state:
+  AC powered: true
+  USB powered: false
+  Wireless powered: false
+  Dock powered: false
+  status: 2
+  health: 2
+  present: false
+  level: 100
+  scale: 100
+  voltage: 4200
+  temperature: 25
+  technology:
+  Charge counter: 3000000
+@@power
+  mWakefulness=Awake
+";
+        let g = parse_glance(tv);
+        assert_eq!(g.battery_level, None);
+        assert_eq!(g.charging, None);
+        assert_eq!(g.temperature, None);
+        assert_eq!(g.screen_on, Some(true));
     }
 
     #[test]
