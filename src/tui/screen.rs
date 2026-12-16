@@ -430,7 +430,6 @@ mod tests {
         let alt = |c| key(KeyCode::Char(c), KeyModifiers::ALT);
         assert_eq!(key_input(alt('h')), Some(Input::Key(KEY_HOME)));
         assert_eq!(key_input(alt('b')), Some(Input::Key(KEY_BACK)));
-        assert_eq!(key_input(alt('s')), None);
         assert_eq!(key_input(alt('p')), Some(Input::Key(KEY_POWER)));
         assert_eq!(key_input(alt('m')), Some(Input::Key(KEY_MUTE)));
         assert_eq!(

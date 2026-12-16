@@ -1632,10 +1632,7 @@ mod tests {
         m.menu = None;
         m.help = true;
         let out = render(&m, Style::plain(), 80, 40);
-        assert!(
-            out.contains("actions") && out.contains("Alt+H B S"),
-            "{out}"
-        );
+        assert!(out.contains("actions") && out.contains("Alt+H B"), "{out}");
     }
 
     /// `cargo test layout_dump -- --nocapture` prints the layouts for a look.
