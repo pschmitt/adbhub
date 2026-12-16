@@ -437,6 +437,24 @@ impl Session {
             .collect())
     }
 
+    /// A screenshot of `name`, taken through this host's adb server (so on a node
+    /// with the node's own adb and scrcpy).
+    pub async fn screenshot(
+        &self,
+        name: &str,
+        mode: crate::screenshot::Mode,
+    ) -> Result<crate::screenshot::Shot> {
+        let serial = self.connect(name).await?;
+        let server = if mode == crate::screenshot::Mode::Screencap {
+            None
+        } else {
+            crate::screenshot::local_server(&self.tools.scrcpy)
+                .await
+                .ok()
+        };
+        crate::screenshot::capture(&self.adb, &serial, mode, server.as_ref()).await
+    }
+
     async fn wait_online(&self, serial: &str) -> Result<()> {
         let mut state = String::from("missing");
         for _ in 0..20 {

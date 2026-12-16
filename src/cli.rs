@@ -9,6 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::adb::DeviceView;
 use crate::apps::RemoteApp;
 use crate::scan::api::{Outcome, Overview, ScanEvent, ScanRequest, TargetRequest};
+use crate::screenshot::Shot;
 
 /// Where a node's daemon serves its local API (see `cluster::local_api`).
 pub const DEFAULT_NODE_SOCKET: &str = "/run/adbhub/node.sock";
@@ -254,6 +255,43 @@ impl HubClient {
             .json()
             .await
             .context("decoding /api/devices/:id/apps response")
+    }
+
+    /// A full-size screenshot taken by the hub (`GET /api/devices/{id}/screenshot`).
+    pub async fn screenshot(&self, device: &str, mode: crate::screenshot::Mode) -> Result<Shot> {
+        self.require_http()?;
+        let url = format!(
+            "{}/api/devices/{device}/screenshot?mode={}&full=1",
+            self.base,
+            mode.as_str()
+        );
+        let resp = self
+            .http
+            .get(&url)
+            .timeout(Duration::from_secs(60))
+            .send()
+            .await
+            .with_context(|| format!("GET {url}"))?;
+        let status = resp.status();
+        let header = |name: &str| {
+            resp.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let (method, reason) = (header("x-screenshot-method"), header("x-screenshot-reason"));
+        let body = resp.bytes().await?;
+        anyhow::ensure!(status.is_success(), "{}", error_text(&body));
+        Ok(Shot {
+            png: body.to_vec(),
+            method: if method == "scrcpy" {
+                crate::screenshot::Method::Scrcpy
+            } else {
+                crate::screenshot::Method::Screencap
+            },
+            reason,
+        })
     }
 
     pub async fn declaroid_stream(&self, device: &str, apply: bool, enforce: bool) -> Result<()> {

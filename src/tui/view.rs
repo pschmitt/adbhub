@@ -22,6 +22,8 @@ pub enum Action {
     /// Full-screen `adb shell`, the TUI stepping aside.
     Shell,
     Connect,
+    /// Save a screenshot (`adbhub screenshot`) into the pictures directory.
+    Screenshot,
     /// Show the device screen in the right pane and focus it.
     OpenScreen,
     /// Open an embedded shell in the right pane and focus it.
@@ -225,6 +227,7 @@ impl Model {
             KeyCode::Char('v') => Action::Scrcpy,
             KeyCode::Char('c') => Action::Connect,
             KeyCode::Char('n') => Action::OpenScan,
+            KeyCode::Char('P') => Action::Screenshot,
             KeyCode::Char('i') => {
                 self.tab = Tab::Info;
                 Action::None
@@ -514,6 +517,7 @@ pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme, ui: &mut Ui) {
                     ("wheel", "scroll"),
                     ("type", "text"),
                     ("^H/^B/^S/^P", "home/back/apps/power"),
+                    ("F10", "screenshot"),
                     ("^]", "back to list"),
                 ],
             ),
@@ -521,7 +525,14 @@ pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme, ui: &mut Ui) {
                 th,
                 &[("shift+pgup/pgdn", "scrollback"), ("^]", "back to list")],
             ),
-            Tab::Info => hints(th, &[("^]", "back to list"), ("tab", "next tab")]),
+            Tab::Info => hints(
+                th,
+                &[
+                    ("P", "screenshot"),
+                    ("^]", "back to list"),
+                    ("tab", "next tab"),
+                ],
+            ),
         }
     } else {
         hints(
@@ -534,6 +545,7 @@ pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme, ui: &mut Ui) {
                 ("v", "scrcpy"),
                 ("c", "connect"),
                 ("n", scan_label.as_str()),
+                ("P", "screenshot"),
                 ("tab", "tabs"),
                 ("/", "filter"),
                 ("q", "quit"),
@@ -765,7 +777,7 @@ mod tests {
             "usb",
             "127.0.0.1:55556",
             "via gk4",
-            "↑↓ navigate · ⏎ screen · s shell · S full shell · v scrcpy · c connect · n network scan · tab tabs · / filter · q quit",
+            "↑↓ navigate · ⏎ screen · s shell · S full shell · v scrcpy · c connect · n network scan · P screenshot · tab tabs · / filter · q quit",
             "Screen │ Shell │ Info",
             "Press ⏎ to show the screen",
         ] {
@@ -864,6 +876,7 @@ mod tests {
         assert_eq!(m.handle_key(key(KeyCode::Char('v'))), Action::Scrcpy);
         assert_eq!(m.handle_key(key(KeyCode::Enter)), Action::OpenScreen);
         assert_eq!(m.handle_key(key(KeyCode::Char('c'))), Action::Connect);
+        assert_eq!(m.handle_key(key(KeyCode::Char('P'))), Action::Screenshot);
         // Navigation wraps.
         m.handle_key(key(KeyCode::Up));
         assert_eq!(m.selected, 2);

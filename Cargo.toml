@@ -11,6 +11,7 @@ license = "GPL-3.0-only"
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
 portable-pty = "0.9"
@@ -24,6 +25,7 @@ hmac = "0.12"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 mime_guess = "2"
 num-bigint = "0.4"
+openh264 = "0.9"
 openidconnect = { version = "4", default-features = false, features = ["reqwest", "rustls-tls"] }
 rand = "0.9"
 ratatui = "0.29"

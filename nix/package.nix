@@ -6,6 +6,7 @@
   stdenv,
   scrcpy,
   android-tools,
+  nasm,
   craneLib,
   adbhub-web,
 }:
@@ -69,9 +70,12 @@ craneLib.buildPackage (
     cargoArtifacts = deps;
     doCheck = true;
 
+    # nasm: the bundled OpenH264 (screenshot frame decoding) builds its
+    # assembly with it.
     nativeBuildInputs = [
       makeWrapper
       installShellFiles
+      nasm
     ];
 
     # `adbhub connect`, `scrcpy` and `shell` need adb and scrcpy: bring them

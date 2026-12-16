@@ -8,25 +8,25 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::io::AsyncReadExt;
 
 use super::AppState;
 use crate::adb::AdbDevice;
+use crate::scrcpy;
+use crate::screenshot::{self, Method, Mode, ScrcpyServer};
 
 const SHELL_TIMEOUT: Duration = Duration::from_secs(6);
-const CAPTURE_TIMEOUT: Duration = Duration::from_secs(10);
+/// A whole capture, including a scrcpy fallback.
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(40);
 /// Longest side of the thumbnail.
 const MAX_SIDE: u32 = 480;
 /// A capture this young is served again instead of asking the device.
 const CACHE_TTL: Duration = Duration::from_secs(4);
-/// Upper bound for a raw screencap (a 4K PNG is far below this).
-const MAX_CAPTURE_BYTES: usize = 48 * 1024 * 1024;
 
 const GLANCE_SCRIPT: &str = "dumpsys battery 2>/dev/null; echo '@@power'; \
 dumpsys power 2>/dev/null | grep -E 'mWakefulness=|Display Power: state='";
@@ -137,83 +137,149 @@ pub fn downscale_png(png: &[u8], max_side: u32) -> Result<Vec<u8>, image::ImageE
     Ok(out)
 }
 
-type Slot = Arc<tokio::sync::Mutex<Option<(Instant, Arc<Vec<u8>>)>>>;
+/// The newest capture of a device: served again for a few seconds, for the
+/// same mode.
+struct Cached {
+    at: Instant,
+    mode: Mode,
+    png: Arc<Vec<u8>>,
+    method: Method,
+    reason: String,
+}
 
-/// One slot per device: its lock allows a single capture in flight, and it
-/// holds the newest thumbnail for a few seconds.
-fn slot(id: &str) -> Slot {
+type Slot = Arc<tokio::sync::Mutex<Option<Cached>>>;
+
+/// One slot per device and size: its lock allows a single capture in flight,
+/// and it holds the newest thumbnail for a few seconds.
+fn slot(key: &str) -> Slot {
     static SLOTS: OnceLock<Mutex<HashMap<String, Slot>>> = OnceLock::new();
     SLOTS
         .get_or_init(Default::default)
         .lock()
         .unwrap()
-        .entry(id.to_owned())
+        .entry(key.to_owned())
         .or_default()
         .clone()
 }
 
-fn png_response(png: Arc<Vec<u8>>) -> Response {
+/// A header value: printable ASCII only, and short.
+fn header_text(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_graphic() || c == ' ' {
+                c
+            } else {
+                ' '
+            }
+        })
+        .take(240)
+        .collect()
+}
+
+fn png_response(png: &Arc<Vec<u8>>, method: Method, reason: &str, cache: &'static str) -> Response {
     (
         [
-            (header::CONTENT_TYPE, "image/png"),
-            (header::CACHE_CONTROL, "private, max-age=3"),
+            (header::CONTENT_TYPE, "image/png".to_owned()),
+            (header::CACHE_CONTROL, cache.to_owned()),
+            (
+                header::HeaderName::from_static("x-screenshot-method"),
+                method.as_str().to_owned(),
+            ),
+            (
+                header::HeaderName::from_static("x-screenshot-reason"),
+                header_text(reason),
+            ),
         ],
         png.as_ref().clone(),
     )
         .into_response()
 }
 
-/// `GET /api/devices/{id}/screenshot`: a thumbnail of the screen. Answers
-/// 409 while the screen is off instead of capturing a black frame.
+#[derive(Debug, Deserialize)]
+pub struct ShotQuery {
+    /// `auto` (default), `screencap` or `scrcpy`.
+    mode: Option<String>,
+    /// `1`: the full-size picture instead of a thumbnail.
+    full: Option<String>,
+}
+
+/// `GET /api/devices/{id}/screenshot?mode=auto|screencap|scrcpy&full=1`: a
+/// thumbnail of the screen, or with `full` the full-size PNG. The response
+/// names the method used in `X-Screenshot-Method` and why in
+/// `X-Screenshot-Reason`. A thumbnail answers 409 while the screen is off
+/// instead of capturing a black frame.
 pub async fn device_screenshot(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    Query(query): Query<ShotQuery>,
 ) -> Response {
+    let mode = match query.mode.as_deref().map(str::parse::<Mode>) {
+        None => Mode::Auto,
+        Some(Ok(mode)) => mode,
+        Some(Err(err)) => return fail(StatusCode::BAD_REQUEST, err),
+    };
+    let full = matches!(query.full.as_deref(), Some("1" | "true"));
     let dev = match state.registry.resolve(&id).await {
         Ok(d) => d,
         Err(err) => return not_found(err),
     };
-    let slot = slot(&id);
+    let slot = slot(&format!("{id}|{full}"));
     let mut cached = slot.lock().await;
-    if let Some((at, png)) = cached.as_ref()
-        && at.elapsed() < CACHE_TTL
+    if let Some(c) = cached.as_ref()
+        && c.mode == mode
+        && c.at.elapsed() < CACHE_TTL
     {
-        return png_response(png.clone());
+        return png_response(&c.png, c.method, &c.reason, "private, max-age=3");
     }
-    let awake = shell_glance(&state, &dev).await.and_then(|g| g.screen_on);
-    if awake == Some(false) {
-        return (
-            StatusCode::CONFLICT,
-            Json(json!({ "error": "screen is off", "screen_on": false })),
-        )
-            .into_response();
+    if !full {
+        let awake = shell_glance(&state, &dev).await.and_then(|g| g.screen_on);
+        if awake == Some(false) {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": "screen is off", "screen_on": false })),
+            )
+                .into_response();
+        }
     }
-    let capture = async {
-        let mut stream = state
-            .registry
-            .adb_for(&dev)
-            .open_device_service(&dev.serial, "exec:screencap -p")
-            .await
-            .map_err(|e| e.to_string())?;
-        let mut raw = Vec::new();
-        (&mut stream)
-            .take(MAX_CAPTURE_BYTES as u64)
-            .read_to_end(&mut raw)
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok::<_, String>(raw)
+    let server = scrcpy::find_scrcpy_server_jar(state.config.scrcpy_server_jar.as_deref())
+        .ok()
+        .map(|jar| ScrcpyServer {
+            jar,
+            version: state.config.scrcpy_server_version.clone(),
+        });
+    let adb = state.registry.adb_for(&dev);
+    let shot = match tokio::time::timeout(
+        CAPTURE_TIMEOUT,
+        screenshot::capture(adb, &dev.serial, mode, server.as_ref()),
+    )
+    .await
+    {
+        Ok(Ok(shot)) => shot,
+        Ok(Err(err)) => return fail(StatusCode::BAD_GATEWAY, format!("{err:#}")),
+        Err(_) => {
+            return fail(
+                StatusCode::GATEWAY_TIMEOUT,
+                "the screenshot timed out".into(),
+            );
+        }
     };
-    let raw = match tokio::time::timeout(CAPTURE_TIMEOUT, capture).await {
-        Ok(Ok(raw)) => raw,
-        Ok(Err(err)) => return fail(StatusCode::BAD_GATEWAY, err),
-        Err(_) => return fail(StatusCode::GATEWAY_TIMEOUT, "screencap timed out".into()),
-    };
+    if full {
+        return png_response(&Arc::new(shot.png), shot.method, &shot.reason, "no-store");
+    }
+    let raw = shot.png;
     let scaled = tokio::task::spawn_blocking(move || downscale_png(&raw, MAX_SIDE)).await;
     match scaled {
         Ok(Ok(png)) => {
             let png = Arc::new(png);
-            *cached = Some((Instant::now(), png.clone()));
-            png_response(png)
+            let response = png_response(&png, shot.method, &shot.reason, "private, max-age=3");
+            *cached = Some(Cached {
+                at: Instant::now(),
+                mode,
+                png,
+                method: shot.method,
+                reason: shot.reason,
+            });
+            response
         }
         Ok(Err(err)) => fail(StatusCode::BAD_GATEWAY, format!("bad screenshot: {err}")),
         Err(err) => fail(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),

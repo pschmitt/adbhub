@@ -311,10 +311,32 @@ pub async fn start_session(
     server_version: &str,
     opts: &ScrcpyOptions,
 ) -> Result<ScrcpySession> {
+    start_session_at(
+        adb,
+        serial,
+        jar_path,
+        REMOTE_SCRCPY_JAR,
+        server_version,
+        opts,
+    )
+    .await
+}
+
+/// [`start_session`] with the jar pushed to `remote_jar`: a short-lived
+/// session (a screenshot) uses its own path, so it never rewrites the jar a
+/// running stream executes from. The session's `scid` is random either way.
+pub async fn start_session_at(
+    adb: &AdbClient,
+    serial: &str,
+    jar_path: &Path,
+    remote_jar: &str,
+    server_version: &str,
+    opts: &ScrcpyOptions,
+) -> Result<ScrcpySession> {
     let jar_bytes = tokio::fs::read(jar_path)
         .await
         .with_context(|| format!("reading scrcpy-server jar {}", jar_path.display()))?;
-    adb.push_bytes(serial, REMOTE_SCRCPY_JAR, &jar_bytes)
+    adb.push_bytes(serial, remote_jar, &jar_bytes)
         .await
         .context("pushing scrcpy-server jar")?;
 
@@ -323,7 +345,7 @@ pub async fn start_session(
     let socket_name = format!("localabstract:scrcpy_{scid_hex}");
 
     let mut args = vec![
-        format!("CLASSPATH={REMOTE_SCRCPY_JAR}"),
+        format!("CLASSPATH={remote_jar}"),
         "app_process".to_owned(),
         "/".to_owned(),
         "com.genymobile.scrcpy.Server".to_owned(),

@@ -291,6 +291,7 @@ mod tests {
             "shell",
             "tui",
             "completions",
+            "screenshot",
         ] {
             assert!(subs.iter().any(|s| s == want), "{want} in {subs:?}");
         }
@@ -300,5 +301,66 @@ mod tests {
         assert_eq!(icons, ["never"]);
         let flags = complete(&["adbhub", "shell", "--"]);
         assert!(flags.iter().any(|s| s == "--yes"), "{flags:?}");
+    }
+
+    #[test]
+    fn screenshot_completes_its_flags() {
+        use clap::CommandFactory;
+        let mut cmd = crate::Cli::command();
+        let args: Vec<std::ffi::OsString> = ["adbhub", "screenshot", "--"]
+            .iter()
+            .map(Into::into)
+            .collect();
+        let got: Vec<String> = clap_complete::engine::complete(&mut cmd, args, 2, None)
+            .unwrap()
+            .iter()
+            .map(|c| c.get_value().to_string_lossy().into_owned())
+            .collect();
+        for want in [
+            "--output",
+            "--force-scrcpy",
+            "--screencap",
+            "--copy",
+            "--open",
+            "--yes",
+        ] {
+            assert!(got.iter().any(|s| s == want), "{want} in {got:?}");
+        }
+    }
+
+    #[test]
+    fn screenshot_arguments_parse() {
+        use clap::{CommandFactory, Parser};
+        crate::Cli::command().debug_assert();
+        let cli = crate::Cli::try_parse_from([
+            "adbhub",
+            "screenshot",
+            "p11",
+            "-o",
+            "-",
+            "-s",
+            "--copy",
+            "--open",
+        ])
+        .unwrap();
+        match cli.command {
+            crate::Commands::Screenshot {
+                device,
+                output,
+                force_scrcpy,
+                screencap,
+                copy,
+                open,
+                ..
+            } => {
+                assert_eq!(device.as_deref(), Some("p11"));
+                assert_eq!(output, Some(std::path::PathBuf::from("-")));
+                assert!(force_scrcpy && copy && open && !screencap);
+            }
+            _ => panic!("not the screenshot command"),
+        }
+        // The device is optional; the two methods exclude each other.
+        assert!(crate::Cli::try_parse_from(["adbhub", "screenshot"]).is_ok());
+        assert!(crate::Cli::try_parse_from(["adbhub", "screenshot", "-s", "--screencap"]).is_err());
     }
 }

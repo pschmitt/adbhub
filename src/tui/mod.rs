@@ -35,6 +35,7 @@ use tokio::task::JoinHandle;
 
 use crate::cli::HubClient;
 use crate::connect::{Session, Tools};
+use crate::screenshot::{self, Mode};
 use crate::style::Style;
 use panes::{ScreenView, Ui};
 use scan::{Act as ScanAct, ScanView};
@@ -232,6 +233,8 @@ struct App {
     confirmed: HashSet<String>,
     gesture: Gesture,
     dirty: bool,
+    /// `P` on the Info tab: take a screenshot once the key is handled.
+    want_shot: bool,
 }
 
 impl App {
@@ -368,6 +371,26 @@ impl App {
                 self.draw(terminal)?;
                 match self.open(terminal, &name, action).await {
                     Ok(()) => self.m.notice = None,
+                    Err(err) => self.m.notify(Level::Err, format!("{err:#}")),
+                }
+            }
+            Action::Screenshot => {
+                self.m
+                    .notify(Level::Info, format!("taking a screenshot of {label}"));
+                self.draw(terminal)?;
+                let session = Session::new(self.client.clone(), self.tools.clone(), true).await;
+                let shot = match session {
+                    Ok(session) => session.screenshot(&name, Mode::Auto).await,
+                    Err(err) => Err(err),
+                };
+                match shot {
+                    Ok(shot) => match screenshot::save_to_pictures(&name, &shot.png).await {
+                        Ok(path) => self.m.notify(
+                            Level::Ok,
+                            format!("saved {} {}", path.display(), shot.describe()),
+                        ),
+                        Err(err) => self.m.notify(Level::Err, format!("{err:#}")),
+                    },
                     Err(err) => self.m.notify(Level::Err, format!("{err:#}")),
                 }
             }
@@ -616,6 +639,12 @@ impl App {
             self.m.focus = Focus::List;
             return Vec::new();
         }
+        // F10 takes a screenshot from any tab (plain keys on the Screen tab are
+        // typed into the device).
+        if key.code == KeyCode::F(10) {
+            self.want_shot = true;
+            return Vec::new();
+        }
         match self.m.tab {
             Tab::Screen => key_input(key).into_iter().collect(),
             Tab::Shell => {
@@ -635,8 +664,10 @@ impl App {
                 Vec::new()
             }
             Tab::Info => {
-                if key.code == KeyCode::Tab {
-                    self.m.tab = self.m.tab.next();
+                match key.code {
+                    KeyCode::Tab => self.m.tab = self.m.tab.next(),
+                    KeyCode::Char('P') => self.want_shot = true,
+                    _ => {}
                 }
                 Vec::new()
             }
@@ -695,6 +726,7 @@ pub async fn run_tui(
         confirmed: HashSet::new(),
         gesture: Gesture::default(),
         dirty: true,
+        want_shot: false,
         client,
         tools,
     };
@@ -820,6 +852,9 @@ impl App {
         }
         if self.m.focus == Focus::Pane {
             inputs.extend(self.pane_key(key));
+            if std::mem::take(&mut self.want_shot) {
+                self.act(terminal, Action::Screenshot).await?;
+            }
             return Ok(false);
         }
         match self.m.handle_key(key) {

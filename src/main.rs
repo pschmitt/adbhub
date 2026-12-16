@@ -8,6 +8,7 @@ mod config;
 mod connect;
 mod declaroid;
 mod helper;
+mod imgout;
 mod matching;
 mod mdns;
 mod notifications;
@@ -17,6 +18,7 @@ mod push;
 mod render;
 mod scan;
 mod scrcpy;
+mod screenshot;
 mod style;
 mod tui;
 mod usbheal;
@@ -183,6 +185,31 @@ enum Commands {
     },
     /// Find ADB devices on the network (mDNS and a probe of the usual ports).
     Scan(ScanArgs),
+    /// Take a screenshot: via `screencap`, or via scrcpy when a secure window
+    /// (FLAG_SECURE) would come out black. Shown inline on terminals that can
+    /// draw images, else saved to `./<device>-<timestamp>.png`.
+    Screenshot {
+        #[arg(add = ArgValueCompleter::new(complete::device))]
+        device: Option<String>,
+        /// Write the PNG to FILE (`-`: to stdout) instead of showing it.
+        #[arg(short, long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+        output: Option<PathBuf>,
+        /// Always grab a frame through scrcpy.
+        #[arg(short = 's', long = "force-scrcpy", conflicts_with = "screencap")]
+        force_scrcpy: bool,
+        /// Always use `screencap` (black for secure windows).
+        #[arg(long)]
+        screencap: bool,
+        /// Also put the image on the clipboard (wl-copy or xclip).
+        #[arg(long)]
+        copy: bool,
+        /// Open the image in the default viewer (saved to a temp file without -o).
+        #[arg(long)]
+        open: bool,
+        /// Answer confirmation questions (`confirm.connect`) with yes.
+        #[arg(short, long)]
+        yes: bool,
+    },
     /// Write one `adbhub-scrcpy-<id>.desktop` launcher per configured device.
     DesktopEntries {
         /// Where to write them (default: ~/.local/share/applications).
@@ -442,6 +469,42 @@ async fn run() -> Result<()> {
             let client = HubClient::new(&url, &cli.token_file);
             scan_command(&client, args, &out).await
         }
+        Commands::Screenshot {
+            device,
+            output,
+            force_scrcpy,
+            screencap,
+            copy,
+            open,
+            yes,
+        } => {
+            let mode = if force_scrcpy {
+                screenshot::Mode::Scrcpy
+            } else if screencap {
+                screenshot::Mode::Screencap
+            } else {
+                screenshot::Mode::Auto
+            };
+            let client = HubClient::new(&url, &cli.token_file);
+            let (id, shot) = if client.is_node() {
+                // A node has no hub API: capture here, through the relay.
+                let session = connect::Session::new(client, tools.clone(), yes).await?;
+                let id = pick(&session.client, device, cli.strict, &tools).await?;
+                let shot = session.screenshot(&id, mode).await?;
+                (id, shot)
+            } else {
+                let id = pick(&client, device, cli.strict, &tools).await?;
+                let shot = client.screenshot(&id, mode).await?;
+                (id, shot)
+            };
+            let line = format!("screenshot of {id} {}", shot.describe());
+            if shot.reason.contains("failed") {
+                style::warn(&line);
+            } else {
+                style::success(&line);
+            }
+            deliver_screenshot(&id, &shot, output.as_deref(), copy, open, &out).await
+        }
         Commands::DesktopEntries { dir } => {
             let dir = dir.unwrap_or_else(|| {
                 std::env::var_os("XDG_DATA_HOME")
@@ -592,6 +655,64 @@ fn print_scan_rows(rows: &[scan::store::Row], out: &style::Style) {
     } else {
         print!("{}", render::scan_table(rows, out));
     }
+}
+
+/// Hand a screenshot to where the options say: stdout, a file, the clipboard,
+/// the viewer or the terminal itself.
+async fn deliver_screenshot(
+    id: &str,
+    shot: &screenshot::Shot,
+    output: Option<&std::path::Path>,
+    copy: bool,
+    open: bool,
+    out: &style::Style,
+) -> Result<()> {
+    use std::io::{IsTerminal, Write};
+    if output == Some(std::path::Path::new("-")) {
+        anyhow::ensure!(
+            !std::io::stdout().is_terminal(),
+            "refusing to write a PNG to the terminal: redirect stdout or give a file with -o"
+        );
+        let mut stdout = std::io::stdout().lock();
+        stdout.write_all(&shot.png)?;
+        stdout.flush()?;
+        if copy {
+            let tool = imgout::copy_to_clipboard(&shot.png).await?;
+            style::success(&format!("copied to the clipboard ({tool})"));
+        }
+        return Ok(());
+    }
+    let mut saved = None;
+    if let Some(path) = output {
+        tokio::fs::write(path, &shot.png)
+            .await
+            .map_err(|e| anyhow::anyhow!("writing {}: {e}", path.display()))?;
+        saved = Some(path.to_path_buf());
+    } else if open {
+        let path = std::env::temp_dir().join(screenshot::file_name(id));
+        tokio::fs::write(&path, &shot.png).await?;
+        saved = Some(path);
+    }
+    if copy {
+        let tool = imgout::copy_to_clipboard(&shot.png).await?;
+        style::success(&format!("copied to the clipboard ({tool})"));
+    }
+    if output.is_none() && !open && !imgout::show_inline(&shot.png)? && !copy {
+        // This terminal cannot show it: keep it as a file instead.
+        let path = PathBuf::from(screenshot::file_name(id));
+        tokio::fs::write(&path, &shot.png).await?;
+        saved = Some(path);
+    }
+    if let Some(path) = &saved {
+        println!(
+            "{}",
+            out.paint(style::Paint::Green, &path.display().to_string())
+        );
+    }
+    if open && let Some(path) = &saved {
+        imgout::open_file(path)?;
+    }
+    Ok(())
 }
 
 async fn run_server(cfg: Config) -> Result<()> {
