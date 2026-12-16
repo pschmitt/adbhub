@@ -8,12 +8,13 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use ratatui_image::picker::Picker;
 use ratatui_image::protocol::StatefulProtocol;
 use ratatui_image::{Resize, StatefulImage};
 use tui_term::widget::PseudoTerminal;
 
+use super::layout;
 use super::screen::fit_rect;
 use super::shell::Shell;
 use super::view::{Focus, Model, Tab, Theme, centered};
@@ -77,26 +78,58 @@ impl Ui {
     }
 }
 
-pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme, ui: &mut Ui, area: Rect) {
-    let focused = m.focus == Focus::Pane;
-    let mut titles: Vec<Span> = vec![Span::raw(" ")];
-    for (i, tab) in Tab::ALL.iter().enumerate() {
-        if i > 0 {
-            titles.push(Span::styled(" │ ", th.dim()));
+/// The tab bar for a title of `w` cells: all names, then only the active one in
+/// full, then only the active one.
+fn tab_title<'a>(th: &Theme, active: Tab, w: usize) -> Line<'a> {
+    let abbrev = |t: Tab| match t {
+        Tab::Screen => "Scr",
+        Tab::Shell => "Sh",
+        Tab::Logcat => "Log",
+        Tab::Info => "Info",
+    };
+    let build = |name: &dyn Fn(Tab) -> &'static str| {
+        let mut titles: Vec<Span> = vec![Span::raw(" ")];
+        for (i, tab) in Tab::ALL.iter().enumerate() {
+            if i > 0 {
+                titles.push(Span::styled(" │ ", th.dim()));
+            }
+            let style = if *tab == active {
+                th.accent()
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            } else {
+                th.dim()
+            };
+            titles.push(Span::styled(name(*tab), style));
         }
-        let style = if *tab == m.tab {
-            th.accent()
-                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-        } else {
-            th.dim()
-        };
-        titles.push(Span::styled(tab.title(), style));
+        titles.push(Span::raw(" "));
+        titles
+    };
+    let full = build(&Tab::title);
+    if layout::text_width(&full) <= w {
+        return Line::from(full);
     }
-    titles.push(Span::raw(" "));
-    let block = Block::bordered()
+    let mixed = build(&|t| if t == active { t.title() } else { abbrev(t) });
+    if layout::text_width(&mixed) <= w {
+        return Line::from(mixed);
+    }
+    Line::from(vec![Span::styled(
+        format!(" {} ", active.title()),
+        th.accent().add_modifier(Modifier::BOLD),
+    )])
+}
+
+pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme, ui: &mut Ui, area: Rect, borders: Borders) {
+    let focused = m.focus == Focus::Pane;
+    let title_w = if borders == Borders::ALL {
+        area.width.saturating_sub(2)
+    } else {
+        area.width
+    };
+    let block = Block::new()
+        .borders(borders)
         .border_type(BorderType::Rounded)
         .border_style(if focused { th.accent() } else { th.dim() })
-        .title(Line::from(titles));
+        .title(tab_title(th, m.tab, title_w as usize));
     let inner = block.inner(area);
     f.render_widget(block, area);
 
@@ -158,6 +191,7 @@ fn draw_screen(
         let [note, rest] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
         let text = format!(" {reason} · screencap instead, ⏎ tries the video again");
+        let text = layout::clip(&text, note.width as usize);
         f.render_widget(Paragraph::new(Line::styled(text, th.dim())), note);
         inner = rest;
     }
@@ -245,15 +279,39 @@ fn draw_info(f: &mut Frame<'_>, m: &Model, th: &Theme, d: &DeviceView, inner: Re
     if d.confirm.connect {
         rows.push(("confirm", format!("{} connect", th.st.icon(Glyph::Lock))));
     }
-    let lines: Vec<Line> = rows
+    let rows: Vec<(&str, String)> = rows
         .into_iter()
         .filter(|(_, v)| !v.trim().is_empty())
-        .map(|(k, v)| {
-            Line::from(vec![
-                Span::styled(format!("{k:<14}"), th.dim()),
-                Span::raw(v),
-            ])
-        })
         .collect();
+    let w = inner.width as usize;
+    let mut lines: Vec<Line> = Vec::new();
+    if w >= 40 {
+        // Label column, long values wrap under themselves.
+        let lw = 14;
+        for (k, v) in rows {
+            for (i, text) in layout::wrap_chars(&v, w - lw, w - lw)
+                .into_iter()
+                .enumerate()
+            {
+                let label = if i == 0 {
+                    format!("{k:<lw$}")
+                } else {
+                    " ".repeat(lw)
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(label, th.dim()),
+                    Span::raw(text.to_owned()),
+                ]));
+            }
+        }
+    } else {
+        // Narrow: the label above its value.
+        for (k, v) in rows {
+            lines.push(Line::styled(k.to_owned(), th.dim()));
+            for text in layout::wrap_chars(&v, w.saturating_sub(1), w.saturating_sub(1)) {
+                lines.push(Line::raw(format!(" {text}")));
+            }
+        }
+    }
     f.render_widget(Paragraph::new(lines), inner);
 }

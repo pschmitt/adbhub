@@ -6,6 +6,8 @@
 //! node behave the same.
 
 mod embed;
+mod keys;
+mod layout;
 mod logcat;
 mod panes;
 mod scan;
@@ -256,6 +258,8 @@ struct App {
     dirty: bool,
     /// `P` on the Info tab: take a screenshot once the key is handled.
     want_shot: bool,
+    /// Holds a bare Esc back in the Screen and Shell panes, for Esc Esc.
+    escape: keys::EscapeGate,
 }
 
 impl App {
@@ -326,13 +330,19 @@ impl App {
                     .is_some_and(|s| !s.exited.load(std::sync::atomic::Ordering::Relaxed));
                 if !running {
                     let size = terminal.size()?;
+                    let area = ratatui::layout::Rect::new(0, 0, size.width, size.height);
+                    // As the pane will be (it follows the layout on every draw).
+                    self.m.focus = Focus::Pane;
+                    let pane = layout::Plan::new(area, &self.m)
+                        .pane_inner()
+                        .unwrap_or_default();
                     let env = live.session.adb_env();
                     let shell = Shell::spawn(
                         &live.session.tools.adb,
                         &env,
                         &["-s", &live.serial, "shell"],
-                        size.height.saturating_sub(8).max(5),
-                        size.width.saturating_sub(50).max(20),
+                        pane.height.max(5),
+                        pane.width.max(20),
                     )?;
                     self.ui.shells.insert(name.to_owned(), shell);
                 }
@@ -794,6 +804,29 @@ impl App {
         }
     }
 
+    /// The Esc the Screen or Shell pane held back, now for the device or the PTY.
+    fn forward_esc(&mut self) -> Vec<Input> {
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        match self.m.tab {
+            Tab::Screen => {
+                if let Some(viewer) = self.ui.screen.as_mut().and_then(|s| s.viewer.as_mut()) {
+                    viewer.send_key(esc.code, esc.modifiers);
+                    Vec::new()
+                } else {
+                    key_input(esc).into_iter().collect()
+                }
+            }
+            Tab::Shell => {
+                let id = self.m.selected_device().map(|d| d.id.clone());
+                if let Some(shell) = id.and_then(|id| self.ui.shells.get_mut(&id)) {
+                    shell.write(&encode_key(esc));
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Send inputs to the device through the persistent shell.
     async fn send_inputs(&mut self, inputs: Vec<Input>) {
         let Some(live) = self.live.as_mut() else {
@@ -847,6 +880,7 @@ pub async fn run_tui(
         gesture: Gesture::default(),
         dirty: true,
         want_shot: false,
+        escape: keys::EscapeGate::default(),
         client,
         tools,
     };
@@ -898,13 +932,26 @@ impl App {
                 .as_ref()
                 .is_some_and(|v| v.scanning() || v.overview.is_none());
             let spinner = !self.m.loaded || self.m.error.is_some() || scan_busy;
-            let wait = if self.animated() {
+            // A held Esc is sent on once its window is over.
+            let now = Instant::now();
+            if self.m.focus != Focus::Pane {
+                self.escape.clear();
+            } else if self.escape.expired(now) {
+                let inputs = self.forward_esc();
+                if !inputs.is_empty() {
+                    self.send_inputs(inputs).await;
+                }
+            }
+            let mut wait: u64 = if self.animated() {
                 30
             } else if spinner {
                 120
             } else {
                 500
             };
+            if let Some(t) = self.escape.timeout(now) {
+                wait = wait.min(u64::try_from(t.as_millis()).unwrap_or(wait) + 1);
+            }
             if !event::poll(Duration::from_millis(wait))? {
                 if spinner {
                     self.m.tick += 1;
@@ -1011,6 +1058,10 @@ impl App {
         key: KeyEvent,
         inputs: &mut Vec<Input>,
     ) -> Result<bool> {
+        // Alt+Shift+Q quits from anywhere, even where keys go to the device or the PTY.
+        if keys::is_force_quit(key) {
+            return Ok(true);
+        }
         // A confirmation dialog takes every key.
         if let Some(ask) = self.m.ask.take() {
             match key.code {
@@ -1032,7 +1083,20 @@ impl App {
             return Ok(false);
         }
         if self.m.focus == Focus::Pane {
-            inputs.extend(self.pane_key(key));
+            // Screen and Shell forward every key, so a lone Esc waits for a second.
+            if matches!(self.m.tab, Tab::Screen | Tab::Shell) {
+                let out = self.escape.key(Instant::now(), keys::is_bare_escape(key));
+                if out.flush {
+                    inputs.extend(self.forward_esc());
+                }
+                match out.step {
+                    keys::Step::Detach => self.m.focus = Focus::List,
+                    keys::Step::Hold => {}
+                    keys::Step::Forward => inputs.extend(self.pane_key(key)),
+                }
+            } else {
+                inputs.extend(self.pane_key(key));
+            }
             if std::mem::take(&mut self.want_shot) {
                 self.act(terminal, Action::Screenshot).await?;
             }

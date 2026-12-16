@@ -4,11 +4,12 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style as Sty};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Padding, Paragraph};
+use ratatui::widgets::{Block, BorderType, Padding, Paragraph, Wrap};
 
 use crate::adb::DeviceView;
 use crate::render::{kind_glyph, transport_glyph};
 use crate::style::{Glyph, Style};
+use crate::tui::layout::{self, Mode, Plan, Rows};
 use crate::tui::panes::{self, Ui};
 
 /// What a key press asks the main loop to do.
@@ -120,6 +121,14 @@ pub struct Model {
     pub scan: Option<crate::tui::scan::ScanView>,
     /// New (not known, not dismissed) devices the scans found: the marker on `n`.
     pub scan_new: usize,
+    /// The key list popup (`?`).
+    pub help: bool,
+}
+
+/// "3/4 online", for a narrow header.
+pub fn summary_short(devices: &[DeviceView]) -> String {
+    let online = devices.iter().filter(|d| d.online).count();
+    format!("{online}/{} online", devices.len())
 }
 
 /// "4 devices · 3 online · 1 via gk4".
@@ -178,6 +187,10 @@ impl Model {
         if ctrl && key.code == KeyCode::Char('c') {
             return Action::Quit;
         }
+        if self.help {
+            self.help = false;
+            return Action::None;
+        }
         match key.code {
             KeyCode::Down | KeyCode::Char('j') if !self.filtering || key.code == KeyCode::Down => {
                 if n > 0 {
@@ -223,6 +236,10 @@ impl Model {
             }
             KeyCode::Char('/') => {
                 self.filtering = true;
+                Action::None
+            }
+            KeyCode::Char('?') => {
+                self.help = true;
                 Action::None
             }
             KeyCode::Char('r') => Action::Refresh,
@@ -329,14 +346,32 @@ fn dot(th: &Theme, d: &DeviceView) -> Span<'static> {
     Span::styled(glyph, th.state(&d.state))
 }
 
-/// The two lines of one device row.
+/// `left` and `right` on one line of `w` cells; what does not fit is clipped, the
+/// right side going first.
+fn fit_row<'a>(left: Vec<Span<'a>>, right: Vec<Span<'a>>, w: usize) -> Vec<Span<'a>> {
+    let (lw, rw) = (layout::text_width(&left), layout::text_width(&right));
+    if lw + rw < w {
+        split_line(left, right, w)
+    } else if rw + 9 <= w {
+        let mut l = layout::clip_spans(left, w - rw - 1);
+        l.push(Span::raw(" "));
+        l.extend(right);
+        l
+    } else {
+        layout::clip_spans(left, w)
+    }
+}
+
+/// The lines of one device row: one, or two (and a blank one after, when `rows` is
+/// `Full`).
 fn device_lines<'a>(
     th: &Theme,
     d: &'a DeviceView,
     local: Option<&'a str>,
     selected: bool,
     w: usize,
-) -> [Line<'a>; 2] {
+    rows: Rows,
+) -> Vec<Line<'a>> {
     let marker = match (selected, th.st.icons) {
         (true, true) => "▌",
         (true, false) => ">",
@@ -353,13 +388,13 @@ fn device_lines<'a>(
         left.push(Span::raw(" "));
     }
     left.push(Span::styled(d.label.as_str(), th.bold()));
-    if d.label != d.id {
+    if d.label != d.id && rows != Rows::One {
         left.push(Span::styled(format!("  {}", d.id), th.dim()));
     }
     let mut right = Vec::new();
     if d.confirm.connect && th.st.icons {
         right.push(Span::styled(th.icon(Glyph::Lock), th.color(Color::Yellow)));
-        right.push(Span::raw("  "));
+        right.push(Span::raw(if rows == Rows::One { " " } else { "  " }));
     }
     let transport = match d.transport.as_deref() {
         _ if !d.online => Span::styled(
@@ -370,48 +405,53 @@ fn device_lines<'a>(
         None => Span::styled("", th.dim()),
     };
     right.push(transport);
-    let line1 = Line::from(split_line(left, right, w.saturating_sub(1)));
+    let budget = w.saturating_sub(1);
+    let line1 = Line::from(fit_row(left, right, budget));
+    let mut lines = vec![line1];
 
-    let indent = if th.st.icons { 6 } else { 4 };
-    let mut meta: Vec<Span> = vec![Span::raw(" ".repeat(indent))];
-    let mut parts: Vec<Span> = Vec::new();
-    if d.state != "device" && d.online || (!d.online && d.state != "offline") {
-        parts.push(Span::styled(d.state.clone(), th.state(&d.state)));
-    }
-    if let Some(m) = &d.model {
-        parts.push(Span::styled(m.as_str(), th.dim()));
-    }
-    if let Some(s) = &d.serial {
-        parts.push(Span::styled(s.as_str(), th.dim()));
-    }
-    if let Some(l) = local {
-        parts.push(Span::styled(th.st.with_icon(Glyph::Link, l), th.accent()));
-    }
-    if let Some(node) = &d.server {
-        parts.push(Span::styled(
-            th.st.with_icon(Glyph::Node, &format!("via {node}")),
-            th.dim(),
-        ));
-    }
-    for (i, p) in parts.into_iter().enumerate() {
-        if i > 0 {
-            meta.push(Span::styled(" · ", th.dim()));
+    if rows != Rows::One {
+        let indent = if th.st.icons { 6 } else { 4 };
+        let mut meta: Vec<Span> = vec![Span::raw(" ".repeat(indent))];
+        let mut parts: Vec<Span> = Vec::new();
+        if d.state != "device" && d.online || (!d.online && d.state != "offline") {
+            parts.push(Span::styled(d.state.clone(), th.state(&d.state)));
         }
-        meta.push(p);
+        if let Some(m) = &d.model {
+            parts.push(Span::styled(m.as_str(), th.dim()));
+        }
+        if let Some(s) = &d.serial {
+            parts.push(Span::styled(s.as_str(), th.dim()));
+        }
+        if let Some(l) = local {
+            parts.push(Span::styled(th.st.with_icon(Glyph::Link, l), th.accent()));
+        }
+        if let Some(node) = &d.server {
+            parts.push(Span::styled(
+                th.st.with_icon(Glyph::Node, &format!("via {node}")),
+                th.dim(),
+            ));
+        }
+        for (i, p) in parts.into_iter().enumerate() {
+            if i > 0 {
+                meta.push(Span::styled(" · ", th.dim()));
+            }
+            meta.push(p);
+        }
+        lines.push(Line::from(layout::clip_spans(meta, budget)));
     }
-    let line2 = Line::from(meta);
     if selected {
-        [line1.style(th.selected()), line2.style(th.selected())]
-    } else {
-        [line1, line2]
+        lines = lines.into_iter().map(|l| l.style(th.selected())).collect();
     }
+    lines
 }
 
 pub fn centered<'a>(lines: Vec<Line<'a>>, area: Rect) -> Paragraph<'a> {
     let top = (area.height as usize).saturating_sub(lines.len()) / 2;
     let mut all = vec![Line::raw(""); top];
     all.extend(lines);
-    Paragraph::new(all).alignment(Alignment::Center)
+    Paragraph::new(all)
+        .alignment(Alignment::Center)
+        .wrap(Wrap { trim: true })
 }
 
 pub fn spinner(th: &Theme, tick: usize) -> &'static str {
@@ -436,67 +476,171 @@ pub fn hints<'a>(th: &Theme, items: &[(&'a str, &'a str)]) -> Line<'a> {
     Line::from(spans)
 }
 
+/// The header line: name and counts on the left, the hub or node on the right. It
+/// falls back to shorter forms until one fits `w`; in the single-column pane view it
+/// is a breadcrumb (device and tab) instead.
+fn header<'a>(m: &'a Model, th: &Theme, plan: &Plan) -> Line<'a> {
+    let w = plan.head.width as usize;
+    let app = || {
+        Span::styled(
+            th.st.with_icon(Glyph::App, "adbhub"),
+            th.accent().add_modifier(Modifier::BOLD),
+        )
+    };
+    let crumb = |text: String| Span::styled(text, th.dim());
+    let mut lefts: Vec<Vec<Span>> = Vec::new();
+    let device = m.selected_device();
+    match device {
+        Some(d) if plan.mode == Mode::Single && m.focus == Focus::Pane => {
+            let tab = Span::styled(m.tab.title(), th.accent());
+            let name = Span::styled(d.label.as_str(), th.bold());
+            lefts.push(vec![
+                app(),
+                crumb(" › ".into()),
+                name.clone(),
+                crumb(" › ".into()),
+                tab.clone(),
+            ]);
+            lefts.push(vec![name.clone(), crumb(" › ".into()), tab]);
+            lefts.push(vec![name]);
+        }
+        _ => {
+            if m.loaded && !m.devices.is_empty() {
+                lefts.push(vec![
+                    app(),
+                    Span::styled(format!("   {}", summary(&m.devices)), th.dim()),
+                ]);
+                lefts.push(vec![
+                    app(),
+                    Span::styled(format!("  {}", summary_short(&m.devices)), th.dim()),
+                ]);
+            }
+            lefts.push(vec![app()]);
+        }
+    }
+    let right = Span::styled(m.endpoint.as_str(), th.dim());
+    let rw = right.content.chars().count();
+    for left in &lefts {
+        let lw = layout::text_width(left);
+        if lw + 2 + rw <= w && rw > 0 {
+            return Line::from(split_line(left.clone(), vec![right.clone()], w));
+        }
+        if lw <= w {
+            return Line::from(left.clone());
+        }
+    }
+    let last = lefts.pop().unwrap_or_default();
+    Line::from(layout::clip_spans(last, w))
+}
+
+/// The keys of the footer, as many as fit `w`.
+fn footer_keys<'a>(m: &Model, th: &Theme, scan_label: &'a str, w: usize) -> Line<'a> {
+    if m.ask.is_some() {
+        hints(th, &[("y", "yes, connect"), ("n", "cancel")])
+    } else if m.filtering {
+        layout::hints_fit(
+            th,
+            &[
+                ("↑↓", "navigate", 1),
+                ("⏎", "accept", 0),
+                ("esc", "clear", 0),
+            ],
+            w,
+        )
+    } else if m.focus == Focus::Pane {
+        match m.tab {
+            Tab::Screen => layout::hints_fit(
+                th,
+                &[
+                    ("click", "tap", 5),
+                    ("drag", "swipe", 5),
+                    ("wheel", "scroll", 6),
+                    ("type", "text", 4),
+                    ("^H/^B/^S/^P", "home/back/apps/power", 3),
+                    ("F10", "screenshot", 2),
+                    ("Alt+Shift+Q", "quit", 1),
+                    ("^]/Esc Esc", "back to list", 0),
+                ],
+                w,
+            ),
+            Tab::Shell => layout::hints_fit(
+                th,
+                &[
+                    ("shift+pgup/pgdn", "scrollback", 2),
+                    ("Alt+Shift+Q", "quit", 1),
+                    ("^]/Esc Esc", "back to list", 0),
+                ],
+                w,
+            ),
+            // The tab draws its own keys.
+            Tab::Logcat => Line::raw(""),
+            Tab::Info => layout::hints_fit(
+                th,
+                &[
+                    ("P", "screenshot", 2),
+                    ("tab", "next tab", 1),
+                    ("^]", "back to list", 0),
+                ],
+                w,
+            ),
+        }
+    } else {
+        layout::hints_fit(
+            th,
+            &[
+                ("↑↓", "navigate", 3),
+                ("⏎", "screen", 1),
+                ("s", "shell", 2),
+                ("l", "log", 3),
+                ("S", "full shell", 6),
+                ("v", "scrcpy", 6),
+                ("c", "connect", 5),
+                ("n", scan_label, 3),
+                ("P", "screenshot", 7),
+                ("tab", "tabs", 4),
+                ("/", "filter", 3),
+                ("q", "quit", 1),
+                ("?", "help", 0),
+            ],
+            w,
+        )
+    }
+}
+
 /// Draw the whole screen.
 pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme, ui: &mut Ui) {
+    let area = f.area();
+    if layout::too_small(area) {
+        draw_too_small(f, th, area);
+        return;
+    }
     if let Some(scan) = &m.scan {
         crate::tui::scan::draw(f, scan, m.notice.as_ref(), th);
         return;
     }
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(th.dim())
-        .padding(Padding::new(2, 2, 1, 0));
-    let inner = block.inner(f.area());
-    f.render_widget(block, f.area());
-    let [head, _, body, foot] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(1),
-        Constraint::Length(2),
-    ])
-    .areas(inner);
-    let w = inner.width as usize;
-
-    // Header: name and counts on the left, the hub or node on the right.
-    let mut left = vec![Span::styled(
-        th.st.with_icon(Glyph::App, "adbhub"),
-        th.accent().add_modifier(Modifier::BOLD),
-    )];
-    if m.loaded && !m.devices.is_empty() {
-        left.push(Span::styled(
-            format!("   {}", summary(&m.devices)),
-            th.dim(),
-        ));
+    let plan = Plan::new(area, m);
+    if plan.chrome {
+        f.render_widget(layout::chrome_block().border_style(th.dim()), area);
     }
-    let right = vec![Span::styled(m.endpoint.as_str(), th.dim())];
-    f.render_widget(Paragraph::new(Line::from(split_line(left, right, w))), head);
 
-    // Body: the device list on the left, the tabs on the right. A narrow terminal
-    // shows one of them, whichever has the focus.
-    let list_w = (inner.width * 35 / 100).clamp(38, 52);
-    let (list_area, pane_area) = if inner.width >= 84 {
-        let [l, _, r] = Layout::horizontal([
-            Constraint::Length(list_w),
-            Constraint::Length(2),
-            Constraint::Min(20),
-        ])
-        .areas(body);
-        (Some(l), Some(r))
-    } else if m.focus == Focus::Pane {
-        (None, Some(body))
+    f.render_widget(Paragraph::new(header(m, th, &plan)), plan.head);
+
+    if let Some(area) = plan.list {
+        draw_list(f, m, th, area, plan.rows);
+    }
+    if let Some(area) = plan.pane {
+        panes::draw(f, m, th, ui, area, plan.pane_borders());
+    }
+
+    // Footer: a notice (when there is one, or always on a roomy screen), then the keys.
+    let (note, keys) = if plan.foot.height >= 2 {
+        let [n, k] =
+            Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(plan.foot);
+        (Some(n), k)
     } else {
-        (Some(body), None)
+        (None, plan.foot)
     };
-    if let Some(area) = list_area {
-        draw_list(f, m, th, area);
-    }
-    if let Some(area) = pane_area {
-        panes::draw(f, m, th, ui, area);
-    }
-
-    // Footer: a notice, then the keys.
-    let [note, keys] = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(foot);
-    if let Some(n) = &m.notice {
+    if let (Some(n), Some(note)) = (&m.notice, note) {
         let style = match n.level {
             Level::Info => th.accent(),
             Level::Ok => th.color(Color::Green),
@@ -509,81 +653,87 @@ pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme, ui: &mut Ui) {
     } else {
         "add device".to_owned()
     };
-    let line = if m.ask.is_some() {
-        hints(th, &[("y", "yes, connect"), ("n", "cancel")])
-    } else if m.filtering {
-        hints(th, &[("↑↓", "navigate"), ("⏎", "accept"), ("esc", "clear")])
-    } else if m.focus == Focus::Pane {
-        match m.tab {
-            Tab::Screen => hints(
-                th,
-                &[
-                    ("click", "tap"),
-                    ("drag", "swipe"),
-                    ("wheel", "scroll"),
-                    ("type", "text"),
-                    ("^H/^B/^S/^P", "home/back/apps/power"),
-                    ("F10", "screenshot"),
-                    ("^]", "back to list"),
-                ],
-            ),
-            Tab::Shell => hints(
-                th,
-                &[("shift+pgup/pgdn", "scrollback"), ("^]", "back to list")],
-            ),
-            // The tab draws its own keys.
-            Tab::Logcat => Line::raw(""),
-            Tab::Info => hints(
-                th,
-                &[
-                    ("P", "screenshot"),
-                    ("^]", "back to list"),
-                    ("tab", "next tab"),
-                ],
-            ),
-        }
-    } else {
-        hints(
-            th,
-            &[
-                ("↑↓", "navigate"),
-                ("⏎", "screen"),
-                ("s", "shell"),
-                ("l", "log"),
-                ("S", "full shell"),
-                ("v", "scrcpy"),
-                ("c", "connect"),
-                ("n", scan_label.as_str()),
-                ("P", "screenshot"),
-                ("tab", "tabs"),
-                ("/", "filter"),
-                ("q", "quit"),
-            ],
-        )
-    };
+    let line = footer_keys(m, th, scan_label.as_str(), keys.width as usize);
     f.render_widget(Paragraph::new(line), keys);
 
+    if m.help {
+        draw_help(f, th);
+    }
     if let Some(ask) = &m.ask {
         draw_ask(f, th, ask);
     }
 }
 
-/// The confirmation dialog.
-fn draw_ask(f: &mut Frame<'_>, th: &Theme, ask: &Ask) {
+fn draw_too_small(f: &mut Frame<'_>, th: &Theme, area: Rect) {
+    let lines = vec![
+        Line::styled("Terminal too small", th.bold()),
+        Line::styled(
+            format!(
+                "{}x{}, needs {}x{}",
+                area.width,
+                area.height,
+                layout::MIN_WIDTH,
+                layout::MIN_HEIGHT
+            ),
+            th.dim(),
+        ),
+    ];
+    f.render_widget(centered(lines, area), area);
+}
+
+/// The key list popup.
+fn draw_help(f: &mut Frame<'_>, th: &Theme) {
+    const KEYS: &[(&str, &str)] = &[
+        ("↑↓ j k", "navigate"),
+        ("⏎", "show the screen"),
+        ("s", "embedded shell"),
+        ("l", "device log"),
+        ("S", "full-screen shell"),
+        ("v", "scrcpy window"),
+        ("c", "connect"),
+        ("n", "add device"),
+        ("P", "screenshot"),
+        ("tab i", "next tab, info"),
+        ("/", "filter"),
+        ("q", "quit"),
+        ("Alt+Shift+Q", "quit from anywhere"),
+    ];
+    const PANE: &[(&str, &str)] = &[
+        ("^] F12", "back to the list"),
+        ("Esc Esc", "back (screen, shell)"),
+    ];
     let area = f.area();
-    let w = 52.min(area.width);
-    let h = 7.min(area.height);
-    let rect = Rect::new(
-        area.x + (area.width - w) / 2,
-        area.y + (area.height - h) / 2,
-        w,
-        h,
-    );
+    let rect = layout::popup(area, 40, (KEYS.len() + PANE.len() + 4) as u16);
     f.render_widget(ratatui::widgets::Clear, rect);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(th.accent())
-        .padding(Padding::new(2, 2, 1, 0))
+        .padding(Padding::new(1, 1, 0, 0))
+        .title(Span::styled(" Keys · any key closes ", th.accent()));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+    let row = |(k, v): &(&str, &str)| {
+        Line::from(vec![
+            Span::styled(format!("{k:<12}"), th.accent()),
+            Span::styled((*v).to_owned(), th.dim()),
+        ])
+    };
+    let mut lines: Vec<Line> = KEYS.iter().map(row).collect();
+    lines.push(Line::styled("In a pane", th.bold()));
+    lines.extend(PANE.iter().map(row));
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
+/// The confirmation dialog.
+fn draw_ask(f: &mut Frame<'_>, th: &Theme, ask: &Ask) {
+    let area = f.area();
+    let pad = layout::dialog_padding(area);
+    let rect = layout::popup(area, 52, if pad.top > 0 { 7 } else { 6 });
+    f.render_widget(ratatui::widgets::Clear, rect);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(th.accent())
+        .padding(pad)
         .title(Span::styled(
             th.st.with_icon(Glyph::Lock, " Confirm "),
             th.accent(),
@@ -599,11 +749,14 @@ fn draw_ask(f: &mut Frame<'_>, th: &Theme, ask: &Ask) {
         Line::raw(""),
         hints(th, &[("y", "yes"), ("n", "no")]),
     ];
-    f.render_widget(Paragraph::new(lines), inner);
+    f.render_widget(
+        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
+        inner,
+    );
 }
 
 /// The filter box and the device rows.
-fn draw_list(f: &mut Frame<'_>, m: &Model, th: &Theme, area: Rect) {
+fn draw_list(f: &mut Frame<'_>, m: &Model, th: &Theme, area: Rect, style: Rows) {
     let show_filter = m.filtering || !m.filter.is_empty();
     let [filter, list] = Layout::vertical([
         Constraint::Length(u16::from(show_filter)),
@@ -666,7 +819,7 @@ fn draw_list(f: &mut Frame<'_>, m: &Model, th: &Theme, area: Rect) {
         for (pos, &i) in vis.iter().enumerate() {
             let d = &m.devices[i];
             if group != Some(&d.server) {
-                if group.is_some() {
+                if group.is_some() && style != Rows::One {
                     lines.push(Line::raw(""));
                 }
                 let title = match &d.server {
@@ -674,20 +827,20 @@ fn draw_list(f: &mut Frame<'_>, m: &Model, th: &Theme, area: Rect) {
                     Some(n) => format!("VIA {}", n.to_uppercase()),
                 };
                 lines.push(Line::styled(
-                    format!("  {title}"),
+                    format!("{}{title}", if style == Rows::One { " " } else { "  " }),
                     th.dim().add_modifier(Modifier::BOLD),
                 ));
                 group = Some(&d.server);
             }
             let local = m.serials.get(i).and_then(|s| s.as_deref());
             let selected = pos == m.selected;
-            let [a, b] = device_lines(th, d, local, selected, w);
-            lines.push(a);
-            lines.push(b);
+            lines.extend(device_lines(th, d, local, selected, w, style));
             if selected {
                 sel_end = lines.len();
             }
-            lines.push(Line::raw(""));
+            if style == Rows::Full {
+                lines.push(Line::raw(""));
+            }
         }
         let offset = sel_end.saturating_sub(list.height as usize);
         let shown: Vec<Line> = lines.into_iter().skip(offset).collect();
@@ -773,7 +926,7 @@ mod tests {
                 color: false,
                 icons: false,
             },
-            150,
+            160,
             26,
         );
         for want in [
@@ -962,14 +1115,17 @@ mod tests {
         }
         m.tab = Tab::Screen;
         m.focus = Focus::Pane;
-        let out = render(&m, plain, 150, 26);
+        let out = render(&m, plain, 170, 26);
         assert!(
             out.contains("click tap · drag swipe · wheel scroll"),
             "{out}"
         );
-        assert!(out.contains("^] back to list"), "{out}");
+        assert!(
+            out.contains("Alt+Shift+Q quit · ^]/Esc Esc back to list"),
+            "{out}"
+        );
         m.tab = Tab::Shell;
-        assert!(render(&m, plain, 150, 26).contains("shift+pgup/pgdn scrollback"));
+        assert!(render(&m, plain, 170, 26).contains("shift+pgup/pgdn scrollback"));
     }
 
     #[test]
@@ -1004,18 +1160,188 @@ mod tests {
         assert_eq!(m.tab, Tab::Info);
     }
 
+    fn many() -> Model {
+        let mut m = model();
+        for i in 0..6 {
+            m.devices.push(view(
+                &format!("a-very-long-device-name-{i}"),
+                "device",
+                Some("tcp"),
+                None,
+            ));
+        }
+        m
+    }
+
     #[test]
-    fn layout_dump() {
-        let out = render(
-            &model(),
+    fn renders_at_every_size_without_panicking() {
+        let styles = [
+            Style::plain(),
             Style {
-                color: false,
+                color: true,
                 icons: true,
             },
-            150,
-            24,
+        ];
+        for st in styles {
+            for (w, h) in [
+                (1, 1),
+                (20, 8),
+                (23, 30),
+                (24, 8),
+                (40, 20),
+                (40, 50),
+                (45, 60),
+                (60, 20),
+                (79, 31),
+                (80, 15),
+                (90, 25),
+                (140, 40),
+                (200, 12),
+            ] {
+                for focus in [Focus::List, Focus::Pane] {
+                    for tab in Tab::ALL {
+                        for (filtering, ask, help) in [
+                            (false, false, false),
+                            (true, true, false),
+                            (false, false, true),
+                        ] {
+                            let mut m = many();
+                            m.focus = focus;
+                            m.tab = tab;
+                            m.filtering = filtering;
+                            m.help = help;
+                            m.notice = Some(Notice {
+                                level: Level::Ok,
+                                text: "a notice that is quite a bit longer than a phone".into(),
+                            });
+                            if ask {
+                                m.ask = Some(Ask {
+                                    action: Action::OpenScreen,
+                                    device: "p11".into(),
+                                    label: "A device with a very long label indeed".into(),
+                                });
+                            }
+                            render(&m, st, w, h);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn too_small_says_so() {
+        let out = render(&model(), Style::plain(), 20, 8);
+        assert!(out.contains("Terminal too small"), "{out}");
+        let out = render(&model(), Style::plain(), 24, 7);
+        assert!(out.contains("Terminal too small"), "{out}");
+    }
+
+    #[test]
+    fn phone_portrait_stacks_list_over_pane() {
+        let mut m = many();
+        m.tab = Tab::Info;
+        let out = render(&m, Style::plain(), 40, 50);
+        for want in ["zf10", "p11", "mp4", "Screen", "Info", "? help", "adbhub"] {
+            assert!(out.contains(want), "missing {want:?}\n{out}");
+        }
+        // No outer border, no overflow past 40 columns.
+        assert!(!out.contains('╭'), "{out}");
+        assert!(out.lines().all(|l| l.chars().count() <= 40), "{out}");
+        // The pane is under the list, with the device's details.
+        assert!(out.contains("serial"), "{out}");
+        let list_row = out.lines().position(|l| l.contains("zf10")).unwrap();
+        let pane_row = out.lines().position(|l| l.contains("serial")).unwrap();
+        assert!(list_row < pane_row);
+    }
+
+    #[test]
+    fn single_column_has_a_breadcrumb_and_fitting_tabs() {
+        let mut m = model();
+        let out = render(&m, Style::plain(), 40, 20);
+        assert!(out.contains("zf10") && !out.contains("Screen"), "{out}");
+        m.focus = Focus::Pane;
+        m.tab = Tab::Logcat;
+        let out = render(&m, Style::plain(), 40, 20);
+        let first = out.lines().next().unwrap();
+        assert!(first.contains("zf10") && first.contains("Logcat"), "{out}");
+        assert!(out.contains("Press l to show the log"), "{out}");
+        // A very narrow pane shows the active tab only.
+        let out = render(&m, Style::plain(), 26, 12);
+        assert!(out.contains("Logcat"), "{out}");
+        assert!(out.lines().all(|l| l.chars().count() <= 26), "{out}");
+    }
+
+    #[test]
+    fn landscape_phone_is_side_by_side() {
+        let out = render(&model(), Style::plain(), 90, 25);
+        assert!(out.contains("Screen │ Shell │ Logcat │ Info"), "{out}");
+        assert!(out.contains("zf10") && out.contains("↑↓ navigate"), "{out}");
+        let out = render(&model(), Style::plain(), 80, 15);
+        assert!(!out.contains('╭') || out.contains("Screen"), "{out}");
+        assert!(out.contains("zf10") && out.contains("Screen"), "{out}");
+    }
+
+    #[test]
+    fn desktop_keeps_its_border_and_full_rows() {
+        let out = render(&model(), Style::plain(), 140, 40);
+        assert!(out.contains('╭') && out.contains("via gk4"), "{out}");
+        assert!(out.contains("usb") && out.contains("PIXEL") || out.contains("zf10"));
+    }
+
+    #[test]
+    fn help_popup_lists_the_keys_and_fits_a_phone() {
+        let mut m = model();
+        m.help = true;
+        let out = render(&m, Style::plain(), 40, 20);
+        for want in ["Alt+Shift+Q", "Esc Esc", "full-screen shell", "add device"] {
+            assert!(out.contains(want), "missing {want:?}\n{out}");
+        }
+        // Any key closes it, and `?` opens it.
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
+        let mut m = model();
+        m.handle_key(key(KeyCode::Char('?')));
+        assert!(m.help);
+        assert_eq!(m.handle_key(key(KeyCode::Char('q'))), Action::None);
+        assert!(!m.help);
+    }
+
+    #[test]
+    fn confirm_dialog_fits_a_small_screen() {
+        let mut m = model();
+        m.ask = Some(Ask {
+            action: Action::OpenScreen,
+            device: "p11".into(),
+            label: "Pixel 11".into(),
+        });
+        let out = render(&m, Style::plain(), 40, 20);
+        assert!(
+            out.contains("Connect to Pixel 11?") && out.contains("y yes"),
+            "{out}"
         );
-        println!("{out}");
-        assert!(out.lines().count() == 24);
+    }
+
+    /// `cargo test layout_dump -- --nocapture` prints the layouts for a look.
+    #[test]
+    fn layout_dump() {
+        let st = Style {
+            color: false,
+            icons: true,
+        };
+        for (w, h, focus, tab) in [
+            (40, 36, Focus::List, Tab::Info),
+            (40, 24, Focus::Pane, Tab::Info),
+            (60, 18, Focus::List, Tab::Screen),
+            (90, 25, Focus::List, Tab::Screen),
+            (150, 24, Focus::List, Tab::Screen),
+        ] {
+            let mut m = many();
+            m.focus = focus;
+            m.tab = tab;
+            let out = render(&m, st, w, h);
+            println!("--- {w}x{h}\n{out}");
+            assert_eq!(out.lines().count(), usize::from(h));
+        }
     }
 }

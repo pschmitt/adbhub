@@ -12,6 +12,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use super::layout;
 use super::view::{Theme, centered, hints, split_line};
 use crate::logcat::cli::{level_paint, tag_paint};
 use crate::logcat::{Query, filter::TextQuery, model::Entry, model::Level, stream::Item};
@@ -517,8 +518,45 @@ fn highlight<'a>(text: &'a str, q: Option<&TextQuery>, base: Sty, th: &Theme) ->
     spans
 }
 
-/// The rows of one entry.
-fn entry_rows<'a>(th: &Theme, e: &'a Entry, q: Option<&TextQuery>) -> Vec<Line<'a>> {
+/// Which columns of a log line a pane of a given width keeps: the process (or
+/// package) goes first, then the milliseconds and the clock, and the tag narrows,
+/// until only the level and the message are left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Cols {
+    who: bool,
+    time: Time,
+    /// Longest tag shown; `None` drops the tag.
+    tag: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Time {
+    Full,
+    Clock,
+    None,
+}
+
+impl Cols {
+    fn for_width(w: usize) -> Cols {
+        Cols {
+            who: w >= 80,
+            time: match w {
+                64.. => Time::Full,
+                48.. => Time::Clock,
+                _ => Time::None,
+            },
+            tag: match w {
+                100.. => Some(usize::MAX),
+                32.. => Some((w / 4).clamp(6, 24)),
+                _ => None,
+            },
+        }
+    }
+}
+
+/// The rows of one entry, wrapped to `w` cells: later rows hang under the message.
+fn entry_rows<'a>(th: &Theme, e: &'a Entry, q: Option<&TextQuery>, w: usize) -> Vec<Line<'a>> {
+    let cols = Cols::for_width(w);
     let lvl = level_style(th, e.level);
     let who = e.pkg.as_deref().map_or_else(
         || {
@@ -530,12 +568,23 @@ fn entry_rows<'a>(th: &Theme, e: &'a Entry, q: Option<&TextQuery>) -> Vec<Line<'
         },
         str::to_owned,
     );
+    let base = if e.crash {
+        lvl.add_modifier(Modifier::BOLD)
+    } else {
+        lvl
+    };
     let mut rows = Vec::new();
     for (i, text) in e.msg.split('\n').enumerate() {
         let mut spans: Vec<Span> = Vec::new();
         if i == 0 {
-            if e.ts.year != 0 {
-                spans.push(Span::styled(e.ts.time(), th.dim()));
+            if e.ts.year != 0 && cols.time != Time::None {
+                let t = e.ts.time();
+                let t = if cols.time == Time::Clock {
+                    &t[..8]
+                } else {
+                    &t
+                };
+                spans.push(Span::styled(t.to_owned(), th.dim()));
                 spans.push(Span::raw(" "));
             }
             spans.push(Span::styled(
@@ -547,25 +596,33 @@ fn entry_rows<'a>(th: &Theme, e: &'a Entry, q: Option<&TextQuery>) -> Vec<Line<'
                 spans.push(Span::styled(Glyph::Bug.icon(), th.color(Color::Red)));
                 spans.push(Span::raw(" "));
             }
-            if !who.is_empty() {
+            if cols.who && !who.is_empty() {
                 spans.push(Span::styled(who.clone(), th.dim()));
                 spans.push(Span::styled("/", th.dim()));
             }
-            spans.push(Span::styled(
-                e.tag.as_str(),
-                th.color(paint_color(tag_paint(&e.tag))),
-            ));
-            spans.push(Span::styled(": ", th.dim()));
+            if let Some(max) = cols.tag {
+                spans.push(Span::styled(
+                    crate::tui::layout::clip(&e.tag, max),
+                    th.color(paint_color(tag_paint(&e.tag))),
+                ));
+                spans.push(Span::styled(": ", th.dim()));
+            }
         } else {
             spans.push(Span::raw("    "));
         }
-        let base = if e.crash {
-            lvl.add_modifier(Modifier::BOLD)
-        } else {
-            lvl
-        };
-        spans.extend(highlight(text, q, base, th));
-        rows.push(Line::from(spans));
+        let prefix = crate::tui::layout::text_width(&spans);
+        // The first chunk shares its row with the prefix; the rest hang by four.
+        let first = w.saturating_sub(prefix);
+        let chunks = crate::tui::layout::wrap_chars(text, first, w.saturating_sub(4));
+        for (n, chunk) in chunks.into_iter().enumerate() {
+            let mut row = if n == 0 {
+                std::mem::take(&mut spans)
+            } else {
+                vec![Span::raw("    ")]
+            };
+            row.extend(highlight(chunk, q, base, th));
+            rows.push(Line::from(row));
+        }
     }
     rows
 }
@@ -626,10 +683,14 @@ pub fn draw(f: &mut Frame<'_>, th: &Theme, view: &mut LogView, area: Rect) {
             th.accent(),
         ));
     }
-    f.render_widget(
-        Paragraph::new(Line::from(split_line(left, right, head.width as usize))),
-        head,
-    );
+    // The filters give way when the line is short.
+    let hw = head.width as usize;
+    let spans = if layout::text_width(&left) + layout::text_width(&right) < hw {
+        split_line(left, right, hw)
+    } else {
+        layout::clip_spans(left, hw)
+    };
+    f.render_widget(Paragraph::new(Line::from(spans)), head);
 
     // Body: the newest rows that fit, `scroll` entries up.
     let vis = view.visible();
@@ -646,7 +707,12 @@ pub fn draw(f: &mut Frame<'_>, th: &Theme, view: &mut LogView, area: Rect) {
         let end = vis.len().saturating_sub(view.scroll).max(1);
         let mut rows: Vec<Line> = Vec::new();
         for &i in vis[..end].iter().rev() {
-            let mut r = entry_rows(th, &view.entries[i], view.query.as_ref());
+            let mut r = entry_rows(
+                th,
+                &view.entries[i],
+                view.query.as_ref(),
+                body.width as usize,
+            );
             r.reverse();
             rows.extend(r);
             if rows.len() >= body.height as usize {
@@ -675,11 +741,11 @@ pub fn draw(f: &mut Frame<'_>, th: &Theme, view: &mut LogView, area: Rect) {
     } else if view.popup.is_some() {
         hints(th, &[("tab", "field"), ("⏎", "apply"), ("esc", "cancel")])
     } else {
-        hints(
+        layout::hints_fit(
             th,
             &[
-                ("/", "search"),
-                ("f", "filter"),
+                ("/", "search", 1),
+                ("f", "filter", 2),
                 (
                     "p",
                     if view.frozen.is_some() {
@@ -687,13 +753,15 @@ pub fn draw(f: &mut Frame<'_>, th: &Theme, view: &mut LogView, area: Rect) {
                     } else {
                         "pause"
                     },
+                    3,
                 ),
-                ("c", "clear view"),
-                ("C", "clear device"),
-                ("pgup/pgdn", "scroll"),
-                ("end", "follow"),
-                ("^]", "list"),
+                ("c", "clear view", 4),
+                ("C", "clear device", 4),
+                ("pgup/pgdn", "scroll", 5),
+                ("end", "follow", 6),
+                ("^]", "list", 0),
             ],
+            foot.width as usize,
         )
     };
     f.render_widget(Paragraph::new(line), foot);
@@ -704,14 +772,7 @@ pub fn draw(f: &mut Frame<'_>, th: &Theme, view: &mut LogView, area: Rect) {
 }
 
 fn draw_popup(f: &mut Frame<'_>, th: &Theme, view: &LogView, p: &Popup, area: Rect) {
-    let w = 60.min(area.width);
-    let h = 14.min(area.height);
-    let rect = Rect::new(
-        area.x + (area.width - w) / 2,
-        area.y + (area.height - h) / 2,
-        w,
-        h,
-    );
+    let rect = layout::popup(area, 60, 14);
     f.render_widget(Clear, rect);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
@@ -769,7 +830,9 @@ fn draw_popup(f: &mut Frame<'_>, th: &Theme, view: &LogView, p: &Popup, area: Re
         Vec::new()
     };
     let sel = p.app_sel.min(sugg.len().saturating_sub(1));
-    for (i, (label_text, pkg)) in sugg.iter().take(5).enumerate() {
+    // Suggestions give up their rows when the popup is short.
+    let sugg_rows = usize::from(inner.height).saturating_sub(5).min(5);
+    for (i, (label_text, pkg)) in sugg.iter().take(sugg_rows).enumerate() {
         let style = if i == sel {
             th.selected()
         } else {
@@ -781,7 +844,7 @@ fn draw_popup(f: &mut Frame<'_>, th: &Theme, view: &LogView, p: &Popup, area: Re
             Span::styled(format!("  {label_text}"), th.dim()),
         ]));
     }
-    while lines.len() < 7 {
+    while lines.len() < 2 + sugg_rows {
         lines.push(Line::raw(""));
     }
     let field = |i: usize, name: &str, v: &str| {
@@ -857,6 +920,48 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         (text, t)
+    }
+
+    fn row_text(l: &Line) -> String {
+        l.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn columns_drop_progressively_and_messages_wrap() {
+        let th = Theme { st: Style::plain() };
+        let e = entry(1, Level::I, "SomeVeryLongTagName", &"word ".repeat(20));
+        let wide = entry_rows(&th, &e, None, 120);
+        assert!(row_text(&wide[0]).starts_with("12:00:01.005 I com.x/SomeVeryLongTagName: "));
+        let mid = entry_rows(&th, &e, None, 70);
+        let t = row_text(&mid[0]);
+        assert!(t.starts_with("12:00:01.005 I SomeVeryLongTag"), "{t}");
+        assert!(!t.contains("com.x"), "{t}");
+        let small = entry_rows(&th, &e, None, 52);
+        assert!(
+            row_text(&small[0]).starts_with("12:00:01 I "),
+            "{:?}",
+            small[0]
+        );
+        let narrow = entry_rows(&th, &e, None, 40);
+        let t = row_text(&narrow[0]);
+        assert!(t.starts_with("I SomeVeryL…: "), "{t}");
+        let tiny = entry_rows(&th, &e, None, 28);
+        assert!(row_text(&tiny[0]).starts_with("I word"), "{:?}", tiny[0]);
+        // Long messages wrap, later rows hang by four, no row exceeds the width.
+        for w in [28usize, 40, 52, 70, 120] {
+            let rows = entry_rows(&th, &e, None, w);
+            assert!(rows.len() > 1 || w >= 120, "{w}");
+            for r in &rows {
+                assert!(row_text(r).chars().count() <= w, "{w}: {r:?}");
+            }
+            assert!(
+                row_text(&rows[rows.len() - 1]).starts_with(if rows.len() > 1 {
+                    "    "
+                } else {
+                    "1"
+                })
+            );
+        }
     }
 
     fn key(c: KeyCode) -> KeyEvent {

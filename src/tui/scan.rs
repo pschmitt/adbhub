@@ -7,9 +7,10 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Color, Modifier};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Padding, Paragraph};
+use ratatui::widgets::Paragraph;
 
-use super::view::{Level, Notice, Theme, centered, hints, spinner, split_line};
+use super::layout;
+use super::view::{Level, Notice, Theme, centered, spinner, split_line};
 use crate::render::{ago, scan_state_look, scan_status_text};
 use crate::scan::api::{HostView, Overview};
 use crate::scan::scanner::Progress;
@@ -280,7 +281,7 @@ fn fit(text: &str, width: usize) -> String {
 }
 
 /// One result's line.
-fn row_line<'a>(th: &Theme, row: &Row, selected: bool, w: usize) -> Line<'a> {
+fn row_lines<'a>(th: &Theme, row: &Row, selected: bool, w: usize) -> Vec<Line<'a>> {
     let f = &row.entry.found;
     let marker = match (selected, th.st.icons) {
         (true, true) => "▌",
@@ -300,65 +301,118 @@ fn row_line<'a>(th: &Theme, row: &Row, selected: bool, w: usize) -> Line<'a> {
         Status::Known => Glyph::Known,
         Status::Dismissed => Glyph::Hidden,
     };
-    let device_w = w
-        .saturating_sub(2 + 24 + 16 + 22 + 3 * 2 + 14)
-        .clamp(12, 28);
-    let spans = vec![
-        Span::styled(marker, th.accent()),
-        Span::raw(" "),
-        Span::styled(fit(&f.target(), 21), th.bold()),
-        Span::raw("  "),
-        Span::raw(fit(&f.title(), device_w)),
-        Span::raw("  "),
-        Span::styled(fit(&sources.join("+"), 12), th.dim()),
-        Span::raw("  "),
-        Span::styled(
-            fit(&th.st.with_icon(glyph, f.state.label()), 21),
-            th.color(paint_color(paint)),
-        ),
-        Span::raw("  "),
-        Span::styled(
-            th.st.with_icon(status_glyph, &scan_status_text(row)),
-            status_style,
-        ),
-    ];
-    let line = Line::from(spans);
+    let state = Span::styled(
+        th.st.with_icon(glyph, f.state.label()),
+        th.color(paint_color(paint)),
+    );
+    let status = Span::styled(
+        th.st.with_icon(status_glyph, &scan_status_text(row)),
+        status_style,
+    );
+    let lines = match columns(w) {
+        Columns::Full => {
+            let device_w = w
+                .saturating_sub(2 + 24 + 16 + 22 + 3 * 2 + 14)
+                .clamp(12, 28);
+            vec![Line::from(vec![
+                Span::styled(marker, th.accent()),
+                Span::raw(" "),
+                Span::styled(fit(&f.target(), 21), th.bold()),
+                Span::raw("  "),
+                Span::raw(fit(&f.title(), device_w)),
+                Span::raw("  "),
+                Span::styled(fit(&sources.join("+"), 12), th.dim()),
+                Span::raw("  "),
+                Span::styled(
+                    fit(&th.st.with_icon(glyph, f.state.label()), 21),
+                    th.color(paint_color(paint)),
+                ),
+                Span::raw("  "),
+                status,
+            ])]
+        }
+        Columns::Medium => vec![Line::from(vec![
+            Span::styled(marker, th.accent()),
+            Span::raw(" "),
+            Span::styled(fit(&f.target(), 21), th.bold()),
+            Span::raw("  "),
+            Span::styled(
+                fit(&th.st.with_icon(glyph, f.state.label()), 21),
+                th.color(paint_color(paint)),
+            ),
+            Span::raw("  "),
+            status,
+        ])],
+        Columns::Stacked => {
+            let right = layout::text_width(std::slice::from_ref(&status));
+            let target = fit(&f.target(), w.saturating_sub(2 + right + 1).clamp(8, 21));
+            let mut top = vec![
+                Span::styled(marker, th.accent()),
+                Span::raw(" "),
+                Span::styled(target, th.bold()),
+            ];
+            top.push(Span::raw(" "));
+            top.push(status);
+            let mut bottom = vec![Span::raw("  "), state];
+            let title = f.title();
+            if !title.is_empty() {
+                bottom.push(Span::styled(format!(" · {title}"), th.dim()));
+            }
+            vec![
+                Line::from(layout::clip_spans(top, w)),
+                Line::from(layout::clip_spans(bottom, w)),
+            ]
+        }
+    };
     if selected {
-        line.style(th.selected())
+        lines.into_iter().map(|l| l.style(th.selected())).collect()
     } else {
-        line
+        lines
+    }
+}
+
+/// How much of a result a row shows: every column, the address with state and status,
+/// or two lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Columns {
+    Full,
+    Medium,
+    Stacked,
+}
+
+fn columns(w: usize) -> Columns {
+    match w {
+        96.. => Columns::Full,
+        60.. => Columns::Medium,
+        _ => Columns::Stacked,
     }
 }
 
 /// Draw the scan view over the whole screen.
 pub fn draw(f: &mut Frame<'_>, v: &ScanView, notice: Option<&Notice>, th: &Theme) {
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(th.dim())
-        .padding(Padding::new(2, 2, 1, 0));
-    let inner = block.inner(f.area());
-    f.render_widget(block, f.area());
+    let (chrome, inner, foot_h) = layout::frame(f.area(), notice.is_some());
+    if chrome {
+        f.render_widget(layout::chrome_block().border_style(th.dim()), f.area());
+    }
     let [head, status, _, body, foot] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
-        Constraint::Length(1),
+        Constraint::Length(u16::from(chrome)),
         Constraint::Min(1),
-        Constraint::Length(2),
+        Constraint::Length(foot_h),
     ])
     .areas(inner);
     let w = inner.width as usize;
 
-    // Header: the title, and the hosts to scan from (the selected one marked).
+    // Header: the title, and the hosts to scan from (the selected one marked). When
+    // they do not all fit, only the selected one is shown.
     let left = vec![Span::styled(
         th.st.with_icon(Glyph::Scan, "add device"),
         th.accent().add_modifier(Modifier::BOLD),
     )];
-    let mut right: Vec<Span> = Vec::new();
+    let mut hosts: Vec<(Vec<Span>, bool)> = Vec::new();
     if let Some(o) = &v.overview {
         for (i, h) in o.hosts.iter().enumerate() {
-            if i > 0 {
-                right.push(Span::styled(" │ ", th.dim()));
-            }
             let mut label = h.host.clone();
             if h.results.iter().any(|r| r.status == Status::New) {
                 label.push_str(" ★");
@@ -374,8 +428,29 @@ pub fn draw(f: &mut Frame<'_>, v: &ScanView, notice: Option<&Notice>, th: &Theme
             } else {
                 th.dim().add_modifier(Modifier::CROSSED_OUT)
             };
-            right.push(Span::styled(label, style));
+            hosts.push((vec![Span::styled(label, style)], i == v.host));
         }
+    }
+    let join = |only_selected: bool| -> Vec<Span> {
+        let mut right: Vec<Span> = Vec::new();
+        for (spans, selected) in &hosts {
+            if only_selected && !selected {
+                continue;
+            }
+            if !right.is_empty() {
+                right.push(Span::styled(" │ ", th.dim()));
+            }
+            right.extend(spans.iter().cloned());
+        }
+        right
+    };
+    let lw = layout::text_width(&left);
+    let mut right = join(false);
+    if lw + 2 + layout::text_width(&right) > w {
+        right = join(true);
+    }
+    if lw + 2 + layout::text_width(&right) > w {
+        right = Vec::new();
     }
     f.render_widget(Paragraph::new(Line::from(split_line(left, right, w))), head);
 
@@ -446,33 +521,42 @@ pub fn draw(f: &mut Frame<'_>, v: &ScanView, notice: Option<&Notice>, th: &Theme
             ];
             f.render_widget(centered(lines, body), body);
         } else {
-            let header = Line::styled(
-                format!(
-                    "  {}  {}  {}  {}  STATUS",
-                    fit("TARGET", 21),
-                    fit(
-                        "DEVICE",
-                        w.saturating_sub(2 + 24 + 16 + 22 + 3 * 2 + 14)
-                            .clamp(12, 28)
+            let mut lines: Vec<Line> = Vec::new();
+            if columns(w) == Columns::Full {
+                lines.push(Line::styled(
+                    format!(
+                        "  {}  {}  {}  {}  STATUS",
+                        fit("TARGET", 21),
+                        fit(
+                            "DEVICE",
+                            w.saturating_sub(2 + 24 + 16 + 22 + 3 * 2 + 14)
+                                .clamp(12, 28)
+                        ),
+                        fit("SOURCE", 12),
+                        fit("STATE", 21)
                     ),
-                    fit("SOURCE", 12),
-                    fit("STATE", 21)
-                ),
-                th.dim().add_modifier(Modifier::BOLD),
-            );
-            let mut lines = vec![header];
-            let capacity = (body.height as usize).saturating_sub(1).max(1);
+                    th.dim().add_modifier(Modifier::BOLD),
+                ));
+            }
+            // Whole results only, from the one that keeps the selection in view.
+            let per = if columns(w) == Columns::Stacked { 2 } else { 1 };
+            let capacity = ((body.height as usize).saturating_sub(lines.len()) / per).max(1);
             let offset = (v.selected + 1).saturating_sub(capacity);
             for (i, row) in rows.iter().enumerate().skip(offset).take(capacity) {
-                lines.push(row_line(th, row, i == v.selected, w));
+                lines.extend(row_lines(th, row, i == v.selected, w));
             }
             f.render_widget(Paragraph::new(lines), body);
         }
     }
 
     // Footer: a notice, then the keys (or the pairing code prompt).
-    let [note, keys] = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(foot);
-    if let Some(n) = notice {
+    let (note, keys) = if foot.height >= 2 {
+        let [n, k] = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(foot);
+        (Some(n), k)
+    } else {
+        (None, foot)
+    };
+    if let (Some(n), Some(note)) = (notice, note) {
         let style = match n.level {
             Level::Info => th.accent(),
             Level::Ok => th.color(Color::Green),
@@ -494,31 +578,43 @@ pub fn draw(f: &mut Frame<'_>, v: &ScanView, notice: Option<&Notice>, th: &Theme
             }
             spans
         };
-        let mut spans = field("host:port", &m.target, m.field == Field::Target);
-        spans.push(Span::raw("  "));
-        spans.extend(field("pairing code", &m.code, m.field == Field::Code));
-        spans.push(Span::styled(
-            "  ⏎ connect (pair with a code) · tab field · esc cancel",
-            th.dim(),
-        ));
+        let hint = "  ⏎ connect (pair with a code) · tab field · esc cancel";
+        let mut spans = if w >= 80 {
+            // Both fields on the line.
+            let mut spans = field("host:port", &m.target, m.field == Field::Target);
+            spans.push(Span::raw("  "));
+            spans.extend(field("pairing code", &m.code, m.field == Field::Code));
+            spans.push(Span::styled(hint, th.dim()));
+            spans
+        } else if m.field == Field::Target {
+            let mut spans = field("host:port", &m.target, true);
+            spans.push(Span::styled("  ⏎ · tab code · esc", th.dim()));
+            spans
+        } else {
+            let mut spans = field("code", &m.code, true);
+            spans.push(Span::styled("  ⏎ pair · tab · esc", th.dim()));
+            spans
+        };
+        spans = layout::clip_spans(spans, w);
         Line::from(spans)
     } else {
-        hints(
+        layout::hints_fit(
             th,
             &[
-                ("↑↓", "navigate"),
-                ("←→", "host"),
-                ("⏎", "scan"),
-                ("c", "connect"),
-                ("p", "pair"),
-                ("m", "by address"),
-                ("d", "dismiss"),
-                ("u", "restore"),
-                ("a", "dismissed"),
-                ("y", "nix snippet"),
-                ("r", "reload"),
-                ("esc", "back"),
+                ("↑↓", "navigate", 3),
+                ("←→", "host", 3),
+                ("⏎", "scan", 1),
+                ("c", "connect", 2),
+                ("p", "pair", 3),
+                ("m", "by address", 2),
+                ("d", "dismiss", 4),
+                ("u", "restore", 5),
+                ("a", "dismissed", 5),
+                ("y", "nix snippet", 6),
+                ("r", "reload", 6),
+                ("esc", "back", 0),
             ],
+            w,
         )
     };
     f.render_widget(Paragraph::new(line), keys);
@@ -583,7 +679,11 @@ mod tests {
     }
 
     fn render(v: &ScanView, st: Style) -> String {
-        let mut terminal = Terminal::new(TestBackend::new(140, 20)).unwrap();
+        render_at(v, st, 140, 20)
+    }
+
+    fn render_at(v: &ScanView, st: Style, w: u16, h: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         let notice = Notice {
             level: Level::Ok,
             text: "connected".into(),
@@ -603,6 +703,42 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn small_screens_stay_usable() {
+        let st = Style::plain();
+        let v = view();
+        for (w, h) in [
+            (1, 1),
+            (24, 8),
+            (40, 20),
+            (45, 50),
+            (60, 15),
+            (80, 24),
+            (140, 20),
+        ] {
+            render_at(&v, st, w, h);
+        }
+        // A phone: two lines per result, address and state visible, no overflow.
+        let out = render_at(&v, st, 40, 20);
+        for want in ["add device", "10.0.0.2", "10.0.0.3", "esc back"] {
+            assert!(out.contains(want), "missing {want:?}\n{out}");
+        }
+        assert!(out.lines().all(|l| l.chars().count() <= 40), "{out}");
+        assert!(!out.contains("SOURCE"), "{out}");
+        // A narrow header shows the selected host only.
+        let out = render_at(&v, st, 30, 12);
+        assert!(out.contains("fnuc") && !out.contains("gk4"), "{out}");
+        // Mid width drops the device and source columns, keeps state.
+        let out = render_at(&v, st, 70, 20);
+        assert!(out.contains("10.0.0.2") && !out.contains("SOURCE"), "{out}");
+        // Typing an address at 40 columns shows the active field.
+        let mut v = view();
+        v.handle_key(key(KeyCode::Char('m')));
+        type_text(&mut v, "10.0.0.9");
+        let out = render_at(&v, st, 40, 20);
+        assert!(out.contains("host:port: 10.0.0.9▏"), "{out}");
     }
 
     #[test]

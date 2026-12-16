@@ -108,8 +108,34 @@ In the list:
 - `tab` / `i`: switch tab; `/`: filter (same matching as a `DEVICE` argument),
   `enter` accepts, `esc` clears; `r`: refresh; `q`, `esc` or `Ctrl-c`: quit
 
-In a focused pane, `Ctrl-]` (or `F12`) goes back to the list. `F10` (any tab) and
-`P` (Info tab) take a screenshot.
+`?` opens a popup with all keys. `Alt-Shift-Q` quits from anywhere, also while the
+Screen or Shell pane has the keyboard.
+
+In a focused pane, `Ctrl-]` (or `F12`) goes back to the list; in the Screen and Shell
+panes so does a double `Esc` (two within 350 ms). A single `Esc` is held for that
+window, then sent on to the device or the shell as `Esc` (Back, or leaving insert mode
+in vi), so it arrives a moment late. `F10` (any tab) and `P` (Info tab) take a
+screenshot.
+
+### Small screens
+
+The layout follows the real terminal size, so a phone or a small tmux pane works:
+
+- **90+ columns and 18+ rows**: the full look, in a rounded border.
+- **80+ columns** (side by side): the border and padding go, the list narrows to 30
+  columns and the pane keeps the rest; below 38 list columns a device is one line
+  (name, state dot, transport) instead of two.
+- **Under 80 columns, 30+ rows** (a phone in portrait): the list sits on top as a
+  short strip (it scrolls to the selection), the pane below it with only a top rule.
+- **Under 80 columns and 30 rows**: the list or the pane fills the screen, whichever
+  has the focus (`enter` or `s` go to the pane, `Ctrl-]` back). The header becomes a
+  breadcrumb, `adbhub › device › tab`.
+- The key hints show what fits, the most useful first, always ending in `? help`; the
+  tab bar shortens to the active tab; the Info tab puts labels above their values; the
+  Logcat pane drops the process, then the milliseconds and the clock, then narrows the
+  tag, and wraps long messages.
+- Dialogs shrink to the screen. Under 24 columns or 8 rows only a "Terminal too
+  small" note is shown.
 
 - **Screen**: the device's live video. adbhub starts its own scrcpy session over
   the local adb server (a hub's, or the node's relay) and decodes the H.264
@@ -120,7 +146,7 @@ In a focused pane, `Ctrl-]` (or `F12`) goes back to the list. `F10` (any tab) an
   (`--scrcpy`, `ADBHUB_SCRCPY`, `SCRCPY_SERVER_PATH`), as for screenshots. The
   video is stopped when the tab is not on show.
   - Keys go to the device as typed (text, Enter, Backspace, arrows, Tab, function
-    keys; `Esc` is Back). `Alt-H` Home, `Alt-B` Back, `Alt-S` app switcher, `Alt-P`
+    keys; `Esc` is Back, see the double `Esc` above). `Alt-H` Home, `Alt-B` Back, `Alt-S` app switcher, `Alt-P`
     power, `Alt-M` menu, `Alt-Up` / `Alt-Down` volume, `Alt-N` notifications
     (`Alt-Shift-N` closes them), `Alt-R` rotate. `Ctrl-T` toggles view-only.
     `Ctrl-]` and `F12` leave the pane, `F10` takes a screenshot.
