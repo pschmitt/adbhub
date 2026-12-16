@@ -29,12 +29,13 @@ adbhub shell <device> [-- CMD...]             # adb shell, exit code passed thro
 adbhub scan [--node N] [--subnet CIDR] [--port N] [--cached] [--json]  # find devices on the network
 adbhub scan dismiss <ip:port> [--undo]        # hide a scan result
 adbhub scan connect <ip:port>                 # adb connect a scan result
+adbhub screenshot [device] [-o FILE|-] [-s|--screencap] [--copy] [--open]  # smart screenshot
 adbhub desktop-entries [--dir DIR]            # one scrcpy launcher per configured device
 ```
 
-`scan` is described in [Network scan](scan.md).
+`scan` is described in [Network scan](scan.md), `screenshot` in [Screenshots](screenshot.md).
 
-`connect`, `scrcpy` and `shell` are meant for [cluster nodes](cluster.md#the-cli-on-a-node).
+`connect`, `scrcpy`, `shell` and `screenshot` are meant for [cluster nodes](cluster.md#the-cli-on-a-node).
 
 ## Naming a device
 
@@ -94,10 +95,14 @@ In the list:
   scans). There: `←` `→` pick the host, `enter` or `s` scans, `c` connects, `p` pairs
   (asks for the code), `d` dismisses, `u` restores, `a` shows dismissed results, `y`
   copies the `devices.<id>.connect` Nix snippet (OSC 52), `r` reloads, `esc` goes back
+- `P`: a [screenshot](screenshot.md) of the selected device, saved to
+  `$XDG_PICTURES_DIR/adbhub/` (else `~/Pictures/adbhub/`); the notice shows the path
+  and the method used
 - `tab` / `i`: switch tab; `/`: filter (same matching as a `DEVICE` argument),
   `enter` accepts, `esc` clears; `r`: refresh; `q`, `esc` or `Ctrl-c`: quit
 
-In a focused pane, `Ctrl-]` (or `F12`) goes back to the list.
+In a focused pane, `Ctrl-]` (or `F12`) goes back to the list. `F10` (any tab) and
+`P` (Info tab) take a screenshot.
 
 - **Screen**: `adb exec-out screencap -p` at up to four frames a second, drawn with
   kitty, sixel or iTerm2 graphics when the terminal supports them (else half
