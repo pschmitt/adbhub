@@ -697,6 +697,7 @@ mod tests {
             confirm: Default::default(),
             relay_index: None,
             relay_port: None,
+            auto_stream: false,
         }
     }
 

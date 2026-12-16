@@ -127,6 +127,18 @@ let
           '';
         };
 
+        autoStream = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Start the stream as soon as the web UI's Screen tab opens (and when the device is
+            selected there), instead of showing a still picture with a Start button first.
+            Starting a stream wakes the device and keeps it awake, so this is off by default.
+            Never while the page is hidden. Each browser can override it per device in
+            "Stream settings" (or with the switch under the Start button).
+          '';
+        };
+
         confirm = {
           connect = mkOption {
             type = types.nullOr types.bool;
@@ -294,6 +306,7 @@ let
           // lib.optionalAttrs (d.rbwPin.account != null) { inherit (d.rbwPin) account; };
         }
         // lib.optionalAttrs (d.relayPort != null) { relay_port = d.relayPort; }
+        // lib.optionalAttrs d.autoStream { auto_stream = true; }
         // lib.optionalAttrs (d.confirm.connect != null || d.confirm.unlock != null) {
           confirm = lib.filterAttrs (_: v: v != null) { inherit (d.confirm) connect unlock; };
         }

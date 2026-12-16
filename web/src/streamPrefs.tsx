@@ -136,6 +136,8 @@ export interface StreamSettingsContext {
   icon: (name: string) => JSX.Element;
   /** A remote app's own page only: notification forwarding. */
   notify?: NotifyState;
+  /** The hub page only: start the stream by itself on the Screen tab (this browser, this device). */
+  autoStream?: { value: boolean; set: (on: boolean) => void };
   /** A remote app's own page only: floating button or bottom bar. */
   layout?: { style: NavStyle; set: (s: NavStyle) => void };
 }
@@ -306,6 +308,17 @@ export function buildStreamSettings(ctx: StreamSettingsContext): Setting[] {
       hint: "While this stream is open.",
       restarts: true,
       control: { kind: "switch", value: stayAwake, set: (v) => v !== stayAwake && toggleStayAwake() },
+    });
+  }
+  if (ctx.autoStream) {
+    const { value, set } = ctx.autoStream;
+    out.push({
+      id: "autoStream",
+      group: "device",
+      icon: icon("play"),
+      title: "Start the stream automatically",
+      hint: "On the Screen tab, without the Start button. Starting wakes the device and keeps it awake. This browser, this device.",
+      control: { kind: "switch", value, set },
     });
   }
   out.push({

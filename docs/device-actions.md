@@ -67,6 +67,17 @@ microphone key (`KEYCODE_MUTE`, 91).
   stream after two minutes and reconnects when shown). A reload goes back to the
   picture. The installed single-app page (a remote app PWA) still starts at once; it
   is what that page is for.
+- **Start automatically, per device.** For devices where waking is no concern, the
+  Screen tab can start the stream at once, as it did before. Set
+  `devices.<id>.auto_stream = true` in the hub config (NixOS:
+  `services.adbhub.devices.<id>.autoStream = true`, default off; shown as
+  `"auto_stream"` in `/api/devices` and `adbhub devices --json`). Each browser can
+  override it per device with the *Start the stream automatically* switch in Stream
+  settings (Device group) or the *Always start for <device>* switch under the Start
+  button; the choice is kept in `localStorage` (`adbhub.autoStream.<id>`) and beats the
+  hub default in both directions. It never starts a stream on a hidden page: that waits
+  until the tab is shown. The TUI has no still-picture gate (its Screen tab is opened
+  on purpose), so the setting has no TUI counterpart.
 - **Menu**: right-click (or long press on touch, or the `ContextMenu` key / `Shift+F10`
   on a focused item) on a device in the sidebar or a card of the dashboard; the **⋯**
   button appears on hover and focus (always on touch screens). The menu is at the

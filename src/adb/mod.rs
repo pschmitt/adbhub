@@ -488,6 +488,9 @@ pub struct DeviceView {
     /// `devices.<id>.relay_port`: the pinned relay port.
     #[serde(default)]
     pub relay_port: Option<u16>,
+    /// `devices.<id>.auto_stream`: the web UI's Screen tab starts the stream by itself.
+    #[serde(default)]
+    pub auto_stream: bool,
 }
 
 /// Name of the view ID of an unconfigured device: its serial, prefixed with the peer for remote ones.
@@ -901,6 +904,7 @@ impl DeviceRegistry {
                     confirm: cfg.confirm.resolve(&form_factor),
                     relay_index: self.relay_index(name),
                     relay_port: cfg.relay_port,
+                    auto_stream: cfg.auto_stream,
                 });
             } else {
                 let form_factor = detect_form_factor(name, Some(&cfg.match_str), None, None);
@@ -928,6 +932,7 @@ impl DeviceRegistry {
                     confirm: cfg.confirm.resolve(&form_factor),
                     relay_index: self.relay_index(name),
                     relay_port: cfg.relay_port,
+                    auto_stream: cfg.auto_stream,
                 });
             }
         }
@@ -989,6 +994,7 @@ impl DeviceRegistry {
                 confirm: crate::config::ConfirmSetting::default().resolve(&form_factor),
                 relay_index: None,
                 relay_port: None,
+                auto_stream: false,
             });
         }
 

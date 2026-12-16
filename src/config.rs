@@ -291,6 +291,10 @@ pub struct DeviceConfig {
     /// Pin the loopback port cluster nodes relay this device on (default: the node's
     /// `relay_port_base` plus this device's position among all configured device IDs).
     pub relay_port: Option<u16>,
+    /// Start the stream as soon as the web UI's Screen tab opens, instead of showing the
+    /// still picture with a Start button first (starting wakes the device and keeps it
+    /// awake). A browser can override it per device.
+    pub auto_stream: bool,
 }
 
 /// Per-device confirmations the user wants before something happens on their own.
@@ -363,6 +367,7 @@ impl Default for DeviceConfig {
             commands: BTreeMap::new(),
             confirm: ConfirmSetting::default(),
             relay_port: None,
+            auto_stream: false,
         }
     }
 }
@@ -436,6 +441,16 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_stream_is_off_unless_set() {
+        let cfg: Config = toml::from_str(
+            "[devices.a]\nmatch_str = \"a\"\n[devices.b]\nmatch_str = \"b\"\nauto_stream = true\n",
+        )
+        .unwrap();
+        assert!(!cfg.devices["a"].auto_stream);
+        assert!(cfg.devices["b"].auto_stream);
+    }
 
     #[test]
     fn a_connect_command_is_marked_by_role_or_auto_select() {

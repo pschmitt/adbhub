@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { thumbQuery, useLite } from "../connection";
+import { Switch } from "./StreamSettings";
 import "./streamStart.css";
 
 /**
@@ -12,10 +13,15 @@ import "./streamStart.css";
 export function StreamStart({
   deviceId,
   label,
+  autoStream,
+  onAutoStream,
   onStart,
 }: {
   deviceId: string;
   label: string;
+  /** Whether the stream starts by itself on this tab (this browser, this device). */
+  autoStream: boolean;
+  onAutoStream: (on: boolean) => void;
   onStart: () => void;
 }) {
   const lite = useLite();
@@ -72,6 +78,16 @@ export function StreamStart({
             ? `${label}'s screen is off. Starting the stream wakes it.`
             : `The stream wakes ${label} and keeps it awake.`}
         </span>
+      </button>
+      <button
+        class="stream-start-auto"
+        role="switch"
+        aria-checked={autoStream}
+        title="Skip this screen next time: start the stream as soon as the Screen tab opens"
+        onClick={() => onAutoStream(!autoStream)}
+      >
+        <Switch on={autoStream} />
+        <span>Always start for {label}</span>
       </button>
     </div>
   );

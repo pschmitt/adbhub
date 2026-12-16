@@ -99,6 +99,15 @@ services.nginx.virtualHosts."adb.example.com" = {
 };
 ```
 
+## Auto-start the stream per device
+
+```nix
+services.adbhub.devices.zf10.autoStream = true;  # default false
+```
+
+The web UI's Screen tab then starts the stream without the Start button, see
+[Device actions](device-actions.md#web).
+
 ## Confirmations per device
 
 ```nix

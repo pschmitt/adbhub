@@ -39,6 +39,7 @@ import { ShellPane } from "./components/ShellPane";
 import { ScreenshotDialog, type ShotMode } from "./components/Screenshot";
 import { toast, withToast } from "./toast";
 import { StreamStart } from "./components/StreamStart";
+import { loadAutoStream, saveAutoStream } from "./autoStream";
 import { usePortalRoot } from "./portal";
 import { promptInstall, useInstallable } from "./install";
 
@@ -66,6 +67,8 @@ interface DeviceView {
   connect_targets: string[];
   commands?: DeviceCommandView[];
   can_unlock?: boolean;
+  /** Hub default: the Screen tab starts the stream by itself. */
+  auto_stream?: boolean;
   confirm?: { connect: boolean; unlock: boolean };
   usb_stuck?: boolean;
   /** Cluster node this device hangs off; null/absent: this host's adb server. */
@@ -1237,6 +1240,25 @@ export function App() {
   // reload (the update reload too) is back to the still picture.
   const [started, setStarted] = useState<ReadonlySet<string>>(new Set());
   const startStream = (id: string) => setStarted((s) => (s.has(id) ? s : new Set(s).add(id)));
+  // "Start the stream automatically": this browser's choice per device, else the
+  // hub's `auto_stream`. Never on a hidden page (it waits until the tab is shown).
+  const [autoByDevice, setAutoByDevice] = useState<Record<string, boolean>>({});
+  const autoStreamOf = (d: { id: string; auto_stream?: boolean }) =>
+    autoByDevice[d.id] ?? loadAutoStream(d.id) ?? d.auto_stream ?? false;
+  const setAutoStream = (id: string, on: boolean) => {
+    saveAutoStream(id, on);
+    setAutoByDevice((m) => ({ ...m, [id]: on }));
+  };
+  const [pageHidden, setPageHidden] = useState(() => document.hidden);
+  useEffect(() => {
+    const onVis = () => setPageHidden(document.hidden);
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, []);
+  const autoStartNow = !!selected && !pageHidden && autoStreamOf(selected);
+  useEffect(() => {
+    if (selected && autoStartNow && selected.online && !dashboard) startStream(selected.id);
+  }, [selected?.id, autoStartNow, selected?.online, dashboard]);
   const openRemoteApp = (pkg: string) => {
     if (selectedId) startStream(selectedId);
     setActiveRemoteApp(pkg);
@@ -1318,6 +1340,9 @@ export function App() {
       viewerActionsRef,
       streamSize,
       icon: (name) => <MenuIcon name={name} />,
+      autoStream: selected
+        ? { value: autoStreamOf(selected), set: (on) => setAutoStream(selected.id, on) }
+        : undefined,
     });
   void volumeTick;
 
@@ -1905,11 +1930,13 @@ export function App() {
                       : "Connect the device over USB or run a connect action from the ⋯ menu."}
                   </span>
                 </div>
-              ) : (tab === "screen" || activeRemoteApp) && !started.has(selected.id) ? (
+              ) : (tab === "screen" || activeRemoteApp) && !started.has(selected.id) && !autoStartNow ? (
                 <StreamStart
                   key={selected.id}
                   deviceId={selected.id}
                   label={selected.label}
+                  autoStream={autoStreamOf(selected)}
+                  onAutoStream={(on) => setAutoStream(selected.id, on)}
                   onStart={() => startStream(selected.id)}
                 />
               ) : activeRemoteApp ? (
