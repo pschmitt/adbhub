@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use console_core::viewer::{PaneOptions, Viewer};
 use image::DynamicImage;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -29,6 +30,10 @@ pub struct ScreenView {
     pub fit: Rect,
     /// What to say while there is no frame.
     pub status: String,
+    /// The scrcpy video (console's viewer); `None` once it failed.
+    pub viewer: Option<Viewer>,
+    /// Why the screencap fallback is in use instead of the video.
+    pub fallback: Option<String>,
 }
 
 impl ScreenView {
@@ -39,6 +44,8 @@ impl ScreenView {
             size: (0, 0),
             fit: Rect::default(),
             status: "connecting".to_owned(),
+            viewer: None,
+            fallback: None,
         }
     }
 }
@@ -55,12 +62,14 @@ pub struct Ui {
 
 impl Ui {
     pub fn font_size(&self) -> (u16, u16) {
-        self.picker.map_or((8, 16), |p| p.font_size())
+        self.picker.as_ref().map_or((8, 16), |p| p.font_size())
     }
 
     /// Show a new frame.
     pub fn set_frame(&mut self, device: &str, img: DynamicImage) {
-        let Some(picker) = self.picker else { return };
+        let Some(picker) = self.picker.as_ref() else {
+            return;
+        };
         if let Some(screen) = self.screen.as_mut().filter(|s| s.device == device) {
             screen.size = (img.width(), img.height());
             screen.proto = Some(picker.new_resize_protocol(img));
@@ -99,7 +108,10 @@ pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme, ui: &mut Ui, area: Rect) {
         return;
     };
     match m.tab {
-        Tab::Screen => draw_screen(f, th, ui, device, inner),
+        Tab::Screen => {
+            let covered = m.ask.is_some() || m.scan.is_some();
+            draw_screen(f, th, ui, device, inner, focused, covered)
+        }
         Tab::Shell => draw_shell(f, th, ui, device, inner),
         Tab::Logcat => draw_logcat(f, th, ui, device, inner),
         Tab::Info => draw_info(f, m, th, device, inner),
@@ -113,7 +125,15 @@ fn hint_lines<'a>(th: &Theme, title: String, hint: &'a str, inner: Rect) -> Para
     )
 }
 
-fn draw_screen(f: &mut Frame<'_>, th: &Theme, ui: &mut Ui, d: &DeviceView, inner: Rect) {
+fn draw_screen(
+    f: &mut Frame<'_>,
+    th: &Theme,
+    ui: &mut Ui,
+    d: &DeviceView,
+    inner: Rect,
+    focused: bool,
+    covered: bool,
+) {
     let font = ui.font_size();
     let Some(screen) = ui.screen.as_mut().filter(|s| s.device == d.id) else {
         f.render_widget(
@@ -122,6 +142,25 @@ fn draw_screen(f: &mut Frame<'_>, th: &Theme, ui: &mut Ui, d: &DeviceView, inner
         );
         return;
     };
+    if let Some(viewer) = screen.viewer.as_mut() {
+        let opts = PaneOptions {
+            captured: focused,
+            obscured: covered,
+            detach_key: "Ctrl-]",
+            ..PaneOptions::default()
+        };
+        viewer.draw(f, inner, &opts);
+        return;
+    }
+    // The screencap fallback: a line says why, the rest is the picture.
+    let mut inner = inner;
+    if let Some(reason) = &screen.fallback {
+        let [note, rest] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
+        let text = format!(" {reason} · screencap instead, ⏎ tries the video again");
+        f.render_widget(Paragraph::new(Line::styled(text, th.dim())), note);
+        inner = rest;
+    }
     match screen.proto.as_mut() {
         Some(proto) => {
             let fit = fit_rect(inner, screen.size, font);

@@ -29,6 +29,12 @@ let
     strictDeps = true;
     cargoVendorDir = craneLib.vendorCargoDeps {
       cargoLockContents = normalizedContents ../Cargo.lock;
+      # console-core (the Screen pane's viewer) is a git dependency: crane
+      # fetches it with this hash instead of at evaluation time.
+      outputHashes = {
+        "git+https://github.com/pschmitt/console?rev=3ab5a8b0842c1c2e3a353506ce7eb242a2703e52#3ab5a8b0842c1c2e3a353506ce7eb242a2703e52" =
+          "sha256-WMF9OAJvN7e9ux3kb+oLByRUKy6pBHGsnr1ujvWaEeI=";
+      };
     };
     cargoExtraArgs = "--locked";
   };

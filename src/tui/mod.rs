@@ -5,6 +5,7 @@
 //! `adbhub connect` does (local USB or tcp, or the node's relay), so the hub and a
 //! node behave the same.
 
+mod embed;
 mod logcat;
 mod panes;
 mod scan;
@@ -197,6 +198,25 @@ struct Live {
 }
 
 impl Live {
+    /// Start the screencap loop (the fallback of the scrcpy video).
+    fn start_grabber(&mut self) {
+        if self.grabber.is_some() {
+            return;
+        }
+        let env = self
+            .session
+            .adb_env()
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect();
+        self.grabber = Some(tokio::spawn(grab_frames(
+            self.session.tools.adb.clone(),
+            env,
+            self.serial.clone(),
+            self.frame_tx.clone(),
+        )));
+    }
+
     fn stop_grabber(&mut self) {
         if let Some(handle) = self.grabber.take() {
             handle.abort();
@@ -240,7 +260,15 @@ struct App {
 
 impl App {
     fn draw(&mut self, terminal: &mut Term) -> Result<()> {
+        // The video is shown only when the Screen pane draws it this frame.
+        if let Some(viewer) = self.ui.screen.as_mut().and_then(|s| s.viewer.as_mut()) {
+            viewer.hide_image();
+        }
         terminal.draw(|f| view::draw(f, &self.m, &self.theme, &mut self.ui))?;
+        // Terminal graphics go out after the frame's text.
+        if let Some(viewer) = self.ui.screen.as_mut().and_then(|s| s.viewer.as_mut()) {
+            viewer.draw_image();
+        }
         self.dirty = false;
         Ok(())
     }
@@ -274,22 +302,19 @@ impl App {
         match action {
             Action::OpenScreen => {
                 self.m.tab = Tab::Screen;
-                if self.ui.screen.as_ref().is_none_or(|s| s.device != name) {
-                    self.ui.screen = Some(ScreenView::new(name));
-                }
-                if live.grabber.is_none() {
-                    let env = live
-                        .session
-                        .adb_env()
-                        .into_iter()
-                        .map(|(k, v)| (k.to_owned(), v))
-                        .collect();
-                    live.grabber = Some(tokio::spawn(grab_frames(
-                        live.session.tools.adb.clone(),
-                        env,
-                        live.serial.clone(),
-                        live.frame_tx.clone(),
-                    )));
+                // A new pane, or one on the screencap fallback that is tried again:
+                // start the scrcpy video.
+                let retry = self
+                    .ui
+                    .screen
+                    .as_ref()
+                    .is_none_or(|s| s.device != name || s.fallback.is_some());
+                if retry {
+                    let opts = embed::options(&live.session, &live.serial).await;
+                    let mut screen = ScreenView::new(name);
+                    screen.viewer = Some(embed::viewer(opts));
+                    self.ui.screen = Some(screen);
+                    live.stop_grabber();
                 }
             }
             Action::OpenShell => {
@@ -448,6 +473,29 @@ impl App {
             // No frames for a device that is not on show.
             if !want_screen {
                 live.stop_grabber();
+            }
+            if let Some(screen) = self.ui.screen.as_mut()
+                && let Some(viewer) = screen.viewer.as_mut()
+            {
+                if want_screen {
+                    viewer.start();
+                    viewer.pump();
+                    if let Some(text) = viewer.take_clipboard() {
+                        embed::copy_to_terminal(&text);
+                    }
+                    if let Some(reason) = viewer.ended().map(str::to_owned) {
+                        // The video failed: show the screencap picture and why.
+                        viewer.stop();
+                        screen.viewer = None;
+                        screen.status = "connecting".to_owned();
+                        screen.fallback = Some(format!("scrcpy video: {reason}"));
+                        live.start_grabber();
+                    }
+                    self.dirty = true;
+                } else if viewer.running() {
+                    viewer.stop();
+                    self.dirty = true;
+                }
             }
             let mut latest = None;
             while let Ok(msg) = live.frames.try_recv() {
@@ -665,8 +713,14 @@ impl App {
 
     /// Whether something live is on show, so the loop must poll quickly.
     fn animated(&self) -> bool {
-        let screen =
-            self.m.tab == Tab::Screen && self.live.as_ref().is_some_and(|l| l.grabber.is_some());
+        let video = self
+            .ui
+            .screen
+            .as_ref()
+            .and_then(|s| s.viewer.as_ref())
+            .is_some_and(|v| v.running());
+        let screen = self.m.tab == Tab::Screen
+            && (video || self.live.as_ref().is_some_and(|l| l.grabber.is_some()));
         let shell = self.m.tab == Tab::Shell && !self.ui.shells.is_empty();
         let log = self.m.tab == Tab::Logcat && self.ui.logs.values().any(|v| v.running());
         screen || shell || log
@@ -686,7 +740,25 @@ impl App {
             return Vec::new();
         }
         match self.m.tab {
-            Tab::Screen => key_input(key).into_iter().collect(),
+            Tab::Screen => {
+                if let Some(viewer) = self.ui.screen.as_mut().and_then(|s| s.viewer.as_mut()) {
+                    // The video: keys go to the device as they are, Ctrl+T aside.
+                    if ctrl && key.code == KeyCode::Char('t') {
+                        let view_only = viewer.toggle_view_only();
+                        let text = if view_only {
+                            "screen: view-only (Ctrl+T gives the keyboard back)"
+                        } else {
+                            "screen: input enabled"
+                        };
+                        self.m.notify(Level::Info, text);
+                    } else {
+                        viewer.send_key(key.code, key.modifiers);
+                    }
+                    Vec::new()
+                } else {
+                    key_input(key).into_iter().collect()
+                }
+            }
             Tab::Shell => {
                 let id = self.m.selected_device().map(|d| d.id.clone());
                 if let Some(shell) = id.and_then(|id| self.ui.shells.get_mut(&id)) {
@@ -778,11 +850,13 @@ pub async fn run_tui(
     execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
     // Kitty, sixel or iTerm2 graphics when the terminal answers, else half blocks.
-    app.ui.picker =
-        Some(Picker::from_query_stdio().unwrap_or_else(|_| Picker::from_fontsize((8, 16))));
+    app.ui.picker = Some(Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks()));
 
     let res = app.event_loop(&mut terminal).await;
 
+    if let Some(viewer) = app.ui.screen.as_mut().and_then(|s| s.viewer.as_mut()) {
+        viewer.shutdown(false);
+    }
     app.ui.shells.clear();
     app.ui.logs.clear();
     app.live = None;
@@ -848,10 +922,15 @@ impl App {
                     Event::Mouse(ev) => {
                         if self.m.focus == Focus::Pane
                             && self.m.tab == Tab::Screen
-                            && let Some(screen) = self.ui.screen.as_ref()
-                            && let Some(input) = self.gesture.mouse(ev, screen.fit, screen.size)
+                            && let Some(screen) = self.ui.screen.as_mut()
                         {
-                            inputs.push(input);
+                            if let Some(viewer) = screen.viewer.as_mut() {
+                                viewer.mouse(ev);
+                            } else if let Some(input) =
+                                self.gesture.mouse(ev, screen.fit, screen.size)
+                            {
+                                inputs.push(input);
+                            }
                         }
                     }
                     Event::Resize(..) => self.dirty = true,

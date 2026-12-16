@@ -109,21 +109,38 @@ In the list:
 In a focused pane, `Ctrl-]` (or `F12`) goes back to the list. `F10` (any tab) and
 `P` (Info tab) take a screenshot.
 
-- **Screen**: `adb exec-out screencap -p` at up to four frames a second, drawn with
-  kitty, sixel or iTerm2 graphics when the terminal supports them (else half
-  blocks), fitted to the pane with the aspect ratio kept. The mouse works on it:
-  click taps, drag swipes, the wheel scrolls. Typed text is sent with `input text`
-  (batched), Enter, Backspace, arrows and Tab as key events, `Esc` is Back. `Ctrl-H`
-  Home, `Ctrl-B` Back, `Ctrl-S` app switcher, `Ctrl-P` power; `F1` to `F4` the same,
-  `F5` / `F6` volume up and down. Input goes through one persistent `adb shell`.
+- **Screen**: the device's live video. adbhub starts its own scrcpy session over
+  the local adb server (a hub's, or the node's relay) and decodes the H.264
+  stream in-process (OpenH264, with [console](https://github.com/pschmitt/console)'s
+  viewer), drawn with kitty graphics, also inside tmux with `allow-passthrough`.
+  The pane's session has its own id, so a web UI stream of the same device is not
+  affected. The scrcpy-server jar and version are the ones of the `scrcpy` in use
+  (`--scrcpy`, `ADBHUB_SCRCPY`, `SCRCPY_SERVER_PATH`), as for screenshots. The
+  video is stopped when the tab is not on show.
+  - Keys go to the device as typed (text, Enter, Backspace, arrows, Tab, function
+    keys; `Esc` is Back). `Alt-H` Home, `Alt-B` Back, `Alt-S` app switcher, `Alt-P`
+    power, `Alt-M` menu, `Alt-Up` / `Alt-Down` volume, `Alt-N` notifications
+    (`Alt-Shift-N` closes them), `Alt-R` rotate. `Ctrl-T` toggles view-only.
+    `Ctrl-]` and `F12` leave the pane, `F10` takes a screenshot.
+  - The mouse: left button touches (drag swipes), right button is Back, middle is
+    Home, the wheel scrolls. The device clipboard is copied to the terminal
+    (OSC 52); a paste goes to the device.
+  - A device that asks for `confirm.connect` is asked about first, as for the other
+    tabs.
+  - **Fallback:** when the video cannot start (a terminal without graphics, no
+    scrcpy-server jar, an old device, adb refusing), the pane shows the reason on its
+    first line and falls back to `adb exec-out screencap -p` at up to four frames a
+    second, drawn with kitty, sixel or iTerm2 graphics when the terminal supports
+    them (else half blocks). There the mouse taps (click), swipes (drag) and
+    scrolls (wheel); typed text goes through `input text`, Enter, Backspace, arrows
+    and Tab as key events, `Esc` is Back; `Ctrl-H` Home, `Ctrl-B` Back, `Ctrl-S` app
+    switcher, `Ctrl-P` power, `F1` to `F4` the same, `F5` / `F6` volume. `enter` on
+    the device tries the video again.
 - **Shell**: `adb shell` in a PTY, drawn by a VT100 emulator, with all keys
   forwarded, resizing and `Shift-PgUp` / `Shift-PgDn` scrollback. One shell is kept
   per device while the TUI runs.
 - **Logcat**: the live device log with search and filters, see [Logcat](logcat.md#tui).
 - **Info**: the device's fields.
-
-Real-time video (scrcpy's H.264 stream) is not used yet; the screen is a stream of
-screenshots.
 
 ## Confirmations
 
