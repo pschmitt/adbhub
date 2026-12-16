@@ -78,7 +78,8 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
   gap: 16px;
-  align-items: start;
+  /* Cards in a row share one height. */
+  align-items: stretch;
 }
 
 .dash-card {
@@ -115,10 +116,6 @@
 }
 
 /* A TV screen is landscape 16:9, not the 4:3 of the other cards. */
-.dash-card.tv .dash-shot {
-  aspect-ratio: 16 / 9;
-}
-
 .dash-shot:disabled {
   cursor: default;
 }
@@ -303,6 +300,7 @@
 
 .dash-body {
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 10px;
   padding: 12px 14px 14px;
@@ -391,6 +389,8 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  /* At the bottom of a card stretched to its row's height. */
+  margin-top: auto;
 }
 
 .dash-actions .btn {
