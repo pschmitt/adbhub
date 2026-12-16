@@ -77,6 +77,18 @@ pub enum Glyph {
     Port,
     /// A status dot, colored by the caller.
     Dot,
+    /// nf-md-radar (a network scan)
+    Scan,
+    /// nf-md-star (new)
+    New,
+    /// nf-md-key (needs authorization)
+    Auth,
+    /// nf-md-check (known)
+    Known,
+    /// nf-md-eye_off (dismissed)
+    Hidden,
+    /// nf-md-link_variant (pair)
+    Pair,
 }
 
 impl Glyph {
@@ -93,6 +105,12 @@ impl Glyph {
             Self::Lock => "\u{f033e}",
             Self::Port => "\u{f06f3}",
             Self::Dot => "\u{25cf}",
+            Self::Scan => "\u{f0437}",
+            Self::New => "\u{f04ce}",
+            Self::Auth => "\u{f0306}",
+            Self::Known => "\u{f012c}",
+            Self::Hidden => "\u{f0209}",
+            Self::Pair => "\u{f0339}",
         }
     }
 }

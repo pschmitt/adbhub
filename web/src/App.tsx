@@ -16,6 +16,7 @@ import { DeviceInfo } from "./components/DeviceInfo";
 import { DeclaroidPanel } from "./components/DeclaroidPanel";
 import { InstallSheet } from "./components/InstallSheet";
 import { ConnectModal } from "./components/ConnectModal";
+import { ScanDialog, type ScanOverview } from "./components/ScanDialog";
 import { BellIcon } from "./components/NotifyToggle";
 import { NotifySettings } from "./components/NotifySettings";
 import {
@@ -303,6 +304,13 @@ function Picker<T extends string>({
 }
 
 const MENU_ICONS: Record<string, JSX.Element> = {
+  scan: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <circle cx="12" cy="12" r="4.5" />
+      <path d="M12 12 18 6" />
+    </>
+  ),
   install: (
     <>
       <rect x="5" y="2" width="14" height="20" rx="2.5" />
@@ -679,6 +687,10 @@ export function App() {
   );
   const [screenVirtual, setScreenVirtual] = useState(false);
   const [showConnect, setShowConnect] = useState(false);
+  const [pairTarget, setPairTarget] = useState<{ target: string; server: string | null } | null>(null);
+  const [showScan, setShowScan] = useState(false);
+  // New (not known, not dismissed) devices the last scans found: the badge.
+  const [scanNew, setScanNew] = useState(0);
   const [showNotify, setShowNotify] = useState(false);
   const [infoFor, setInfoFor] = useState<string | null>(null);
   const [showPalette, setShowPalette] = useState(false);
@@ -841,6 +853,14 @@ export function App() {
       document.removeEventListener("visibilitychange", kick);
       ws?.close();
     };
+  }, []);
+
+  // The badge of the scan entry: how many new devices the scans found.
+  useEffect(() => {
+    void fetch("/api/scan")
+      .then((r) => (r.ok ? (r.json() as Promise<ScanOverview>) : null))
+      .then((o) => o && setScanNew(o.new))
+      .catch(() => {});
   }, []);
 
   const selected = devices.find((d) => d.id === selectedId) ?? null;
@@ -1059,6 +1079,7 @@ export function App() {
       });
     }
     out.push(
+      { id: "general:scan", section: "General", label: scanNew ? `Scan network… (${scanNew} new)` : "Scan network…", icon: icon("scan"), keywords: "find discover adb wifi wireless mdns", run: () => setShowScan(true) },
       { id: "general:connect", section: "General", label: "Connect or pair a device…", icon: icon("plus"), keywords: "pair add wireless", run: () => setShowConnect(true) },
       { id: "general:sidebar", section: "General", label: sidebarOpen ? "Hide sidebar" : "Show sidebar", icon: icon("sidebar"), run: toggleSidebar },
     );
@@ -1136,6 +1157,15 @@ export function App() {
               <MenuIcon name="install" />
             </button>
           )}
+          <button
+            class="btn icon-only brand-scan"
+            title={scanNew ? `Scan network (${scanNew} new)` : "Scan network"}
+            aria-label="Scan network"
+            onClick={() => setShowScan(true)}
+          >
+            <MenuIcon name="scan" />
+            {scanNew > 0 && <span class="scan-badge">{scanNew}</span>}
+          </button>
           <button
             class="btn icon-only brand-add"
             title="Connect or pair device"
@@ -1249,6 +1279,9 @@ export function App() {
         >
           + Pair
         </button>
+        <button class="device-chip" title="Scan network" onClick={() => setShowScan(true)}>
+          <MenuIcon name="scan" size={14} /> Scan{scanNew > 0 ? ` (${scanNew})` : ""}
+        </button>
         <button
           class={dashboard && !globalFiles ? "device-chip active" : "device-chip"}
           onClick={showDashboard}
@@ -1296,6 +1329,8 @@ export function App() {
             onInfo={setInfoFor}
             onReconnect={(id, label) => void reconnectDevice(id, label)}
             onPair={() => setShowConnect(true)}
+            onScan={() => setShowScan(true)}
+            scanNew={scanNew}
             onSearch={() => setShowPalette(true)}
             renderTransport={(k) => <TransportIcon kind={k} />}
           />
@@ -1831,6 +1866,21 @@ export function App() {
       <MaybePortal target={fsEl}>
         <>
           {showConnect && <ConnectModal onClose={() => setShowConnect(false)} />}
+          {pairTarget && (
+            <ConnectModal
+              initialMode="code"
+              initialTarget={pairTarget.target}
+              server={pairTarget.server}
+              onClose={() => setPairTarget(null)}
+            />
+          )}
+          {showScan && (
+            <ScanDialog
+              onClose={() => setShowScan(false)}
+              onOverview={(o) => setScanNew(o.new)}
+              onPair={(target, server) => setPairTarget({ target, server })}
+            />
+          )}
           {showPalette && (
             <CommandPalette entries={paletteEntries()} onClose={() => setShowPalette(false)} />
           )}

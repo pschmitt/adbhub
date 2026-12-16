@@ -8,6 +8,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::adb::DeviceView;
 use crate::apps::RemoteApp;
+use crate::scan::api::{Outcome, Overview, ScanEvent, ScanRequest, TargetRequest};
 
 /// Where a node's daemon serves its local API (see `cluster::local_api`).
 pub const DEFAULT_NODE_SOCKET: &str = "/run/adbhub/node.sock";
@@ -37,12 +38,23 @@ pub struct HubClient {
 }
 
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(15);
+/// A scan on a node's socket answers when it is done.
+const SCAN_SOCKET_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// A minimal HTTP/1.1 exchange over a unix socket: `(status, body)`.
 async fn unix_request(
     socket: &std::path::Path,
     method: &str,
     path: &str,
+) -> Result<(u16, Vec<u8>)> {
+    unix_request_for(socket, method, path, SOCKET_TIMEOUT).await
+}
+
+async fn unix_request_for(
+    socket: &std::path::Path,
+    method: &str,
+    path: &str,
+    timeout: Duration,
 ) -> Result<(u16, Vec<u8>)> {
     let exchange = async {
         let mut stream = tokio::net::UnixStream::connect(socket)
@@ -61,7 +73,7 @@ async fn unix_request(
         stream.read_to_end(&mut raw).await?;
         parse_http_response(&raw)
     };
-    tokio::time::timeout(SOCKET_TIMEOUT, exchange)
+    tokio::time::timeout(timeout, exchange)
         .await
         .context("the node daemon did not answer in time")?
 }
@@ -285,6 +297,223 @@ impl HubClient {
     }
 }
 
+/// Escape a value for a query string (a few characters stay as they are).
+fn query_escape(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'.' | b'/' | b',' | b':' | b'-' | b'_' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// Splits a server-sent event stream into `(event, data)` pairs.
+#[derive(Default)]
+pub struct SseParser {
+    buf: String,
+    event: String,
+    data: Vec<String>,
+}
+
+impl SseParser {
+    pub fn push(&mut self, chunk: &str) -> Vec<(String, String)> {
+        self.buf.push_str(chunk);
+        let mut out = Vec::new();
+        while let Some(pos) = self.buf.find('\n') {
+            let line = self.buf[..pos].trim_end_matches('\r').to_owned();
+            self.buf.drain(..=pos);
+            if line.is_empty() {
+                if !self.data.is_empty() || !self.event.is_empty() {
+                    let name = std::mem::take(&mut self.event);
+                    let data = std::mem::take(&mut self.data).join("\n");
+                    out.push((
+                        if name.is_empty() {
+                            "message".to_owned()
+                        } else {
+                            name
+                        },
+                        data,
+                    ));
+                }
+            } else if let Some(v) = line.strip_prefix("event:") {
+                self.event = v.trim().to_owned();
+            } else if let Some(v) = line.strip_prefix("data:") {
+                self.data.push(v.strip_prefix(' ').unwrap_or(v).to_owned());
+            }
+        }
+        out
+    }
+}
+
+/// A cluster node as the CLI lists it (completion of `--node`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct NodeName {
+    pub name: String,
+    #[serde(default)]
+    pub up: bool,
+}
+
+impl HubClient {
+    async fn http_json<T: serde::de::DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&impl serde::Serialize>,
+    ) -> Result<T> {
+        let url = format!("{}{path}", self.base);
+        let mut req = self.http.request(method, &url);
+        if let Some(body) = body {
+            req = req.json(body);
+        }
+        let resp = req.send().await.with_context(|| url.clone())?;
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        anyhow::ensure!(status.is_success(), "{}", error_text(&bytes));
+        serde_json::from_slice(&bytes).with_context(|| format!("decoding {path} response"))
+    }
+
+    /// The cached scan results (this node's own on a node socket).
+    pub async fn scan_overview(&self) -> Result<Overview> {
+        if let Some(socket) = &self.socket {
+            return self.socket_json(socket, "GET", "/api/scan").await;
+        }
+        self.http_json(reqwest::Method::GET, "/api/scan", None::<&()>)
+            .await
+    }
+
+    /// Scan and wait for the results, handing every event to `on_event` as it comes.
+    pub async fn scan_run(
+        &self,
+        req: &ScanRequest,
+        mut on_event: impl FnMut(&ScanEvent),
+    ) -> Result<Outcome> {
+        if let Some(socket) = &self.socket {
+            anyhow::ensure!(
+                req.host.is_none(),
+                "--node needs the hub: this is a node's own socket, it scans its own networks"
+            );
+            let path = format!(
+                "/api/scan?subnets={}&ports={}",
+                query_escape(&req.opts.subnets.join(",")),
+                req.opts
+                    .ports
+                    .iter()
+                    .map(u16::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+            // A scan can take longer than a plain request.
+            let (status, body) =
+                unix_request_for(socket, "POST", &path, SCAN_SOCKET_TIMEOUT).await?;
+            anyhow::ensure!(status < 400, "{}", error_text(&body));
+            let outcome: Outcome =
+                serde_json::from_slice(&body).context("decoding the scan results")?;
+            on_event(&ScanEvent::Result(outcome.clone()));
+            return Ok(outcome);
+        }
+        let url = format!("{}/api/scan", self.base);
+        let resp = self
+            .http
+            .post(&url)
+            .json(req)
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        if !resp.status().is_success() {
+            let bytes = resp.bytes().await?;
+            anyhow::bail!("{}", error_text(&bytes));
+        }
+        let mut stream = resp.bytes_stream();
+        let mut parser = SseParser::default();
+        let mut outcome = None;
+        while let Some(chunk) = stream.next().await {
+            for (name, data) in parser.push(&String::from_utf8_lossy(&chunk?)) {
+                let Some(event) = ScanEvent::from_sse(&name, &data) else {
+                    continue;
+                };
+                on_event(&event);
+                match event {
+                    ScanEvent::Result(o) => outcome = Some(o),
+                    ScanEvent::Error(e) => anyhow::bail!("{e}"),
+                    ScanEvent::Progress(_) => {}
+                }
+            }
+        }
+        outcome.context("the scan ended without results")
+    }
+
+    /// Dismiss (or restore) a scan result.
+    pub async fn scan_dismiss(&self, host: Option<&str>, target: &str, undo: bool) -> Result<()> {
+        if let Some(socket) = &self.socket {
+            anyhow::ensure!(host.is_none(), "--node needs the hub");
+            let path = format!(
+                "/api/scan/dismiss?target={}&undo={undo}",
+                query_escape(target)
+            );
+            let _: serde_json::Value = self.socket_json(socket, "POST", &path).await?;
+            return Ok(());
+        }
+        let body = TargetRequest {
+            host: host.map(str::to_owned),
+            target: target.to_owned(),
+            undo,
+        };
+        let _: serde_json::Value = self
+            .http_json(reqwest::Method::POST, "/api/scan/dismiss", Some(&body))
+            .await?;
+        Ok(())
+    }
+
+    /// `adb connect` a scan result on `host`'s adb server; the adb server's message.
+    pub async fn scan_connect(&self, host: Option<&str>, target: &str) -> Result<String> {
+        let value: serde_json::Value = if let Some(socket) = &self.socket {
+            anyhow::ensure!(host.is_none(), "--node needs the hub");
+            let path = format!("/api/scan/connect?target={}", query_escape(target));
+            self.socket_json(socket, "POST", &path).await?
+        } else {
+            let body = TargetRequest {
+                host: host.map(str::to_owned),
+                target: target.to_owned(),
+                undo: false,
+            };
+            self.http_json(reqwest::Method::POST, "/api/scan/connect", Some(&body))
+                .await?
+        };
+        Ok(value["message"].as_str().unwrap_or("connected").to_owned())
+    }
+
+    /// Pair with a device (`adb pair`), on `host`'s adb server.
+    pub async fn pair(&self, host: Option<&str>, target: &str, code: &str) -> Result<String> {
+        self.require_http()?;
+        let body = serde_json::json!({ "target": target, "code": code, "server": host });
+        let value: serde_json::Value = self
+            .http_json(reqwest::Method::POST, "/api/adb/pair", Some(&body))
+            .await?;
+        Ok(value["message"].as_str().unwrap_or("paired").to_owned())
+    }
+
+    /// The cluster nodes (this node alone on a node socket).
+    pub async fn nodes(&self) -> Result<Vec<NodeName>> {
+        if let Some(socket) = &self.socket {
+            #[derive(Deserialize)]
+            struct Me {
+                name: String,
+                #[serde(default)]
+                up: bool,
+            }
+            let me: Me = self.socket_json(socket, "GET", "/api/node").await?;
+            return Ok(vec![NodeName {
+                name: me.name,
+                up: me.up,
+            }]);
+        }
+        self.http_json(reqwest::Method::GET, "/api/cluster", None::<&()>)
+            .await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,6 +527,30 @@ mod tests {
         assert_eq!(status, 502);
         assert_eq!(body, b"{\"error\":1");
         assert!(parse_http_response(b"garbage").is_err());
+    }
+
+    #[test]
+    fn sse_events_are_split_across_chunks() {
+        let mut p = SseParser::default();
+        let mut got = p.push("event: progress\ndata: {\"a\":1}\n\nevent: do");
+        got.extend(p.push("ne\ndata: {}\n\n: keep-alive\n\ndata: x\r\n\r\n"));
+        assert_eq!(
+            got,
+            [
+                ("progress".to_owned(), "{\"a\":1}".to_owned()),
+                ("done".to_owned(), "{}".to_owned()),
+                ("message".to_owned(), "x".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn query_values_are_escaped() {
+        assert_eq!(
+            query_escape("10.0.0.0/24,192.168.1.0/24"),
+            "10.0.0.0/24,192.168.1.0/24"
+        );
+        assert_eq!(query_escape("a b&c"), "a%20b%26c");
     }
 
     #[test]

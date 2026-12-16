@@ -6,7 +6,9 @@
 // Wired up by the scanner and the surfaces in the following commits.
 #![allow(dead_code)]
 
+pub mod api;
 pub mod banner;
+pub mod hub;
 pub mod model;
 pub mod net;
 pub mod probe;

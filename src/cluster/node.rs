@@ -255,6 +255,11 @@ impl Shared {
         }
     }
 
+    /// The scan service (`None`: scanning is off on this node).
+    pub fn scan(&self) -> Option<&Arc<ScanService>> {
+        self.scan.get()
+    }
+
     /// Let this node answer `SCAN` requests with `service`.
     pub fn set_scan(&self, service: Arc<ScanService>) {
         let _ = self.scan.set(service);

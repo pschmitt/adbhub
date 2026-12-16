@@ -181,11 +181,50 @@ enum Commands {
         #[arg(last = true, value_hint = ValueHint::CommandWithArguments)]
         command: Vec<String>,
     },
+    /// Find ADB devices on the network (mDNS and a probe of the usual ports).
+    Scan(ScanArgs),
     /// Write one `adbhub-scrcpy-<id>.desktop` launcher per configured device.
     DesktopEntries {
         /// Where to write them (default: ~/.local/share/applications).
         #[arg(long, value_hint = ValueHint::DirPath)]
         dir: Option<PathBuf>,
+    },
+}
+
+#[derive(clap::Args)]
+struct ScanArgs {
+    /// Scan from this cluster node (default: the hub's own host).
+    #[arg(long, global = true, value_name = "NODE", add = ArgValueCompleter::new(complete::node))]
+    node: Option<String>,
+    /// Scan only this subnet (at most a /22), instead of the interfaces' and `scan.subnets`.
+    #[arg(long = "subnet", value_name = "CIDR")]
+    subnets: Vec<String>,
+    /// Probe this port instead of `scan.ports`.
+    #[arg(long = "port", value_name = "PORT")]
+    ports: Vec<u16>,
+    /// Show the results of the last scan instead of scanning (all hosts without `--node`).
+    #[arg(long)]
+    cached: bool,
+    #[arg(long)]
+    json: bool,
+    #[command(subcommand)]
+    action: Option<ScanAction>,
+}
+
+#[derive(Subcommand)]
+enum ScanAction {
+    /// Hide a result (it no longer counts as new).
+    Dismiss {
+        #[arg(value_name = "IP:PORT", add = ArgValueCompleter::new(complete::scan_target))]
+        target: String,
+        /// Bring a dismissed result back.
+        #[arg(long)]
+        undo: bool,
+    },
+    /// `adb connect` a result on the scanning host's adb server.
+    Connect {
+        #[arg(value_name = "IP:PORT", add = ArgValueCompleter::new(complete::scan_target))]
+        target: String,
     },
 }
 
@@ -399,6 +438,10 @@ async fn run() -> Result<()> {
             let device = pick(&session.client, device, cli.strict, &tools).await?;
             match session.shell(&device, &command).await? {}
         }
+        Commands::Scan(args) => {
+            let client = HubClient::new(&url, &cli.token_file);
+            scan_command(&client, args, &out).await
+        }
         Commands::DesktopEntries { dir } => {
             let dir = dir.unwrap_or_else(|| {
                 std::env::var_os("XDG_DATA_HOME")
@@ -417,6 +460,137 @@ async fn run() -> Result<()> {
             );
             Ok(())
         }
+    }
+}
+
+/// `adbhub scan` and its subcommands.
+async fn scan_command(client: &HubClient, args: ScanArgs, out: &style::Style) -> Result<()> {
+    use scan::api::{ScanEvent, ScanRequest};
+    let node = args.node.as_deref();
+    match args.action {
+        Some(ScanAction::Dismiss { target, undo }) => {
+            client.scan_dismiss(node, &target, undo).await?;
+            println!(
+                "{} {target}",
+                out.paint(
+                    style::Paint::Green,
+                    if undo { "restored" } else { "dismissed" }
+                )
+            );
+            return Ok(());
+        }
+        Some(ScanAction::Connect { target }) => {
+            let message = client.scan_connect(node, &target).await?;
+            println!("{}", out.paint(style::Paint::Green, &message));
+            return Ok(());
+        }
+        None => {}
+    }
+    if args.cached {
+        let overview = client.scan_overview().await?;
+        anyhow::ensure!(overview.enabled, "scanning is disabled (scan.enable)");
+        let hosts: Vec<_> = overview
+            .hosts
+            .iter()
+            .filter(|h| match node {
+                Some(n) => h.host == n || (n == "local" && h.local),
+                None => h.scanned_at.is_some(),
+            })
+            .collect();
+        anyhow::ensure!(
+            node.is_none() || !hosts.is_empty(),
+            "unknown scan host {}",
+            node.unwrap_or_default()
+        );
+        if args.json {
+            println!("{}", serde_json::to_string_pretty(&hosts)?);
+            return Ok(());
+        }
+        if hosts.is_empty() {
+            println!("No scan results yet: run `adbhub scan`.");
+        }
+        let now = scan::service::unix_now();
+        for (i, host) in hosts.iter().enumerate() {
+            if i > 0 {
+                println!();
+            }
+            let when = host.scanned_at.map_or("never scanned".to_owned(), |t| {
+                format!("scanned {}", render::ago(now, t))
+            });
+            println!(
+                "{}  {}",
+                out.paint(
+                    style::Paint::Bold,
+                    &out.with_icon(style::Glyph::Node, &host.host)
+                ),
+                out.paint(style::Paint::Dim, &when)
+            );
+            print_scan_rows(&host.results, out);
+        }
+        return Ok(());
+    }
+
+    let req = ScanRequest {
+        host: args.node.clone(),
+        opts: scan::scanner::ScanOpts {
+            subnets: args.subnets,
+            ports: args.ports,
+        },
+    };
+    let live = !args.json && std::io::IsTerminal::is_terminal(&std::io::stderr());
+    let st = style::Style::for_stderr(style::Mode::Auto, style::Mode::Auto);
+    let outcome = client
+        .scan_run(&req, |ev| {
+            if let (true, ScanEvent::Progress(p)) = (live, ev) {
+                let text = match p.phase.as_str() {
+                    "remote" => "waiting for the node".to_owned(),
+                    "mdns" => "browsing mDNS".to_owned(),
+                    _ => format!("probing {}/{}", p.done, p.total),
+                };
+                eprint!(
+                    "\r\x1b[2K{} {text} · {} found",
+                    st.with_icon(style::Glyph::Scan, "scanning"),
+                    p.found
+                );
+            }
+        })
+        .await;
+    if live {
+        eprint!("\r\x1b[2K");
+    }
+    let outcome = outcome?;
+    for problem in &outcome.problems {
+        style::warn(problem);
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        return Ok(());
+    }
+    if outcome.results.is_empty() {
+        println!("No ADB devices found on {}.", outcome.host);
+        return Ok(());
+    }
+    print_scan_rows(&outcome.results, out);
+    println!(
+        "{}",
+        out.paint(
+            style::Paint::Dim,
+            &format!(
+                "{} on {} · {} new",
+                outcome.results.len(),
+                outcome.host,
+                outcome.new
+            )
+        )
+    );
+    Ok(())
+}
+
+fn print_scan_rows(rows: &[scan::store::Row], out: &style::Style) {
+    if rows.is_empty() {
+        println!("{}", out.paint(style::Paint::Dim, "no ADB devices found"));
+    } else {
+        print!("{}", render::scan_table(rows, out));
     }
 }
 
@@ -495,12 +669,14 @@ async fn run_server(cfg: Config) -> Result<()> {
     let scrcpy_jar = scrcpy::find_scrcpy_server_jar(cfg.scrcpy_server_jar.as_deref()).ok();
     let apps = AppCatalog::new(cfg.cache_dir.clone(), scrcpy_jar);
 
+    let scan = scan.map(|svc| scan::hub::ScanHub::new(svc, hub_ctx.clone(), registry.clone()));
     let state = Arc::new(AppState {
         config: cfg.clone(),
         registry,
         apps,
         qr_sessions: Default::default(),
         push: push::Push::load(&cfg.cache_dir)?,
+        scan,
         streams: Default::default(),
     });
     notify::spawn(state.clone());

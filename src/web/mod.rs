@@ -36,6 +36,7 @@ mod device_info;
 mod files;
 mod glance;
 mod notifications;
+mod scan;
 
 #[derive(Embed)]
 #[folder = "web/dist"]
@@ -203,6 +204,8 @@ pub struct AppState {
     pub apps: AppCatalog,
     pub qr_sessions: RwLock<HashMap<String, QrPairSession>>,
     pub push: Arc<Push>,
+    /// Network scan; `None` when switched off (`scan.enable`).
+    pub scan: Option<Arc<crate::scan::hub::ScanHub>>,
     /// One scrcpy stream per device: older devices cannot run two encoders,
     /// so a new viewer takes the stream over from the previous one.
     pub streams: std::sync::Mutex<HashMap<String, Arc<StreamSlot>>>,
@@ -290,6 +293,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/devices/{id}/declaroid/plan", get(declaroid_plan))
         .merge(settings::routes())
         .merge(notifications::routes())
+        .merge(scan::routes())
         // WebSockets
         .route("/api/ws/events", get(ws_events))
         .route("/api/ws/scrcpy/{id}", get(ws_scrcpy))
@@ -2020,6 +2024,7 @@ mod confirm_tests {
         let state = Arc::new(AppState {
             apps: AppCatalog::new(dir.clone(), None),
             push: crate::push::Push::load(&dir).unwrap(),
+            scan: None,
             qr_sessions: Default::default(),
             streams: Default::default(),
             registry,

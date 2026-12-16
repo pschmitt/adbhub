@@ -9,11 +9,13 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 
+use super::api::{HostView, Outcome};
 use super::model::Found;
 use super::scanner::{
     BACKGROUND_CONCURRENCY, MANUAL_CONCURRENCY, Progress, ScanOpts, ScanReply, Scanner,
 };
 use super::store::{Entry, ScanStore};
+use crate::adb::DeviceView;
 use crate::config::Config;
 
 /// The name of this host: results of a scan of its own networks are kept under it.
@@ -83,6 +85,33 @@ impl ScanService {
     /// not in its previous scan.
     pub fn record(&self, host: &str, found: Vec<Found>) -> Vec<Entry> {
         self.with_store(|s| s.update_host(host, found, unix_now()))
+    }
+
+    /// The results of `host` with their status against `devices`, as the `result`
+    /// event carries them.
+    pub fn outcome(&self, host: &str, devices: &[DeviceView], problems: Vec<String>) -> Outcome {
+        let store = self.snapshot();
+        let results = store.rows(host, devices);
+        Outcome {
+            scanned_at: store.hosts.get(host).map_or(0, |h| h.scanned_at),
+            new: Outcome::new_count(&results),
+            host: host.to_owned(),
+            results,
+            problems,
+        }
+    }
+
+    /// This host's own results.
+    pub fn local_view(&self, devices: &[DeviceView]) -> HostView {
+        let store = self.snapshot();
+        HostView {
+            host: self.host.clone(),
+            local: true,
+            online: true,
+            scanned_at: store.hosts.get(&self.host).map(|h| h.scanned_at),
+            scanning: self.busy(),
+            results: store.rows(&self.host, devices),
+        }
     }
 
     /// Scan this host's networks and keep the results. `manual`: somebody waits for

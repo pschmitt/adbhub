@@ -45,22 +45,25 @@ pub struct ScanStore {
 }
 
 /// What a result means to the user.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "status", content = "device", rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Status {
     /// Not known and not dismissed: worth a look.
     New,
-    /// Already one of the devices (its id).
-    Known(String),
+    /// Already one of the devices (see `Row::device`).
+    Known,
     Dismissed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Row {
     #[serde(flatten)]
     pub entry: Entry,
-    #[serde(flatten)]
     pub status: Status,
+    /// The id of the device it is, when `status` is `known` (`device_id` in JSON:
+    /// `device` is the flattened banner's own field).
+    #[serde(default, rename = "device_id")]
+    pub device: Option<String>,
 }
 
 impl ScanStore {
@@ -145,8 +148,9 @@ impl ScanStore {
         scan.results
             .iter()
             .map(|e| {
-                let status = if let Some(id) = known_device(&e.found, devices) {
-                    Status::Known(id)
+                let device = known_device(&e.found, devices);
+                let status = if device.is_some() {
+                    Status::Known
                 } else if self.is_dismissed(host, &e.found.target()) {
                     Status::Dismissed
                 } else {
@@ -155,6 +159,7 @@ impl ScanStore {
                 Row {
                     entry: e.clone(),
                     status,
+                    device,
                 }
             })
             .collect()
@@ -260,7 +265,8 @@ mod tests {
         let mut zf10 = view("zf10", "device", Some("tcp"), None);
         zf10.connect_targets = vec!["10.0.0.2:5555".into()];
         let rows = store.rows("fnuc", &[zf10.clone()]);
-        assert_eq!(rows[0].status, Status::Known("zf10".into()));
+        assert_eq!(rows[0].status, Status::Known);
+        assert_eq!(rows[0].device.as_deref(), Some("zf10"));
         assert_eq!(rows[1].status, Status::Dismissed);
         assert_eq!(rows[2].status, Status::New);
         assert_eq!(store.new_count(&[zf10]), 1);
@@ -291,6 +297,25 @@ mod tests {
     }
 
     #[test]
+    fn a_row_keeps_the_banner_device_and_the_known_device_apart() {
+        let mut f = found("10.0.0.2", 5555);
+        f.device = Some("flame".into());
+        let row = Row {
+            entry: Entry {
+                found: f,
+                first_seen: 1,
+                last_seen: 2,
+            },
+            status: Status::Known,
+            device: Some("zf10".into()),
+        };
+        let json = serde_json::to_value(&row).unwrap();
+        assert_eq!(json["device"], "flame");
+        assert_eq!(json["device_id"], "zf10");
+        assert_eq!(serde_json::from_value::<Row>(json).unwrap(), row);
+    }
+
+    #[test]
     fn persistence_round_trips() {
         let mut store = ScanStore::default();
         let mut f = found("10.0.0.2", 5555);
@@ -314,15 +339,18 @@ mod tests {
     }
 
     #[test]
-    fn rows_serialize_flat_with_a_status() {
+    fn rows_serialize_flat_with_a_status_and_read_back() {
         let mut store = ScanStore::default();
         store.update_host("fnuc", vec![found("10.0.0.2", 5555)], 1);
         let mut d = view("zf10", "device", Some("tcp"), None);
         d.serial = Some("10.0.0.2:5555".into());
-        let json = serde_json::to_value(&store.rows("fnuc", &[d])[0]).unwrap();
+        let row = store.rows("fnuc", &[d]).remove(0);
+        let json = serde_json::to_value(&row).unwrap();
+        let back: Row = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(back, row);
         assert_eq!(json["ip"], "10.0.0.2");
         assert_eq!(json["status"], "known");
-        assert_eq!(json["device"], "zf10");
+        assert_eq!(json["device_id"], "zf10");
         assert_eq!(json["first_seen"], 1);
     }
 }

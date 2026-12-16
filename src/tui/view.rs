@@ -26,6 +26,8 @@ pub enum Action {
     OpenScreen,
     /// Open an embedded shell in the right pane and focus it.
     OpenShell,
+    /// Open the network scan view.
+    OpenScan,
 }
 
 /// The tabs of the right pane.
@@ -107,6 +109,8 @@ pub struct Model {
     pub tab: Tab,
     pub focus: Focus,
     pub ask: Option<Ask>,
+    /// The network scan view, when open.
+    pub scan: Option<crate::tui::scan::ScanView>,
 }
 
 /// "4 devices · 3 online · 1 via gk4".
@@ -218,6 +222,7 @@ impl Model {
             KeyCode::Char('S') => Action::Shell,
             KeyCode::Char('v') => Action::Scrcpy,
             KeyCode::Char('c') => Action::Connect,
+            KeyCode::Char('n') => Action::OpenScan,
             KeyCode::Char('i') => {
                 self.tab = Tab::Info;
                 Action::None
@@ -422,6 +427,10 @@ pub fn hints<'a>(th: &Theme, items: &[(&'a str, &'a str)]) -> Line<'a> {
 
 /// Draw the whole screen.
 pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme, ui: &mut Ui) {
+    if let Some(scan) = &m.scan {
+        crate::tui::scan::draw(f, scan, m.notice.as_ref(), th);
+        return;
+    }
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(th.dim())
@@ -517,6 +526,7 @@ pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme, ui: &mut Ui) {
                 ("S", "full shell"),
                 ("v", "scrcpy"),
                 ("c", "connect"),
+                ("n", "network scan"),
                 ("tab", "tabs"),
                 ("/", "filter"),
                 ("q", "quit"),
@@ -748,7 +758,7 @@ mod tests {
             "usb",
             "127.0.0.1:55556",
             "via gk4",
-            "↑↓ navigate · ⏎ screen · s shell · S full shell · v scrcpy · c connect · tab tabs · / filter · q quit",
+            "↑↓ navigate · ⏎ screen · s shell · S full shell · v scrcpy · c connect · n network scan · tab tabs · / filter · q quit",
             "Screen │ Shell │ Info",
             "Press ⏎ to show the screen",
         ] {

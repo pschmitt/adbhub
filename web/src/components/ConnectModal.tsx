@@ -3,9 +3,14 @@ import { renderQrSvg } from "../qr";
 
 interface Props {
   onClose: () => void;
+  /** Start on this tab (pairing a scan result opens "code"). */
+  initialMode?: Mode;
+  initialTarget?: string;
+  /** Pair or connect through this cluster node's adb server. */
+  server?: string | null;
 }
 
-type Mode = "connect" | "code" | "qr";
+export type Mode = "connect" | "code" | "qr";
 
 interface QrSession {
   id: string;
@@ -15,9 +20,9 @@ interface QrSession {
   target: string | null;
 }
 
-export function ConnectModal({ onClose }: Props) {
-  const [mode, setMode] = useState<Mode>("connect");
-  const [target, setTarget] = useState("");
+export function ConnectModal({ onClose, initialMode, initialTarget, server }: Props) {
+  const [mode, setMode] = useState<Mode>(initialMode ?? "connect");
+  const [target, setTarget] = useState(initialTarget ?? "");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
@@ -67,7 +72,7 @@ export function ConnectModal({ onClose }: Props) {
       const res = await fetch("/api/adb/connect", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target }),
+        body: JSON.stringify({ target, server: server ?? undefined }),
       });
       const data = await res.json();
       setResult({
@@ -89,7 +94,7 @@ export function ConnectModal({ onClose }: Props) {
       const res = await fetch("/api/adb/pair", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target, code }),
+        body: JSON.stringify({ target, code, server: server ?? undefined }),
       });
       const data = await res.json();
       setResult({

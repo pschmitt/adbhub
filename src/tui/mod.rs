@@ -6,6 +6,7 @@
 //! node behave the same.
 
 mod panes;
+mod scan;
 mod screen;
 mod shell;
 mod view;
@@ -36,6 +37,7 @@ use crate::cli::HubClient;
 use crate::connect::{Session, Tools};
 use crate::style::Style;
 use panes::{ScreenView, Ui};
+use scan::{Act as ScanAct, ScanView};
 use screen::{Gesture, Input, coalesce, key_input};
 use shell::{Shell, encode_key};
 use view::{Action, Ask, Focus, Level, Model, Tab, Theme};
@@ -206,7 +208,18 @@ impl Drop for Live {
     }
 }
 
+/// What the scan requests running in the background send back.
+enum ScanMsg {
+    Overview(Result<crate::scan::api::Overview, String>),
+    Progress(crate::scan::scanner::Progress),
+    /// A scan ended: a summary, or why it failed.
+    Done(Result<String, String>),
+    Notice(Level, String),
+}
+
 struct App {
+    scan_tx: mpsc::UnboundedSender<ScanMsg>,
+    scan_rx: mpsc::UnboundedReceiver<ScanMsg>,
     client: HubClient,
     tools: Tools,
     theme: Theme,
@@ -406,6 +419,174 @@ impl App {
         }
     }
 
+    /// Fetch the cached scan results into the scan view.
+    fn load_scan(&self) {
+        let (client, tx) = (self.client.clone(), self.scan_tx.clone());
+        tokio::spawn(async move {
+            let overview = client.scan_overview().await.map_err(|e| format!("{e:#}"));
+            let _ = tx.send(ScanMsg::Overview(overview));
+        });
+    }
+
+    /// Start a scan from `host` (`None`: the hub's own).
+    fn start_scan(&self, host: Option<String>) {
+        use crate::scan::api::{ScanEvent, ScanRequest};
+        let (client, tx) = (self.client.clone(), self.scan_tx.clone());
+        tokio::spawn(async move {
+            let req = ScanRequest {
+                host,
+                ..ScanRequest::default()
+            };
+            let progress = tx.clone();
+            let done = client
+                .scan_run(&req, |ev| {
+                    if let ScanEvent::Progress(p) = ev {
+                        let _ = progress.send(ScanMsg::Progress(p.clone()));
+                    }
+                })
+                .await
+                .map(|o| format!("{} on {} · {} new", o.results.len(), o.host, o.new))
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(ScanMsg::Done(done));
+        });
+    }
+
+    /// Run `request` in the background; its outcome becomes a notice and the results reload.
+    fn scan_request<F>(&self, request: impl FnOnce(HubClient) -> F + Send + 'static)
+    where
+        F: std::future::Future<Output = Result<String>> + Send + 'static,
+    {
+        let (client, tx) = (self.client.clone(), self.scan_tx.clone());
+        tokio::spawn(async move {
+            let msg = match request(client.clone()).await {
+                Ok(text) => ScanMsg::Notice(Level::Ok, text),
+                Err(err) => ScanMsg::Notice(Level::Err, format!("{err:#}")),
+            };
+            let _ = tx.send(msg);
+            let overview = client.scan_overview().await.map_err(|e| format!("{e:#}"));
+            let _ = tx.send(ScanMsg::Overview(overview));
+        });
+    }
+
+    /// Open the scan view.
+    fn open_scan(&mut self) {
+        self.m.scan = Some(ScanView::default());
+        self.m.notice = None;
+        self.load_scan();
+    }
+
+    /// Results of the background requests since the last pass.
+    fn poll_scan(&mut self) {
+        while let Ok(msg) = self.scan_rx.try_recv() {
+            self.dirty = true;
+            match msg {
+                ScanMsg::Overview(Ok(o)) => {
+                    if let Some(v) = self.m.scan.as_mut() {
+                        v.set_overview(o);
+                    }
+                }
+                ScanMsg::Overview(Err(e)) => {
+                    if let Some(v) = self.m.scan.as_mut() {
+                        v.error = Some(e);
+                    }
+                }
+                ScanMsg::Progress(p) => {
+                    if let Some(v) = self.m.scan.as_mut() {
+                        v.progress = Some(p);
+                    }
+                }
+                ScanMsg::Done(result) => {
+                    if let Some(v) = self.m.scan.as_mut() {
+                        v.progress = None;
+                    }
+                    match result {
+                        Ok(text) => self.m.notify(Level::Ok, format!("scan done: {text}")),
+                        Err(e) => self.m.notify(Level::Err, e),
+                    }
+                    self.load_scan();
+                }
+                ScanMsg::Notice(level, text) => self.m.notify(level, text),
+            }
+        }
+    }
+
+    /// A key in the scan view.
+    fn scan_key(&mut self, key: KeyEvent) {
+        let Some(view) = self.m.scan.as_mut() else {
+            return;
+        };
+        let act = view.handle_key(key);
+        let host = view.host_arg();
+        let scanning = view.scanning();
+        let row = view.row().map(|r| {
+            (
+                r.entry.found.target(),
+                r.entry.found.title(),
+                r.device.clone(),
+            )
+        });
+        match (act, row) {
+            (ScanAct::None, _) => {}
+            (ScanAct::Close, _) => self.m.scan = None,
+            (ScanAct::Reload, _) => {
+                self.load_scan();
+                self.m.notify(Level::Info, "reloading");
+            }
+            (ScanAct::Scan, _) => {
+                if scanning {
+                    self.m.notify(Level::Info, "a scan is already running");
+                } else {
+                    if let Some(v) = self.m.scan.as_mut() {
+                        v.progress = Some(crate::scan::scanner::Progress {
+                            phase: "mdns".to_owned(),
+                            done: 0,
+                            total: 0,
+                            found: 0,
+                        });
+                    }
+                    self.m.notify(Level::Info, "scanning");
+                    self.start_scan(host);
+                }
+            }
+            (ScanAct::Connect, Some((target, ..))) => {
+                self.m.notify(Level::Info, format!("connecting {target}"));
+                self.scan_request(move |c| async move {
+                    c.scan_connect(host.as_deref(), &target).await
+                });
+            }
+            (ScanAct::Dismiss(undo), Some((target, ..))) => {
+                let text = format!("{} {target}", if undo { "restored" } else { "dismissed" });
+                self.scan_request(move |c| async move {
+                    c.scan_dismiss(host.as_deref(), &target, undo).await?;
+                    Ok(text)
+                });
+            }
+            (ScanAct::Pair(code), Some((target, ..))) => {
+                self.m.notify(Level::Info, format!("pairing {target}"));
+                self.scan_request(
+                    move |c| async move { c.pair(host.as_deref(), &target, &code).await },
+                );
+            }
+            (ScanAct::Copy, Some((target, title, device))) => {
+                let id = device.unwrap_or_else(|| crate::scan::api::suggest_device_id(&title));
+                let snippet = crate::scan::api::nix_snippet(&id, &target);
+                // OSC 52 puts it in the clipboard of terminals that allow it; the
+                // notice shows it for the others.
+                use base64::Engine;
+                use std::io::Write;
+                let osc = format!(
+                    "\x1b]52;c;{}\x07",
+                    base64::engine::general_purpose::STANDARD.encode(&snippet)
+                );
+                let mut out = io::stdout();
+                let _ = out.write_all(osc.as_bytes());
+                let _ = out.flush();
+                self.m.notify(Level::Ok, format!("copied: {snippet}"));
+            }
+            _ => {}
+        }
+    }
+
     /// Whether something live is on show, so the loop must poll quickly.
     fn animated(&self) -> bool {
         let screen =
@@ -482,7 +663,10 @@ pub async fn run_tui(
     style: Style,
 ) -> Result<()> {
     let client = HubClient::new(base_url, token_file);
+    let (scan_tx, scan_rx) = mpsc::unbounded_channel();
     let mut app = App {
+        scan_tx,
+        scan_rx,
         theme: Theme { st: style },
         m: Model {
             endpoint: if client.is_node() {
@@ -531,11 +715,17 @@ impl App {
                 self.dirty = true;
             }
             self.poll_panes();
+            self.poll_scan();
             if self.dirty {
                 self.draw(terminal)?;
             }
             // Only live panes and the spinner animate; otherwise redraw on input or data.
-            let spinner = !self.m.loaded || self.m.error.is_some();
+            let scan_busy = self
+                .m
+                .scan
+                .as_ref()
+                .is_some_and(|v| v.scanning() || v.overview.is_none());
+            let spinner = !self.m.loaded || self.m.error.is_some() || scan_busy;
             let wait = if self.animated() {
                 30
             } else if spinner {
@@ -546,6 +736,9 @@ impl App {
             if !event::poll(Duration::from_millis(wait))? {
                 if spinner {
                     self.m.tick += 1;
+                    if let Some(v) = self.m.scan.as_mut() {
+                        v.tick += 1;
+                    }
                     self.dirty = true;
                 }
                 continue;
@@ -604,6 +797,10 @@ impl App {
             }
             return Ok(false);
         }
+        if self.m.scan.is_some() {
+            self.scan_key(key);
+            return Ok(false);
+        }
         if self.m.focus == Focus::Pane {
             inputs.extend(self.pane_key(key));
             return Ok(false);
@@ -611,6 +808,7 @@ impl App {
         match self.m.handle_key(key) {
             Action::Quit => return Ok(true),
             Action::None => {}
+            Action::OpenScan => self.open_scan(),
             Action::Refresh => {
                 self.m.notify(Level::Info, "refreshing");
                 refresh(&self.client, &self.tools, &mut self.m).await;

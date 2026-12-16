@@ -1,6 +1,8 @@
 //! Plain-text rendering of device lists for the CLI (colors and icons per [`Style`]).
 
 use crate::adb::DeviceView;
+use crate::scan::model::ScanState;
+use crate::scan::store::{Row, Status};
 use crate::style::{Glyph, Paint, Style, pad, state_paint, visible_width};
 
 /// The icon of an adb transport kind.
@@ -126,6 +128,96 @@ pub fn apps_table(apps: &[(String, String)], st: &Style) -> String {
             )
         })
         .collect()
+}
+
+/// "just now", "5m ago", "2h ago", "3d ago".
+pub fn ago(now: u64, then: u64) -> String {
+    let secs = now.saturating_sub(then);
+    match secs {
+        0..=44 => "just now".to_owned(),
+        45..=3599 => format!("{}m ago", (secs / 60).max(1)),
+        3600..=86_399 => format!("{}h ago", secs / 3600),
+        _ => format!("{}d ago", secs / 86_400),
+    }
+}
+
+/// The color and icon of a scan result's state.
+pub fn scan_state_look(state: ScanState) -> (Paint, Glyph) {
+    match state {
+        ScanState::Connectable => (Paint::Green, Glyph::Wifi),
+        ScanState::NeedsPairing => (Paint::Yellow, Glyph::Pair),
+        ScanState::NeedsAuthorization => (Paint::Yellow, Glyph::Auth),
+    }
+}
+
+/// The text of a result's status: `new`, `known: <id>` or `dismissed`.
+pub fn scan_status_text(row: &Row) -> String {
+    match (row.status, row.device.as_deref()) {
+        (Status::New, _) => "new".to_owned(),
+        (Status::Known, Some(id)) => format!("known: {id}"),
+        (Status::Known, None) => "known".to_owned(),
+        (Status::Dismissed, _) => "dismissed".to_owned(),
+    }
+}
+
+/// The `adbhub scan` table: one result per line.
+pub fn scan_table(rows: &[Row], st: &Style) -> String {
+    let header: Vec<String> = ["TARGET", "DEVICE", "SOURCE", "STATE", "STATUS"]
+        .iter()
+        .map(|h| st.paint(Paint::Bold, &st.paint(Paint::Dim, h)))
+        .collect();
+    let mut table = vec![header];
+    for row in rows {
+        let f = &row.entry.found;
+        let (paint, glyph) = scan_state_look(f.state);
+        let sources: Vec<&str> = {
+            let mut v: Vec<&str> = f.sources.iter().map(|s| s.label()).collect();
+            v.dedup();
+            v
+        };
+        let status = scan_status_text(row);
+        let status = match row.status {
+            Status::New => st.paint(
+                Paint::Bold,
+                &st.paint(Paint::Green, &st.with_icon(Glyph::New, &status)),
+            ),
+            Status::Known => st.paint(Paint::Cyan, &st.with_icon(Glyph::Known, &status)),
+            Status::Dismissed => st.paint(Paint::Dim, &st.with_icon(Glyph::Hidden, &status)),
+        };
+        table.push(vec![
+            st.paint(Paint::Bold, &st.with_icon(Glyph::Phone, &f.target())),
+            f.title(),
+            st.paint(Paint::Dim, &sources.join("+")),
+            st.paint(paint, &st.with_icon(glyph, f.state.label())),
+            status,
+        ]);
+    }
+    align(&table)
+}
+
+/// Rows of cells, each column padded to its widest cell (the last one is not padded).
+fn align(rows: &[Vec<String>]) -> String {
+    let cols = rows.first().map_or(0, Vec::len);
+    let widths: Vec<usize> = (0..cols)
+        .map(|c| rows.iter().map(|r| visible_width(&r[c])).max().unwrap_or(0))
+        .collect();
+    let mut out = String::new();
+    for row in rows {
+        let cells: Vec<String> = row
+            .iter()
+            .enumerate()
+            .map(|(c, cell)| {
+                if c + 1 == cols {
+                    cell.clone()
+                } else {
+                    pad(cell, widths[c])
+                }
+            })
+            .collect();
+        out.push_str(&cells.join("  "));
+        out.push('\n');
+    }
+    out
 }
 
 #[cfg(test)]
@@ -260,5 +352,82 @@ pub(crate) mod tests {
             })
             .collect();
         assert_eq!(widths[0], widths[1]);
+    }
+
+    pub(crate) fn scan_row(
+        ip: &str,
+        state: ScanState,
+        status: Status,
+        device: Option<&str>,
+    ) -> Row {
+        use crate::scan::model::{Found, Source};
+        use crate::scan::store::Entry;
+        let mut found = Found::new(ip.parse().unwrap(), 5555, Source::Probe, state);
+        found.model = Some("Pixel 4a".into());
+        Row {
+            entry: Entry {
+                found,
+                first_seen: 10,
+                last_seen: 20,
+            },
+            status,
+            device: device.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn scan_table_shows_target_state_and_status() {
+        let rows = vec![
+            scan_row("192.168.1.9", ScanState::Connectable, Status::New, None),
+            scan_row(
+                "192.168.1.10",
+                ScanState::NeedsAuthorization,
+                Status::Known,
+                Some("zf10"),
+            ),
+            scan_row(
+                "192.168.1.11",
+                ScanState::NeedsPairing,
+                Status::Dismissed,
+                None,
+            ),
+        ];
+        let out = scan_table(&rows, &Style::plain());
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(lines[0].starts_with("TARGET"), "{out}");
+        assert!(
+            lines[1].contains("192.168.1.9:5555")
+                && lines[1].contains("connectable")
+                && lines[1].contains("new")
+        );
+        assert!(lines[2].contains("needs authorization") && lines[2].contains("known: zf10"));
+        assert!(lines[3].contains("needs pairing") && lines[3].contains("dismissed"));
+        assert!(lines[1].contains("Pixel 4a") && lines[1].contains("probe"));
+        let icons = scan_table(
+            &rows,
+            &Style {
+                color: true,
+                icons: true,
+            },
+        );
+        for g in [
+            Glyph::New,
+            Glyph::Known,
+            Glyph::Hidden,
+            Glyph::Auth,
+            Glyph::Pair,
+            Glyph::Wifi,
+        ] {
+            assert!(icons.contains(g.icon()), "missing {g:?}");
+        }
+    }
+
+    #[test]
+    fn ages_are_rounded_down_to_a_unit() {
+        assert_eq!(ago(100, 90), "just now");
+        assert_eq!(ago(1000, 400), "10m ago");
+        assert_eq!(ago(10_000, 0), "2h ago");
+        assert_eq!(ago(300_000, 0), "3d ago");
+        assert_eq!(ago(5, 10), "just now");
     }
 }
