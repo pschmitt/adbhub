@@ -2,7 +2,26 @@
 
 adbhub can look for ADB devices on the network: devices with wireless debugging on, or
 `adb tcpip` on a port, that are not yet one of its devices. The same scan is in the web
-UI (**Scan network**), the TUI (`n`) and the CLI (`adbhub scan`).
+UI (**Add device**), the TUI (`n`) and the CLI (`adbhub scan`).
+
+## One view to add a device
+
+The web UI has a single **Add device** dialog (the `+` in the header, the dashboard
+button, the mobile chip and the command palette all open it; a notification opens it
+with the scan section focused, `/?scan=1`). It holds the scan and, below it, the manual
+**Connect or pair** form (host and port, pairing code, or QR code):
+
+- It shows the last results at once and scans on its own only when the host was never
+  scanned; **Scan** rescans. Each result offers Connect or Pair, copy of the Nix
+  snippet and dismiss.
+- **Pair** on a result fills the manual form below (pairing code tab, address and node
+  prefilled) and focuses the code field: no second dialog.
+- With scanning off (`scan.enable = false`) the scan section only says so; the manual
+  form stays.
+
+The TUI's `n` view is the same one view: the results plus `m`, which types a host:port
+to connect to (Enter) or, after `tab`, a pairing code to pair with. `p` on a result
+prefills that address and asks for the code.
 
 ## What a scan does
 
@@ -29,9 +48,25 @@ and a state:
 | needs pairing | only the pairing service is advertised | Pair with the code |
 | needs authorization | answers, but wants the RSA key accepted | accept on the device, then Connect |
 
-A result is **known** when it is already one of the devices: a configured connect
-target (same address; the port may differ, since wireless debugging ports change), a
-transport serial equal to it, or the serial in its mDNS name. Known results show the
+A result is **known** when it is already one of the devices. Its address is compared with
+everything adbhub knows about each device's addresses:
+
+- the host of a configured connect target, including **hostnames**: they are resolved
+  (DNS, 3 s timeout, cached for 5 minutes) and every address counts, so `phone.lan:5555`
+  matches a result on the IP it resolves to;
+- the addresses the **device reports itself** (`ip -o addr`, global IPv4/IPv6 addresses,
+  no loopback, link-local or mobile-data interfaces). adbhub asks every online device,
+  over USB, Wi-Fi or through its cluster node, when it connects, every 15 minutes and
+  when a scan's results are matched (answers under 2 to 5 minutes old are reused), so a
+  device without any connect target is recognised by its Wi-Fi address. The last answer
+  is kept for a day for devices that went away;
+- a transport serial equal to `ip:port`, or on that address;
+- the serial in the result's mDNS name or banner.
+
+The port does not matter (wireless debugging ports change). The model alone never
+matches: two phones of the same model are different devices. Matching reads the caches
+only, so it never waits for DNS or a device, and results already stored turn known as
+soon as an address is learned, without a new scan. Known results show the
 device id. **Dismissing** a result hides it (and keeps it from counting as new);
 restoring brings it back. Both are kept per host.
 

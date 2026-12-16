@@ -96,9 +96,11 @@ In the list:
   `adb shell` (the TUI steps aside, as a fallback for odd terminals)
 - `l`: the device log in the Logcat tab, focused (keys in [Logcat](logcat.md#tui))
 - `v`: an external scrcpy window (`adbhub scrcpy`); `c`: `adbhub connect`
-- `n`: the [network scan](scan.md) view (`★N` marks new devices found by background
-  scans). There: `←` `→` pick the host, `enter` or `s` scans, `c` connects, `p` pairs
-  (asks for the code), `d` dismisses, `u` restores, `a` shows dismissed results, `y`
+- `n`: the [add-device](scan.md) view: scan results and manual entry (`★N` marks new
+  devices found by background scans). There: `←` `→` pick the host, `enter` or `s`
+  scans, `c` connects, `p` pairs the selected result (asks for the code), `m` types a
+  host:port to connect to (`enter`) or, after `tab`, a pairing code to pair with,
+  `d` dismisses, `u` restores, `a` shows dismissed results, `y`
   copies the `devices.<id>.connect` Nix snippet (OSC 52), `r` reloads, `esc` goes back
 - `P`: a [screenshot](screenshot.md) of the selected device, saved to
   `$XDG_PICTURES_DIR/adbhub/` (else `~/Pictures/adbhub/`); the notice shows the path

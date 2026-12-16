@@ -56,8 +56,8 @@ Android), and `declaroid` plans and applies run from the same UI or CLI.
   put a hub device on the local adb server over the authenticated cluster channel.
   See [CLI and TUI](docs/cli.md).
 - **Network scan**: finds ADB devices on the network (mDNS and an ADB handshake
-  probe) from the hub or any node, in the Web UI, the TUI and the CLI, and tells
-  you about new ones. See [Network scan](docs/scan.md).
+  probe) from the hub or any node, in the Web UI (one Add device dialog that also
+  connects and pairs by hand), the TUI and the CLI, and tells you about new ones. See [Network scan](docs/scan.md).
 - **NixOS module**: configures the daemon, `adb-server`, per-device proxy
   ports, reverse SSH tunnel accounts, and firewall rules declaratively. See
   [NixOS](docs/nix.md).
