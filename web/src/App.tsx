@@ -1828,22 +1828,8 @@ export function App() {
                   <span>
                     {cmdStatus
                       ? cmdStatus.text
-                      : "Connect the device over USB or run a connect action."}
+                      : "Connect the device over USB or run a connect action from the ⋯ menu."}
                   </span>
-                  {selected.commands && selected.commands.length > 0 && (
-                    <div class="declaroid-bar">
-                      {selected.commands.map((cmd) => (
-                        <button
-                          key={cmd.id}
-                          class="btn primary"
-                          disabled={cmdStatus?.running}
-                          onClick={() => void runDeviceCommand(selected.id, cmd)}
-                        >
-                          {cmd.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
                 </div>
               ) : activeRemoteApp ? (
                 <ScrcpyViewer
