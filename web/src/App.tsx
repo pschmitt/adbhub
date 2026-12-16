@@ -11,6 +11,7 @@ import { AppInfoDialog } from "./components/AppInfo";
 import { CommandPalette, PaletteEntry } from "./components/CommandPalette";
 import { Dashboard } from "./components/Dashboard";
 import { DEFAULT_PATH, FileExplorer, FilesPage, FxIcon } from "./components/FileExplorer";
+import { Logcat } from "./components/Logcat";
 import { Notifications } from "./components/Notifications";
 import { DeviceInfo } from "./components/DeviceInfo";
 import { DeclaroidPanel } from "./components/DeclaroidPanel";
@@ -204,6 +205,13 @@ const TABS: PickerOption<Tab>[] = [
     label: "Shell",
     icon: (
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+    ),
+  },
+  {
+    id: "logcat",
+    label: "Logcat",
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="14 3 14 9 20 9"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="14" y2="17"/></svg>
     ),
   },
   {
@@ -509,7 +517,7 @@ function BrandLogo({ state, class: cls }: { state: BackendState; class?: string 
   );
 }
 
-type Tab = "screen" | "apps" | "shell" | "files" | "notifications" | "declaroid" | "settings";
+type Tab = "screen" | "apps" | "shell" | "logcat" | "files" | "notifications" | "declaroid" | "settings";
 
 /**
  * The dashboard lives under /hub, so its installed app's scope (/hub/) does
@@ -549,7 +557,7 @@ function parseDeviceRoute(): { device: string; tab: Tab; app: string | null; fil
     return { device: decodeURIComponent(f[1]), tab: "files", app: null, filesPath: decodeFilesPath(f[2]) };
   }
   const m = hubPath().match(
-    /^\/device\/([^/]+)(?:\/(screen|apps|shell|notifications|declaroid|settings)(?:\/([^/]+))?)?\/?$/,
+    /^\/device\/([^/]+)(?:\/(screen|apps|shell|logcat|notifications|declaroid|settings)(?:\/([^/]+))?)?\/?$/,
   );
   if (!m) return null;
   const tab = (m[2] as Tab | undefined) ?? "screen";
@@ -1057,7 +1065,7 @@ export function App() {
           run: () => {
             setDashboard(false);
             setTab(t.id);
-            if (t.id === "screen" || t.id === "shell") setActiveRemoteApp(null);
+            if (t.id === "screen" || t.id === "shell" || t.id === "logcat") setActiveRemoteApp(null);
           },
         });
       }
@@ -1394,7 +1402,7 @@ export function App() {
                   options={TABS}
                   onSelect={(t) => {
                     setTab(t);
-                    if (t === "screen" || t === "shell") setActiveRemoteApp(null);
+                    if (t === "screen" || t === "shell" || t === "logcat") setActiveRemoteApp(null);
                   }}
                 />
               </div>
@@ -1720,6 +1728,13 @@ export function App() {
                 <ShellPane
                   key={`${selected.id}:${selected.transport}`}
                   deviceId={selected.id}
+                />
+              ) : tab === "logcat" ? (
+                <Logcat
+                  key={selected.id}
+                  deviceId={selected.id}
+                  deviceLabel={selected.label}
+                  online={selected.online}
                 />
               ) : tab === "files" ? (
                 <FileExplorer
