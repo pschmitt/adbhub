@@ -579,6 +579,30 @@ mod tests {
     }
 
     #[test]
+    fn vibrations_completes_its_command_and_flags() {
+        use clap::CommandFactory;
+        let mut cmd = crate::Cli::command();
+        let mut complete = |args: &[&str]| -> Vec<String> {
+            let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+            let last = args.len() - 1;
+            clap_complete::engine::complete(&mut cmd, args, last, None)
+                .unwrap()
+                .iter()
+                .map(|c| c.get_value().to_string_lossy().into_owned())
+                .collect()
+        };
+        assert!(
+            complete(&["adbhub", "vi"])
+                .iter()
+                .any(|s| s == "vibrations")
+        );
+        let flags = complete(&["adbhub", "vibrations", "--"]);
+        for want in ["--json", "--yes"] {
+            assert!(flags.iter().any(|s| s == want), "{want} in {flags:?}");
+        }
+    }
+
+    #[test]
     fn screenshot_completes_its_flags() {
         use clap::CommandFactory;
         let mut cmd = crate::Cli::command();

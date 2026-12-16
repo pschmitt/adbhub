@@ -146,6 +146,8 @@ audio output, and playing it on the machine running the TUI would need a local
 Opus decoder and sound server of its own. For sound from the terminal, run
 `adbhub scrcpy <device> --audio` (a real scrcpy window).
 
+Vibrations follow the audio owner too, see [Device vibration](vibration.md#who-gets-the-vibrations).
+
 ## Keep awake
 
 The Screen view's "Keep screen awake" switch keeps the device on while a

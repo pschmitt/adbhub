@@ -102,6 +102,8 @@ pub enum Glyph {
     Pair,
     /// nf-md-bug (a crash in the log)
     Bug,
+    /// nf-md-vibrate
+    Vibrate,
 }
 
 impl Glyph {
@@ -127,6 +129,7 @@ impl Glyph {
             Self::Hidden => "\u{f0209}",
             Self::Pair => "\u{f0339}",
             Self::Bug => "\u{f00e4}",
+            Self::Vibrate => "\u{f0566}",
         }
     }
 }

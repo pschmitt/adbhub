@@ -31,6 +31,7 @@
             };
           };
           adbhub-helper = pkgsAndroid.callPackage ./nix/helper.nix { };
+          adbhub-vibwatch = pkgsAndroid.callPackage ./nix/vibwatch.nix { };
           adbhub-web = pkgs.callPackage ./nix/web.nix { };
           adbhub = pkgs.callPackage ./nix/package.nix {
             craneLib = crane.mkLib pkgs;
@@ -42,7 +43,7 @@
             default = adbhub;
             inherit adbhub adbhub-web;
           }
-          // lib.optionalAttrs isX86 { inherit adbhub-helper; };
+          // lib.optionalAttrs isX86 { inherit adbhub-helper adbhub-vibwatch; };
 
           apps = {
             default = {
@@ -51,7 +52,8 @@
             };
           }
           // lib.optionalAttrs isX86 {
-            # Rebuild helper/adbhub-helper.apk from helper/ (run in the checkout).
+            # Rebuild helper/adbhub-helper.apk and helper/vibwatch.jar from
+            # helper/ (run in the checkout).
             update-helper = {
               type = "app";
               program = toString (
@@ -59,6 +61,8 @@
                   set -euo pipefail
                   install -m644 ${adbhub-helper}/adbhub-helper.apk helper/adbhub-helper.apk
                   echo "updated helper/adbhub-helper.apk"
+                  install -m644 ${adbhub-vibwatch}/vibwatch.jar helper/vibwatch.jar
+                  echo "updated helper/vibwatch.jar"
                 ''
               );
             };
@@ -93,6 +97,20 @@
                       exit 1
                     fi
                   done
+                  touch $out
+                '';
+            # Same for the vibration watcher's jar (its dex only).
+            vibwatch-up-to-date =
+              pkgs.runCommand "adbhub-vibwatch-up-to-date"
+                {
+                  nativeBuildInputs = [ pkgs.unzip ];
+                }
+                ''
+                  if ! cmp -s <(unzip -p ${./helper/vibwatch.jar} classes.dex) \
+                              <(unzip -p ${adbhub-vibwatch}/vibwatch.jar classes.dex); then
+                    echo "helper/vibwatch.jar is stale: run nix run .#update-helper" >&2
+                    exit 1
+                  fi
                   touch $out
                 '';
           };

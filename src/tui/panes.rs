@@ -35,6 +35,11 @@ pub struct ScreenView {
     pub viewer: Option<Viewer>,
     /// Why the screencap fallback is in use instead of the video.
     pub fallback: Option<String>,
+    /// Watches the device's vibrations (a terminal cannot vibrate: the pane
+    /// title shows that the device does).
+    pub watcher: Option<crate::vibration::Watcher>,
+    /// The device is vibrating now.
+    pub vibrating: bool,
 }
 
 impl ScreenView {
@@ -47,6 +52,8 @@ impl ScreenView {
             status: "connecting".to_owned(),
             viewer: None,
             fallback: None,
+            watcher: None,
+            vibrating: false,
         }
     }
 }
@@ -125,11 +132,20 @@ pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme, ui: &mut Ui, area: Rect, b
     } else {
         area.width
     };
-    let block = Block::new()
+    let vibrating = m.tab == Tab::Screen
+        && ui
+            .screen
+            .as_ref()
+            .is_some_and(|s| s.vibrating && m.selected_device().is_some_and(|d| d.id == s.device));
+    let mut block = Block::new()
         .borders(borders)
         .border_type(BorderType::Rounded)
         .border_style(if focused { th.accent() } else { th.dim() })
         .title(tab_title(th, m.tab, title_w as usize));
+    if vibrating {
+        block =
+            block.title_top(Line::from(Span::styled(" ≋ vibrating ", th.accent())).right_aligned());
+    }
     let inner = block.inner(area);
     f.render_widget(block, area);
 

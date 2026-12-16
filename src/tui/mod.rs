@@ -319,6 +319,10 @@ impl App {
                     let opts = embed::options(&live.session, &live.serial).await;
                     let mut screen = ScreenView::new(name);
                     screen.viewer = Some(embed::viewer(opts));
+                    screen.watcher = Some(crate::vibration::spawn(
+                        live.session.adb().clone(),
+                        live.serial.clone(),
+                    ));
                     self.ui.screen = Some(screen);
                     live.stop_grabber();
                 }
@@ -536,6 +540,24 @@ impl App {
                     self.dirty = true;
                 } else if viewer.running() {
                     viewer.stop();
+                    self.dirty = true;
+                }
+            }
+            if let Some(screen) = self.ui.screen.as_mut()
+                && let Some(watcher) = screen.watcher.as_mut()
+            {
+                while let Ok(update) = watcher.rx.try_recv() {
+                    match update {
+                        crate::vibration::Update::Event(event) => {
+                            screen.vibrating = event == crate::vibration::Event::On;
+                        }
+                        // Android before 12, or no vibrator: no indicator.
+                        crate::vibration::Update::Unavailable(_) => {
+                            screen.vibrating = false;
+                            screen.watcher = None;
+                            break;
+                        }
+                    }
                     self.dirty = true;
                 }
             }

@@ -24,6 +24,7 @@ use super::AppState;
 use crate::adb::AdbDevice;
 use crate::scrcpy::share::{Control, Fanout, Out, Subscription, ViewerCmd};
 use crate::scrcpy::{self, ControlEvent, ScrcpyOptions, ScrcpySession};
+use crate::vibration;
 
 /// How long a stopping session gets to release the device's encoder.
 const STOP_WAIT: Duration = Duration::from_secs(8);
@@ -44,6 +45,8 @@ pub struct StreamSlot {
     life: tokio::sync::Mutex<Option<Running>>,
     /// The running session's control socket, for the viewers.
     ctl: std::sync::Mutex<Option<Arc<Control>>>,
+    /// The device's vibration watcher, while some viewer wants vibrations.
+    vib: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 struct Running {
@@ -78,6 +81,21 @@ fn plan(running: Option<&ScrcpyOptions>, wanted: &ScrcpyOptions, restart: bool) 
     }
 }
 
+/// Hands a watcher update to the viewers.
+fn apply_vibration(fanout: &Fanout, update: vibration::Update) {
+    match update {
+        vibration::Update::Event(vibration::Event::On) => {
+            fanout.vibrate(true, None);
+        }
+        vibration::Update::Event(vibration::Event::Off { ms }) => {
+            fanout.vibrate(false, Some(ms));
+        }
+        vibration::Update::Unavailable(reason) => {
+            fanout.vibration_unavailable(format!("vibration unavailable: {reason}"));
+        }
+    }
+}
+
 fn error_text(message: impl std::fmt::Display) -> String {
     json!({ "type": "error", "message": message.to_string() }).to_string()
 }
@@ -89,6 +107,50 @@ impl StreamSlot {
 
     fn set_control(&self, ctl: Option<Arc<Control>>) {
         *self.ctl.lock().unwrap_or_else(|e| e.into_inner()) = ctl;
+    }
+
+    /// Starts the vibration watcher when a viewer wants vibrations and none
+    /// runs, stops it when nobody does. A watcher that ended on its own (the
+    /// device cannot vibrate-watch) stays until nobody wants vibrations, so
+    /// viewers do not restart it over and over. `start` makes the task;
+    /// true when it was called.
+    fn reconcile_vibration(&self, start: impl FnOnce() -> tokio::task::JoinHandle<()>) -> bool {
+        let want = self.fanout.vibration_wanted();
+        let mut task = self.vib.lock().unwrap_or_else(|e| e.into_inner());
+        if !want {
+            if let Some(handle) = task.take() {
+                handle.abort();
+            }
+            return false;
+        }
+        if task.is_some() {
+            return false;
+        }
+        self.fanout.reset_vibration_unavailable();
+        *task = Some(start());
+        true
+    }
+
+    fn sync_vibration(&self, state: &Arc<AppState>, id: &str) {
+        self.reconcile_vibration(|| {
+            let fanout = self.fanout.clone();
+            let state = state.clone();
+            let id = id.to_owned();
+            tokio::spawn(async move {
+                let dev = match state.registry.resolve(&id).await {
+                    Ok(dev) => dev,
+                    Err(err) => {
+                        apply_vibration(&fanout, vibration::Update::Unavailable(err.to_string()));
+                        return;
+                    }
+                };
+                let mut watcher =
+                    vibration::spawn(state.registry.adb_for(&dev).clone(), dev.serial.clone());
+                while let Some(update) = watcher.rx.recv().await {
+                    apply_vibration(&fanout, update);
+                }
+            })
+        });
     }
 
     /// Stops the running session and waits until its scrcpy-server is gone.
@@ -153,6 +215,7 @@ impl StreamSlot {
                 info!(%id, "another app or display: replacing the stream");
                 self.fanout
                     .close_all(Some(error_text("Opened in another window")));
+                self.sync_vibration(state, id);
                 self.stop(&mut life).await;
             }
             Plan::Start => {}
@@ -165,6 +228,7 @@ impl StreamSlot {
                 warn!(%id, "scrcpy start failed: {message}");
                 // Viewers that stayed through a restart are told as well.
                 self.fanout.close_all(Some(error_text(&message)));
+                self.sync_vibration(state, id);
                 return Err(message);
             }
         };
@@ -531,7 +595,11 @@ pub(super) async fn handle(
             msg = ws_rx.next() => {
                 let Some(Ok(msg)) = msg else { break };
                 match msg {
-                    Message::Text(text) => viewer_message(&slot, me, &text),
+                    Message::Text(text) => {
+                        if viewer_message(&slot, me, &text) {
+                            slot.sync_vibration(&state, &id);
+                        }
+                    }
                     Message::Close(_) => break,
                     _ => {}
                 }
@@ -540,10 +608,13 @@ pub(super) async fn handle(
     }
     drop(sub);
     slot.detach(&id, me).await;
+    slot.sync_vibration(&state, &id);
 }
 
-/// A text message from a viewer: a stream command or a control event.
-fn viewer_message(slot: &StreamSlot, me: u64, text: &str) {
+/// A text message from a viewer: a stream command or a control event. True
+/// when the viewer's vibration wish changed (the watcher may need to start
+/// or stop).
+fn viewer_message(slot: &StreamSlot, me: u64, text: &str) -> bool {
     if let Ok(cmd) = serde_json::from_str::<ViewerCmd>(text) {
         match cmd {
             ViewerCmd::TakeAudio => {
@@ -556,15 +627,20 @@ fn viewer_message(slot: &StreamSlot, me: u64, text: &str) {
                     ctl.request_keyframe(JOIN_KEYFRAME_GAP);
                 }
             }
+            ViewerCmd::Vibration { on } => {
+                slot.fanout.set_vibration(me, on);
+                return true;
+            }
         }
-        return;
+        return false;
     }
     let Ok(event) = serde_json::from_str::<ControlEvent>(text) else {
-        return;
+        return false;
     };
     if let Some(ctl) = slot.control() {
         ctl.send(event);
     }
+    false
 }
 
 #[cfg(test)]
@@ -728,6 +804,82 @@ mod tests {
             "the session task was told to stop"
         );
         assert!(slot.control().is_none());
+    }
+
+    #[tokio::test]
+    async fn the_vibration_watcher_runs_while_a_viewer_wants_it() {
+        let slot = StreamSlot::default();
+        let started = std::cell::Cell::new(0);
+        let start = || {
+            started.set(started.get() + 1);
+            tokio::spawn(std::future::pending::<()>())
+        };
+        let a = slot.fanout.join(true, false);
+        let b = slot.fanout.join(true, false);
+        assert!(!slot.reconcile_vibration(start), "nobody wants it");
+        assert!(viewer_message(
+            &slot,
+            a.id,
+            r#"{"type":"vibration","on":true}"#
+        ));
+        assert!(slot.reconcile_vibration(start));
+        // A second asker shares the watcher.
+        assert!(viewer_message(
+            &slot,
+            b.id,
+            r#"{"type":"vibration","on":true}"#
+        ));
+        assert!(!slot.reconcile_vibration(start));
+        assert_eq!(started.get(), 1);
+        // One leaving keeps it; the last one stops it.
+        slot.fanout.leave(a.id);
+        assert!(!slot.reconcile_vibration(start));
+        assert!(slot.vib.lock().unwrap().is_some());
+        assert!(viewer_message(
+            &slot,
+            b.id,
+            r#"{"type":"vibration","on":false}"#
+        ));
+        assert!(!slot.reconcile_vibration(start));
+        assert!(slot.vib.lock().unwrap().is_none(), "stopped");
+        // Asking again starts a fresh one.
+        assert!(viewer_message(
+            &slot,
+            b.id,
+            r#"{"type":"vibration","on":true}"#
+        ));
+        assert!(slot.reconcile_vibration(start));
+        assert_eq!(started.get(), 2);
+    }
+
+    #[test]
+    fn watcher_updates_reach_the_target_viewer() {
+        let slot = StreamSlot::default();
+        let mut sub = slot.fanout.join(true, false);
+        slot.fanout.set_vibration(sub.id, true);
+        apply_vibration(&slot.fanout, vibration::Update::Event(vibration::Event::On));
+        apply_vibration(
+            &slot.fanout,
+            vibration::Update::Event(vibration::Event::Off { ms: 40 }),
+        );
+        apply_vibration(
+            &slot.fanout,
+            vibration::Update::Unavailable("Android 11".into()),
+        );
+        let mut got = Vec::new();
+        while let Ok(Out::Text(t)) = sub.rx.try_recv() {
+            got.push(serde_json::from_str::<serde_json::Value>(&t).unwrap());
+        }
+        let vib: Vec<_> = got.iter().filter(|v| v["type"] == "vibrate").collect();
+        assert_eq!(vib.len(), 2);
+        assert_eq!(vib[0]["on"], true);
+        assert_eq!(vib[1]["on"], false);
+        assert_eq!(vib[1]["ms"], 40);
+        let un = got
+            .iter()
+            .find(|v| v["type"] == "vibration_unavailable")
+            .unwrap();
+        assert_eq!(un["reason"], "vibration unavailable: Android 11");
     }
 
     #[test]

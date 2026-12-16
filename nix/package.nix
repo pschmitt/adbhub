@@ -75,6 +75,7 @@ let
       ../assets/icon-512.png
       ../assets/icon-maskable-512.png
       ../helper/adbhub-helper.apk
+      ../helper/vibwatch.jar
     ];
   };
 in

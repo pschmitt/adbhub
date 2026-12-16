@@ -51,6 +51,8 @@ speaks the ADB host protocol directly to the host's `adb-server` on
   joiners get the cached codec config and a requested keyframe, a slow viewer
   drops video up to the next keyframe, audio goes to the audio owner only (see
   [Device audio](audio.md#shared-viewing-and-the-audio-owner)).
+- **Vibration watcher (`src/vibration.rs`, `helper/vibwatch/`)**: a dex jar run with `app_process` that reports
+  the device's vibrator on/off events; the hub forwards them to one web viewer (see [Device vibration](vibration.md)).
 - **App catalog (`src/apps/`)**: discovers launchable packages (using `cmd
   package` / `scrcpy --list-apps` or an optional helper APK) and caches app
   metadata and PNG icons on disk. Generates device-badged icons on the fly for

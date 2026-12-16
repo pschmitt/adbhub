@@ -25,6 +25,7 @@ mod screenshot;
 mod style;
 mod tui;
 mod usbheal;
+mod vibration;
 mod web;
 
 use std::path::PathBuf;
@@ -287,6 +288,17 @@ enum Commands {
         /// Clear the device's log buffers (of --buffer) and exit.
         #[arg(short, long)]
         clear: bool,
+        /// Answer confirmation questions (`confirm.connect`) with yes.
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Print when the device vibrates (on, off and how long), until interrupted. Android 12+.
+    Vibrations {
+        #[arg(add = ArgValueCompleter::new(complete::device))]
+        device: Option<String>,
+        /// One JSON object per event.
+        #[arg(long)]
+        json: bool,
         /// Answer confirmation questions (`confirm.connect`) with yes.
         #[arg(short, long)]
         yes: bool,
@@ -695,6 +707,13 @@ async fn run() -> Result<()> {
                 clear,
             };
             logcat::cli::run(&session, &device, args, &out).await
+        }
+        Commands::Vibrations { device, json, yes } => {
+            let session =
+                connect::Session::new(HubClient::new(&url, &cli.token_file), tools.clone(), yes)
+                    .await?;
+            let device = pick(&session.client, device, cli.strict, &tools).await?;
+            vibration::run(&session, &device, json, &out).await
         }
         Commands::DesktopEntries { dir } => {
             let dir = dir.unwrap_or_else(|| {

@@ -121,6 +121,7 @@ apps as PWAs.
 | [Screenshots](docs/screenshot.md) | Smart screenshots (screencap, scrcpy for secure windows) in the web UI, TUI and CLI |
 | [Device audio](docs/audio.md) | Optional device audio in the web Screen view (Opus over WebCodecs), `adbhub scrcpy --audio` |
 | [Logcat](docs/logcat.md) | Device log: filters, API, web view, TUI tab, `adbhub logcat` |
+| [Vibration](docs/vibration.md) | Forward the device's vibrations to the browser; `adbhub vibrations` |
 | [CLI and TUI](docs/cli.md) | Subcommands, environment variables, terminal dashboard keybindings |
 | [NixOS](docs/nix.md) | Flake outputs, `services.adbhub` module options, nginx reverse proxy |
 

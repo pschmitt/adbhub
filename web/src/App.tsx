@@ -39,6 +39,7 @@ import { SettingsPanel } from "./components/SettingsPanel";
 import { ShellPane } from "./components/ShellPane";
 import { ScreenshotDialog, type ShotMode } from "./components/Screenshot";
 import { loadAudio, saveAudio } from "./audio";
+import { loadVibration, saveVibration, vibrationUnsupported } from "./vibration";
 import { toast, withToast } from "./toast";
 import { promptInstall, useInstallable } from "./install";
 
@@ -380,6 +381,12 @@ const MENU_ICONS: Record<string, JSX.Element> = {
     <>
       <path d="M11 5 6 9H2v6h4l5 4z" />
       <path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14" />
+    </>
+  ),
+  vibrate: (
+    <>
+      <rect x="8" y="3" width="8" height="18" rx="2" />
+      <path d="M4 8v8M20 8v8M1 10.5v3M23 10.5v3" />
     </>
   ),
   sun: (
@@ -1053,6 +1060,20 @@ export function App() {
     setAudioByDevice((m) => ({ ...m, [id]: next }));
     toast(next ? "Audio on (restarting the stream)" : "Audio off (restarting the stream)", "ok", "screen");
   };
+  // The device's vibrations in this browser: off unless switched on,
+  // remembered per device, no stream restart. Only where the browser can vibrate.
+  const vibrationProblem = vibrationUnsupported();
+  const [vibrationByDevice, setVibrationByDevice] = useState<Record<string, boolean>>({});
+  const vibrationOn =
+    selected && !vibrationProblem ? (vibrationByDevice[selected.id] ?? loadVibration(selected.id)) : false;
+  const toggleVibration = () => {
+    if (!selected || vibrationProblem) return;
+    const id = selected.id;
+    const next = !vibrationOn;
+    saveVibration(id, next);
+    setVibrationByDevice((m) => ({ ...m, [id]: next }));
+    toast(next ? "Vibration on" : "Vibration off", "ok", "screen");
+  };
   // Another window may play the device's audio: this one can take it over.
   const [audioRole, setAudioRole] = useState<AudioRole | null>(null);
   const takeAudio = () => viewerActionsRef.current?.takeAudio();
@@ -1321,6 +1342,9 @@ export function App() {
       a("awake", "Keep screen awake", "sun", toggleStayAwake, stayAwake ? "On" : "Off", "stay on");
       a("touches", "Show touches", "touch", toggleShowTouches, showTouches ? "On" : "Off", "taps pointer indicator");
       a("audio", "Device audio", "volume", toggleAudio, audioOn ? "On" : "Off", "sound speaker mute opus");
+      if (!vibrationProblem) {
+        a("vibration", "Device vibration", "vibrate", toggleVibration, vibrationOn ? "On" : "Off", "buzz haptic rumble");
+      }
       if (audioRole === "other") {
         a("take-audio", "Take over audio", "volume", takeAudio, "another window", "sound speaker play here move");
       }
@@ -1696,6 +1720,21 @@ export function App() {
                             <span class="menu-item-icon"><MenuIcon name="volume" />Audio</span>
                             <Switch on={audioOn} />
                           </button>
+                          <button
+                            class="menu-item"
+                            role="switch"
+                            aria-checked={vibrationOn}
+                            disabled={vibrationProblem !== null}
+                            title={
+                              vibrationProblem
+                                ? `Feel the device's vibrations: ${vibrationProblem} (Chrome on Android can)`
+                                : "Vibrate this device when the phone vibrates (Android 12+, off by default). The window that plays the audio gets it; otherwise the last one that switched it on"
+                            }
+                            onClick={toggleVibration}
+                          >
+                            <span class="menu-item-icon"><MenuIcon name="vibrate" />Vibration</span>
+                            <Switch on={vibrationOn} />
+                          </button>
                           {audioRole === "other" && (
                             <button
                               class="menu-item"
@@ -1928,6 +1967,7 @@ export function App() {
                   autoResizeFs={autoResizeFs}
                   showTouches={showTouches}
                   audio={audioOn}
+                  vibration={vibrationOn}
                   onAudioRole={setAudioRole}
                   statsForNerds={statsForNerds}
                   transport={selected.transport}
@@ -1951,6 +1991,7 @@ export function App() {
                   autoResizeFs={autoResizeFs}
                   showTouches={showTouches}
                   audio={audioOn}
+                  vibration={vibrationOn}
                   onAudioRole={setAudioRole}
                   statsForNerds={statsForNerds}
                   transport={selected.transport}

@@ -66,6 +66,11 @@ struct Sub {
     synced: bool,
     /// Got the current codec config.
     has_config: bool,
+    /// The viewer asked for the device's vibrations (when: a counter, the
+    /// most recent ask wins among viewers).
+    vib: Option<u64>,
+    /// What the viewer was last told about being the vibration target.
+    vib_target: bool,
 }
 
 struct Inner {
@@ -78,6 +83,10 @@ struct Inner {
     audio: AudioState,
     audio_config: Option<Arc<Vec<u8>>>,
     owner: Option<SubId>,
+    vib_seq: u64,
+    /// Why the device's vibrations cannot be forwarded (told to every
+    /// viewer that asks for them).
+    vib_unavailable: Option<String>,
 }
 
 /// The viewers of one device's stream.
@@ -198,6 +207,44 @@ impl Inner {
         }
     }
 
+    /// The viewer that gets the device's vibrations: the audio owner when
+    /// it asked for them, else the viewer that asked most recently.
+    fn vibration_target(&self) -> Option<SubId> {
+        if let Some(owner) = self.owner
+            && self.subs.get(&owner).is_some_and(|s| s.vib.is_some())
+        {
+            return Some(owner);
+        }
+        self.subs
+            .iter()
+            .filter_map(|(id, s)| s.vib.map(|when| (when, *id)))
+            .max()
+            .map(|(_, id)| id)
+    }
+
+    /// Tells the viewers that asked for vibrations whether they are the
+    /// target now (only when that changed).
+    fn refresh_vibration(&mut self) {
+        let target = self.vibration_target();
+        let ids: Vec<SubId> = self.subs.keys().copied().collect();
+        for id in ids {
+            let is = target == Some(id);
+            let changed = match self.subs.get_mut(&id) {
+                Some(sub) if sub.vib.is_some() && sub.vib_target != is => {
+                    sub.vib_target = is;
+                    true
+                }
+                _ => false,
+            };
+            if changed {
+                self.text(
+                    id,
+                    json_text(json!({ "type": "vibration_target", "target": is })),
+                );
+            }
+        }
+    }
+
     fn broadcast_audio_status(&mut self) {
         let ids: Vec<SubId> = self.subs.keys().copied().collect();
         for id in ids {
@@ -229,6 +276,8 @@ impl Fanout {
                 audio: AudioState::Off,
                 audio_config: None,
                 owner: None,
+                vib_seq: 0,
+                vib_unavailable: None,
             }),
         }
     }
@@ -260,6 +309,7 @@ impl Fanout {
             g.text_all(json_text(json!({ "type": "meta", "meta": meta })));
             g.broadcast_audio_status();
         }
+        g.refresh_vibration();
     }
 
     /// Adds a viewer. It gets the stream metadata, the audio state and, when
@@ -279,6 +329,8 @@ impl Fanout {
                 tagged,
                 synced: false,
                 has_config: cached.is_some(),
+                vib: None,
+                vib_target: false,
             },
         );
         if let Some(meta) = g.meta.clone() {
@@ -307,6 +359,7 @@ impl Fanout {
         }
         let viewers = g.viewers_msg();
         g.text_all(viewers);
+        g.refresh_vibration();
         Subscription {
             id,
             rx,
@@ -326,12 +379,83 @@ impl Fanout {
             if was_owner {
                 g.broadcast_audio_status();
             }
+            g.refresh_vibration();
         }
         g.subs.len()
     }
 
     pub fn viewers(&self) -> usize {
         self.lock().subs.len()
+    }
+
+    /// A viewer asks for (or stops asking for) the device's vibrations. They
+    /// go to one viewer at a time, see [`Inner::vibration_target`].
+    pub fn set_vibration(&self, id: SubId, on: bool) {
+        let mut g = self.lock();
+        g.vib_seq += 1;
+        let when = g.vib_seq;
+        let reason = g.vib_unavailable.clone();
+        let Some(sub) = g.subs.get_mut(&id) else {
+            return;
+        };
+        sub.vib = on.then_some(when);
+        if !on {
+            sub.vib_target = false;
+        } else if let Some(reason) = reason {
+            g.text(
+                id,
+                json_text(json!({ "type": "vibration_unavailable", "reason": reason })),
+            );
+        }
+        g.refresh_vibration();
+    }
+
+    /// Some viewer wants the device's vibrations.
+    pub fn vibration_wanted(&self) -> bool {
+        self.lock().subs.values().any(|s| s.vib.is_some())
+    }
+
+    /// A new vibration watcher starts: the last failure is forgotten.
+    pub fn reset_vibration_unavailable(&self) {
+        self.lock().vib_unavailable = None;
+    }
+
+    /// The device's vibrations cannot be forwarded: the viewers that asked
+    /// for them are told, once per watcher.
+    pub fn vibration_unavailable(&self, reason: String) {
+        let mut g = self.lock();
+        if g.vib_unavailable.is_some() {
+            return;
+        }
+        g.vib_unavailable = Some(reason.clone());
+        let ids: Vec<SubId> = g
+            .subs
+            .iter()
+            .filter(|(_, s)| s.vib.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            g.text(
+                id,
+                json_text(json!({ "type": "vibration_unavailable", "reason": reason })),
+            );
+        }
+    }
+
+    /// The device started (`on`) or stopped vibrating; the target viewer
+    /// hears of it at once. `ms` is how long a stopped vibration lasted.
+    /// False when nobody is the target.
+    pub fn vibrate(&self, on: bool, ms: Option<u64>) -> bool {
+        let mut g = self.lock();
+        let Some(target) = g.vibration_target() else {
+            return false;
+        };
+        let mut msg = json!({ "type": "vibrate", "on": on });
+        if let Some(ms) = ms {
+            msg["ms"] = json!(ms);
+        }
+        g.text(target, json_text(msg));
+        true
     }
 
     /// The viewer that owns the audio.
@@ -356,6 +480,7 @@ impl Fanout {
             g.text(prev, status);
         }
         g.grant_audio(id);
+        g.refresh_vibration();
         Take::Taken
     }
 
@@ -563,6 +688,8 @@ pub enum ViewerCmd {
     TakeAudio,
     /// The viewer lost its picture: it needs a config and a keyframe.
     ResetVideo,
+    /// The viewer wants (or no longer wants) the device's vibrations.
+    Vibration { on: bool },
 }
 
 #[cfg(test)]
@@ -996,6 +1123,139 @@ mod tests {
         assert!(c.request_keyframe(Duration::ZERO));
         drop(rx);
         assert!(!c.send(ControlEvent::Rotate), "a gone session reports it");
+    }
+
+    fn vib_msgs(rx: &mut Subscription) -> Vec<serde_json::Value> {
+        texts(&drain(rx))
+            .into_iter()
+            .filter(|v| v["type"].as_str().is_some_and(|t| t.starts_with("vib")))
+            .collect()
+    }
+
+    #[test]
+    fn vibration_goes_to_the_audio_owner_that_asked() {
+        let f = Fanout::default();
+        f.begin_session(meta(), true);
+        let mut a = f.join(true, true);
+        let mut b = f.join(true, false);
+        assert_eq!(f.owner(), Some(a.id));
+        // b asks first, then the owner: the owner gets it.
+        f.set_vibration(b.id, true);
+        f.set_vibration(a.id, true);
+        assert!(f.vibration_wanted());
+        assert!(f.vibrate(true, None));
+        let got_a = vib_msgs(&mut a);
+        let got_b = vib_msgs(&mut b);
+        assert!(
+            got_a
+                .iter()
+                .any(|v| v["type"] == "vibrate" && v["on"] == true)
+        );
+        assert!(!got_b.iter().any(|v| v["type"] == "vibrate"));
+        let last_b = got_b.iter().rfind(|v| v["type"] == "vibration_target");
+        assert_eq!(last_b.unwrap()["target"], false);
+        let last = got_a.iter().rfind(|v| v["type"] == "vibration_target");
+        assert_eq!(last.unwrap()["target"], true);
+    }
+
+    #[test]
+    fn without_an_asking_owner_the_latest_asker_gets_it() {
+        let f = Fanout::default();
+        f.begin_session(meta(), true);
+        let mut owner = f.join(true, true);
+        let mut b = f.join(true, false);
+        let mut c = f.join(true, false);
+        f.set_vibration(b.id, true);
+        f.set_vibration(c.id, true);
+        f.vibrate(false, Some(120));
+        assert!(vib_msgs(&mut owner).is_empty());
+        assert!(!vib_msgs(&mut b).iter().any(|v| v["type"] == "vibrate"));
+        let got = vib_msgs(&mut c);
+        let v = got.iter().find(|v| v["type"] == "vibrate").unwrap();
+        assert_eq!(v["on"], false);
+        assert_eq!(v["ms"], 120);
+    }
+
+    #[test]
+    fn the_target_is_told_when_it_changes() {
+        let f = Fanout::default();
+        f.begin_session(meta(), true);
+        let a = f.join(true, true);
+        let mut b = f.join(true, false);
+        f.set_vibration(b.id, true);
+        let msgs = vib_msgs(&mut b);
+        assert_eq!(msgs.last().unwrap()["target"], true);
+        // The owner asks too: b loses the target.
+        f.set_vibration(a.id, true);
+        assert_eq!(vib_msgs(&mut b).last().unwrap()["target"], false);
+        // b takes the audio over and is the target again.
+        f.audio_ready();
+        f.take_audio(b.id);
+        assert_eq!(vib_msgs(&mut b).last().unwrap()["target"], true);
+        // The target leaving hands it back.
+        assert_eq!(f.leave(b.id), 1);
+        assert!(f.vibrate(true, None));
+    }
+
+    #[test]
+    fn nobody_asking_means_nobody_is_told() {
+        let f = Fanout::default();
+        f.begin_session(meta(), false);
+        let mut a = f.join(true, false);
+        assert!(!f.vibration_wanted());
+        assert!(!f.vibrate(true, None));
+        f.set_vibration(a.id, true);
+        f.set_vibration(a.id, false);
+        assert!(!f.vibration_wanted());
+        assert!(!f.vibrate(true, None));
+        assert!(
+            !vib_msgs(&mut a).iter().any(|v| v["type"] == "vibrate"),
+            "nothing vibrated"
+        );
+    }
+
+    #[test]
+    fn unavailable_is_said_once_to_the_askers() {
+        let f = Fanout::default();
+        f.begin_session(meta(), false);
+        let mut a = f.join(true, false);
+        let mut b = f.join(true, false);
+        f.set_vibration(a.id, true);
+        drain(&mut a);
+        f.vibration_unavailable("Android 11".into());
+        f.vibration_unavailable("again".into());
+        let got = vib_msgs(&mut a);
+        let n = got
+            .iter()
+            .filter(|v| v["type"] == "vibration_unavailable")
+            .count();
+        assert_eq!(n, 1);
+        assert_eq!(got[0]["reason"], "Android 11");
+        assert!(vib_msgs(&mut b).is_empty(), "b never asked");
+        // A viewer that asks later hears it as well.
+        f.set_vibration(b.id, true);
+        assert!(
+            vib_msgs(&mut b)
+                .iter()
+                .any(|v| v["type"] == "vibration_unavailable")
+        );
+        // A new watcher forgets it.
+        f.reset_vibration_unavailable();
+        f.vibration_unavailable("other".into());
+        let again = vib_msgs(&mut a);
+        let n = again
+            .iter()
+            .filter(|v| v["type"] == "vibration_unavailable")
+            .count();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn vibration_commands_parse() {
+        assert_eq!(
+            serde_json::from_str::<ViewerCmd>(r#"{"type":"vibration","on":true}"#).unwrap(),
+            ViewerCmd::Vibration { on: true }
+        );
     }
 
     #[test]

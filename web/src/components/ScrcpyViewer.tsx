@@ -1,5 +1,6 @@
 import { createPortal } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { vibrate } from "../vibration";
 import { AudioPlayer, AudioStatus, audioUnsupported, clampVolume, loadVolume, saveVolume } from "../audio";
 import { isLite, noteStreamStall, policy, useLite } from "../connection";
 import { createDecoder, VideoMeta, VideoSink } from "../scrcpy";
@@ -81,6 +82,8 @@ interface Props {
   tv?: boolean;
   /** Forward the device's sound (Android 11+; the stream restarts when this changes). */
   audio?: boolean;
+  /** Forward the device's vibrations to this browser (no restart; needs a Vibration API). */
+  vibration?: boolean;
   /** Reports whether this window plays the stream's audio (null: not known yet). */
   onAudioRole?: (role: AudioRole | null) => void;
   /** The stream's current size (shown in the page menu). */
@@ -169,6 +172,7 @@ export function ScrcpyViewer({
   onSize,
   onAudioRole,
   audio = false,
+  vibration = false,
   tv = false,
 }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -253,6 +257,15 @@ export function ScrcpyViewer({
   const onAudioRoleRef = useRef(onAudioRole);
   onAudioRoleRef.current = onAudioRole;
   useEffect(() => () => onAudioRoleRef.current?.(null), []);
+  // The device's vibrations: the page tells the server whether it wants them
+  // (on every connect, and when the switch changes).
+  const vibrationRef = useRef(vibration);
+  vibrationRef.current = vibration;
+  useEffect(() => {
+    const ws = wsRef.current;
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "vibration", on: vibration }));
+    if (!vibration) vibrate(false);
+  }, [vibration]);
   // Set by the stream effect: starts this window's audio player (inside a
   // click, so the browser lets it play).
   const ensurePlayerRef = useRef<(() => AudioPlayer | null) | null>(null);
@@ -631,12 +644,22 @@ export function ScrcpyViewer({
     };
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("pageshow", onVisible);
+    // A hidden page must not keep buzzing (the stop may never arrive).
+    const stopVibrating = () => {
+      if (document.hidden) vibrate(false);
+    };
+    document.addEventListener("visibilitychange", stopVibrating);
+    let vibrationRefused = false;
     if (document.hidden) hiddenTimer = window.setTimeout(dropWhileHidden, HIDDEN_DISCONNECT_MS);
 
     setClosed(false);
-    ws.onopen = () => setStatus("Starting stream...");
+    ws.onopen = () => {
+      setStatus("Starting stream...");
+      if (vibrationRef.current) ws.send(JSON.stringify({ type: "vibration", on: true }));
+    };
     // Keep an error the server sent (e.g. taken over by another window).
     ws.onclose = () => {
+      vibrate(false);
       if (disposed || idle) return;
       // A dropped connection (not an error from the server) while in view:
       // come back on our own a few times.
@@ -699,6 +722,16 @@ export function ScrcpyViewer({
             player.unavailable(reason);
             toast(`Audio unavailable: ${reason}`, "err", "screen");
           }
+        } else if (msg.type === "vibrate") {
+          // Another window is the target when none of these arrive here.
+          if (!vibrate(Boolean(msg.on)) && msg.on && !vibrationRefused) {
+            vibrationRefused = true;
+            toast("Vibration needs a tap on this page first", "info", "screen");
+          }
+        } else if (msg.type === "vibration_target") {
+          if (!msg.target) vibrate(false);
+        } else if (msg.type === "vibration_unavailable") {
+          toast(String(msg.reason ?? "vibration unavailable"), "info", "screen");
         } else if (msg.type === "clipboard") {
           clipFromDeviceRef.current(String(msg.text ?? ""));
         } else if (msg.type === "error") {
@@ -720,7 +753,9 @@ export function ScrcpyViewer({
       window.clearTimeout(hiddenTimer);
       window.clearInterval(watchdog);
       document.removeEventListener("visibilitychange", onVisible);
+      document.removeEventListener("visibilitychange", stopVibrating);
       window.removeEventListener("pageshow", onVisible);
+      vibrate(false);
       ws.close();
       decoder.close();
       player?.close();
