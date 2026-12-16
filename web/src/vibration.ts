@@ -4,6 +4,8 @@
  * (timing only, not strength); this page maps them to the Vibration API.
  */
 
+import { isStandalone } from "./install";
+
 /** A vibration never lasts longer than this, whatever the device does. */
 export const MAX_VIBRATE_MS = 5000;
 
@@ -16,19 +18,26 @@ export function vibrationUnsupported(): string | null {
 
 const key = (deviceId: string) => `adbhub.vibration.${deviceId}`;
 
-/** The remembered choice for a device (off by default). */
+/**
+ * The remembered choice for a device. Without one it is off in a browser tab
+ * and on in an installed app (where the browser can vibrate at all).
+ */
 export function loadVibration(deviceId: string): boolean {
+  let stored: string | null = null;
   try {
-    return localStorage.getItem(key(deviceId)) === "true";
+    stored = localStorage.getItem(key(deviceId));
   } catch {
-    return false;
+    /* storage unavailable: use the default */
   }
+  if (stored === "true") return true;
+  if (stored === "false") return false;
+  return isStandalone() && vibrationUnsupported() === null;
 }
 
 export function saveVibration(deviceId: string, on: boolean) {
   try {
-    if (on) localStorage.setItem(key(deviceId), "true");
-    else localStorage.removeItem(key(deviceId));
+    // "false" is remembered too: it beats the installed-app default.
+    localStorage.setItem(key(deviceId), on ? "true" : "false");
   } catch {
     /* storage unavailable: the choice lasts for this page only */
   }

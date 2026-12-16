@@ -16,8 +16,22 @@ export function loadNavStyle(): NavStyle {
   return localStorage.getItem(NAV_STYLE_KEY) === "bar" ? "bar" : "float";
 }
 
+const navListeners = new Set<() => void>();
+
 export function saveNavStyle(style: NavStyle) {
   localStorage.setItem(NAV_STYLE_KEY, style);
+  for (const l of navListeners) l();
+}
+
+/** The nav style, live: the viewer and the settings dialog share it. */
+export function useNavStyle(): NavStyle {
+  const [style, setStyle] = useState<NavStyle>(loadNavStyle);
+  useEffect(() => {
+    const l = () => setStyle(loadNavStyle());
+    navListeners.add(l);
+    return () => void navListeners.delete(l);
+  }, []);
+  return style;
 }
 
 interface Pos {

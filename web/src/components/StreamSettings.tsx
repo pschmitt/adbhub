@@ -11,7 +11,7 @@ export function Switch({ on }: { on: boolean }) {
   );
 }
 
-export type SettingGroup = "picture" | "sound" | "device" | "connection";
+export type SettingGroup = "picture" | "sound" | "device" | "connection" | "notifications" | "layout";
 
 /** The groups, in the order the dialog shows them. */
 export const SETTING_GROUPS: { id: SettingGroup; title: string }[] = [
@@ -19,6 +19,8 @@ export const SETTING_GROUPS: { id: SettingGroup; title: string }[] = [
   { id: "sound", title: "Sound & haptics" },
   { id: "device", title: "Device" },
   { id: "connection", title: "Connection" },
+  { id: "notifications", title: "Notifications" },
+  { id: "layout", title: "Layout" },
 ];
 
 export type Control =

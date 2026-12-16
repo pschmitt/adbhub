@@ -12,6 +12,8 @@ import {
 } from "./components/ScrcpyViewer";
 import { loadStatsForNerds, saveStatsForNerds } from "./components/StatsForNerds";
 import { LITE_MODES, setLiteMode, type ConnectionState, type LiteMode } from "./connection";
+import type { NotifyState } from "./notify";
+import type { NavStyle } from "./components/FloatingNav";
 import { liteSummary } from "./liteQuick";
 import { loadAudio, loadVolume, saveAudio } from "./audio";
 import { loadVibration, saveVibration, vibrationUnsupported } from "./vibration";
@@ -129,6 +131,10 @@ export interface StreamSettingsContext {
   viewerActionsRef: { current: ViewerActions | null };
   streamSize: { width: number; height: number } | null;
   icon: (name: string) => JSX.Element;
+  /** A remote app's own page only: notification forwarding. */
+  notify?: NotifyState;
+  /** A remote app's own page only: floating button or bottom bar. */
+  layout?: { style: NavStyle; set: (s: NavStyle) => void };
 }
 
 /** The "Stream settings" dialog is this list and nothing else: a new toggle is one more entry. */
@@ -302,5 +308,69 @@ export function buildStreamSettings(ctx: StreamSettingsContext): Setting[] {
       set: (v) => setLiteMode(v as LiteMode),
     },
   });
+  const { notify, layout } = ctx;
+  if (dev && viewing && layout) {
+    out.push({
+      id: "reconnect",
+      group: "connection",
+      icon: icon("refresh"),
+      title: "Reconnect stream",
+      control: {
+        kind: "actions",
+        actions: [
+          {
+            id: "reconnect",
+            label: "Reconnect",
+            icon: icon("refresh"),
+            run: () => {
+              viewerActionsRef.current?.reconnect();
+              toast("Reconnecting the stream…", "info", "screen");
+            },
+          },
+        ],
+      },
+    });
+  }
+  if (notify?.supported) {
+    out.push({
+      id: "notifications",
+      group: "notifications",
+      icon: icon("bell"),
+      title: "Forward notifications",
+      hint: notify.text,
+      disabled: notify.busy,
+      control: notify.enforced
+        ? {
+            kind: "actions",
+            actions: [
+              {
+                id: "check",
+                label: notify.status === "on" ? "Check / repair" : "Enable",
+                icon: icon("bell"),
+                run: notify.check,
+              },
+            ],
+          }
+        : { kind: "switch", value: notify.status === "on", set: notify.setOn },
+    });
+  }
+  if (layout) {
+    out.push({
+      id: "navStyle",
+      group: "layout",
+      icon: icon("monitor"),
+      title: "Navigation buttons",
+      hint: "Back, Home and Recents as a draggable floating button or a bottom bar.",
+      control: {
+        kind: "choice",
+        value: layout.style,
+        options: [
+          { id: "float", label: "Floating" },
+          { id: "bar", label: "Bottom bar" },
+        ],
+        set: (v) => layout.set(v as NavStyle),
+      },
+    });
+  }
   return out;
 }

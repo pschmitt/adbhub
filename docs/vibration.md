@@ -1,7 +1,9 @@
 # Device vibration
 
 The Screen view can make the browser vibrate when the device does. It is **off
-by default** and needs nothing on the device but the adb shell: adbhub does not
+by default in a browser tab and on by default in an installed app** (the
+remote-app PWA), where the browser can vibrate at all. A choice you make is
+remembered per device (on and off alike) and always wins over that default. It needs nothing on the device but the adb shell: adbhub does not
 install anything for it and does not touch the stream.
 
 ## What is forwarded

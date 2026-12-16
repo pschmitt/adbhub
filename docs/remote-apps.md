@@ -37,16 +37,23 @@ Home screen**):
 
 The installed app has no overflow menu. Its navigation (Back, Home, Recents) sits
 behind a floating button (drag it to a screen edge; a tap opens the panel) or in a
-bottom bar; the same buttons are in both:
+bottom bar. Both hold only Back, Home, Recents and the **Stream settings** gear;
+everything else is in the dialog:
 
 - **Stream settings** (gear): the same dialog as the hub's overflow menu (picture,
-  sound, device, connection). Changes that restart the stream are staged and applied
-  together with "Apply and restart". The dialog opens inside the fullscreen element
-  when the stream is fullscreen. "Stats for nerds" lives in it (Picture group).
-- **Lite mode** (leaf): cycles Auto, On, Off; the tooltip shows the state
-  ("Lite mode: Auto · on: cellular"); pressed while lite mode is effectively on.
-  See [lite mode](lite-mode.md).
-- Notifications, Reconnect, and the switch between the floating button and the bar.
+  sound, device, connection) plus the groups below. Changes that restart the stream
+  are staged and applied together with "Apply and restart". The dialog opens inside
+  the fullscreen element when the stream is fullscreen. "Stats for nerds" lives in
+  it (Picture group), and the current size shows on "Display size".
+- **Connection**: **Lite mode** (Auto, On, Off, with the current state and reason,
+  see [lite mode](lite-mode.md)) and a **Reconnect** button.
+- **Notifications**: whether this app's notifications are forwarded to this device
+  ("Forwarded to this device", "Blocked: allow notifications in the app's
+  settings", "Tap to enable notifications" or "Not set up"). In the installed app a
+  "Check / repair" (or "Enable") button re-checks the push subscription and asks for
+  permission when needed; in a browser tab it is an opt-in switch. Only shown where
+  the browser supports Web Push.
+- **Layout**: floating button or bottom bar for the navigation keys.
 
 The app page keeps its own display-size choice (`adbhub.appDisplayPreset`, default
 "Window"), separate from the hub's.

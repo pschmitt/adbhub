@@ -19,12 +19,13 @@ import { DeviceInfo } from "./components/DeviceInfo";
 import { DeclaroidPanel } from "./components/DeclaroidPanel";
 import { LITE_MODES, openLiteSettings, policy, setLiteMode, useConnection } from "./connection";
 import { LiteBadge } from "./components/LiteBadge";
+import { useNotify } from "./notify";
+import { saveNavStyle, useNavStyle } from "./components/FloatingNav";
 import { buildStreamSettings, useStreamPrefs } from "./streamPrefs";
 import { cycleLite, liteSummary } from "./liteQuick";
 import { StreamSettingsDialog, Switch, type Setting } from "./components/StreamSettings";
 import { InstallSheet } from "./components/InstallSheet";
 import { AddDevice, type ScanOverview } from "./components/AddDevice";
-import { BellIcon } from "./components/NotifyToggle";
 import { NotifySettings } from "./components/NotifySettings";
 import {
   DisplayPreset,
@@ -771,6 +772,9 @@ function RemoteAppViewer({ device, pkg }: { device: string; pkg: string }) {
   const [showSettings, setShowSettings] = useState(false);
   const [streamSize, setStreamSize] = useState<{ width: number; height: number } | null>(null);
   const viewerActionsRef = useRef<ViewerActions | null>(null);
+  // Notification forwarding lives for the page's whole life; the dialog shows and drives it.
+  const notify = useNotify(device, pkg);
+  const navStyle = useNavStyle();
   // In fullscreen only the stream is drawn: the dialog goes into it.
   const root = usePortalRoot();
   const settings = buildStreamSettings({
@@ -782,6 +786,8 @@ function RemoteAppViewer({ device, pkg }: { device: string; pkg: string }) {
     viewerActionsRef,
     streamSize,
     icon: (name) => <MenuIcon name={name} />,
+    notify,
+    layout: { style: navStyle, set: saveNavStyle },
   });
   return (
     <>
