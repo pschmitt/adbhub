@@ -248,6 +248,97 @@ async fn run_stream(mut socket: WebSocket, state: Arc<AppState>, id: String) {
 
 // --- One command (from a browser notification) --------------------------------
 
+/// What the helper says when the notification is not on the device any more.
+/// The only place that knows the wording: everything else matches [`Gone`].
+const GONE_MESSAGE: &str = "the notification is gone";
+
+fn is_gone_message(msg: &str) -> bool {
+    msg == GONE_MESSAGE
+}
+
+/// The notification a command targets is not on the device any more.
+#[derive(Debug)]
+struct Gone;
+
+impl std::fmt::Display for Gone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(GONE_MESSAGE)
+    }
+}
+
+impl std::error::Error for Gone {}
+
+/// The app to start instead when a tap finds its notification gone: tapping
+/// is "take me to the app", so that still holds. Only for a tap (other
+/// commands act on the notification itself), and the package comes from the
+/// key (`user|package|id|tag|uid`).
+fn launch_fallback(cmd: &Command, err: &anyhow::Error) -> Option<String> {
+    if !err.is::<Gone>() {
+        return None;
+    }
+    let Command::Open { key } = cmd else {
+        return None;
+    };
+    let pkg = key.split('|').nth(1)?;
+    is_valid_package(pkg).then(|| pkg.to_owned())
+}
+
+/// Starts the app's launcher activity.
+async fn launch_package(state: &AppState, id: &str, pkg: &str) -> Result<()> {
+    let dev = state.registry.resolve(id).await?;
+    let out = shell(
+        state,
+        &dev,
+        &format!("monkey -p {pkg} -c android.intent.category.LAUNCHER 1 2>&1"),
+    )
+    .await?;
+    check_launch_output(&out)
+}
+
+/// `monkey` exits 0 whatever happens: judge by its output.
+fn check_launch_output(out: &str) -> Result<()> {
+    if out.contains("No activities found") {
+        bail!("{NOT_INSTALLED}");
+    }
+    if out.contains("Error:") || out.contains("Aborted") {
+        bail!("the app did not start");
+    }
+    Ok(())
+}
+
+const NOT_INSTALLED: &str = "the app is not installed or cannot be opened";
+
+/// A short explanation for a person, never a raw error of the helper or adb.
+fn plain_reason(err: &anyhow::Error) -> String {
+    if err.is::<Gone>() {
+        return "the notification is no longer on the device".into();
+    }
+    let text = format!("{err:#}").to_lowercase();
+    let reason = if text.contains("not installed") {
+        NOT_INSTALLED
+    } else if text.contains("did not answer in time") {
+        "the device did not answer in time"
+    } else if text.contains("no action on tap") {
+        "the notification cannot be opened"
+    } else if text.contains("cannot be dismissed") {
+        "the notification cannot be dismissed"
+    } else if text.contains("no such action") {
+        "the action does not exist any more"
+    } else if text.contains("not found")
+        || text.contains("offline")
+        || text.contains("closed")
+        || text.contains("refused")
+        || text.contains("connect")
+        || text.contains("no such device")
+        || text.contains("unauthorized")
+    {
+        "the device is offline"
+    } else {
+        "the device could not do it"
+    };
+    reason.to_owned()
+}
+
 /// Longest wait for the helper's `result`.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -273,7 +364,11 @@ async fn run_command(state: &AppState, id: &str, req: &Request) -> Result<()> {
             if v["ok"].as_bool() == Some(true) {
                 return Ok(());
             }
-            bail!("{}", v["error"].as_str().unwrap_or("the device refused"));
+            let msg = v["error"].as_str().unwrap_or("the device refused");
+            if is_gone_message(msg) {
+                return Err(Gone.into());
+            }
+            bail!("{msg}");
         }
         bail!("the helper closed the connection")
     };
@@ -294,7 +389,7 @@ async fn command(
         return error(StatusCode::BAD_REQUEST, "command not allowed here");
     }
     let key = cmd.notification_key().unwrap_or_default().to_owned();
-    let req = match Request::for_command(1, cmd) {
+    let req = match Request::for_command(1, cmd.clone()) {
         Ok(r) => r,
         Err(e) => return error(StatusCode::BAD_REQUEST, e),
     };
@@ -302,11 +397,21 @@ async fn command(
     // The browser's copy is already gone, so no close push for this one.
     let tag = format!("{id}/{key}");
     state.push.mark_web_origin(&tag);
-    match run_command(&state, &id, &req).await {
+    let mut res = run_command(&state, &id, &req).await;
+    if let Err(e) = &res
+        && let Some(pkg) = launch_fallback(&cmd, e)
+    {
+        // Nothing to open any more (handled on the phone meanwhile): the app is
+        // the sensible place to land.
+        info!(device = %id, %pkg, "notification is gone, launching its app");
+        res = launch_package(&state, &id, &pkg).await;
+    }
+    match res {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => {
             state.push.take_web_origin(&tag);
-            error(StatusCode::BAD_GATEWAY, format!("{e:#}"))
+            debug!(device = %id, "push command failed: {e:#}");
+            error(StatusCode::BAD_GATEWAY, plain_reason(&e))
         }
     }
 }
@@ -803,6 +908,64 @@ mod tests {
                 .is_success()
         );
         assert!(state.hidden.rules("p11").is_empty());
+    }
+
+    #[test]
+    fn a_tap_on_a_gone_notification_launches_the_app() {
+        let gone: anyhow::Error = Gone.into();
+        let open = Command::Open {
+            key: "0|de.traderepublic.app|7|null|10123".into(),
+        };
+        assert_eq!(
+            launch_fallback(&open, &gone).as_deref(),
+            Some("de.traderepublic.app")
+        );
+        // Not for other failures, other commands or odd keys.
+        assert_eq!(launch_fallback(&open, &anyhow::anyhow!("timeout")), None);
+        let dismiss = Command::Dismiss {
+            key: "0|a.b|1|null|1".into(),
+        };
+        assert_eq!(launch_fallback(&dismiss, &gone), None);
+        let bad = Command::Open {
+            key: "0|a b;rm|1|null|1".into(),
+        };
+        assert_eq!(launch_fallback(&bad, &gone), None);
+        let short = Command::Open {
+            key: "nokey".into(),
+        };
+        assert_eq!(launch_fallback(&short, &gone), None);
+    }
+
+    #[test]
+    fn the_helper_wording_is_recognised_in_one_place() {
+        assert!(is_gone_message("the notification is gone"));
+        assert!(!is_gone_message("this notification has no action on tap"));
+        assert_eq!(GONE_MESSAGE, Gone.to_string());
+    }
+
+    #[test]
+    fn launch_output_is_judged() {
+        assert!(
+            check_launch_output("Events injected: 1\n## Network stats: elapsed time=9ms").is_ok()
+        );
+        let e = check_launch_output("** No activities found to run, monkey aborted.").unwrap_err();
+        assert!(plain_reason(&e).contains("not installed"));
+        assert!(check_launch_output("Error: Unable to connect").is_err());
+    }
+
+    #[test]
+    fn reasons_are_plain_language() {
+        let gone: anyhow::Error = Gone.into();
+        assert_eq!(
+            plain_reason(&gone),
+            "the notification is no longer on the device"
+        );
+        let off = anyhow::anyhow!("device 'x' not found");
+        assert_eq!(plain_reason(&off), "the device is offline");
+        let slow = anyhow::anyhow!("the device did not answer in time");
+        assert_eq!(plain_reason(&slow), "the device did not answer in time");
+        let raw = anyhow::anyhow!("java.lang.SecurityException: weird");
+        assert!(!plain_reason(&raw).contains("Exception"));
     }
 
     #[test]

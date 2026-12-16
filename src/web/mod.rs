@@ -69,11 +69,13 @@ const deviceCommand = (device, body) =>
     body: JSON.stringify(body),
   }).then(async (r) => {
     if (!r.ok) {
-      let msg = 'HTTP ' + r.status;
+      let msg = r.status === 401 || r.status === 403
+        ? 'you are signed out of adbhub'
+        : 'adbhub could not be reached';
       try { msg = (await r.json()).error || msg; } catch (_) {}
       throw new Error(msg);
     }
-  });
+  }, () => { throw new Error('adbhub could not be reached'); });
 
 const isChromium = () => /Chrome\//.test(self.navigator.userAgent);
 
@@ -131,7 +133,7 @@ self.addEventListener('push', (e) => {
     actions: d.actions || [],
     data: {
       url: d.url || self.registration.scope,
-      device: d.device, key: d.key, actions: d.actions || [],
+      device: d.device, key: d.key, app: d.app, deviceName: d.device_name || d.device, actions: d.actions || [],
       hasIntent: !!d.has_intent, clearable: d.clearable !== false,
     },
   }));
@@ -149,9 +151,14 @@ async function openPage(data) {
   await self.clients.openWindow(url);
 }
 
-async function fail(what, err) {
-  await self.registration.showNotification('adbhub: ' + what + ' failed', {
-    body: String(err && err.message || err),
+// Plain language: what could not be done, to which app on which device, and
+// why. Only shown when the user has to know (the hub already handled a
+// vanished notification by opening the app).
+async function fail(what, data, err) {
+  const where = (data.app ? ' ' + data.app : ' the app') + (data.deviceName ? ' on ' + data.deviceName : '');
+  const why = String(err && err.message || err);
+  await self.registration.showNotification("Couldn't " + what + where, {
+    body: why.charAt(0).toUpperCase() + why.slice(1) + '.',
     tag: 'adbhub-error',
   });
 }
@@ -173,11 +180,11 @@ self.addEventListener('notificationclick', (e) => {
         await openPage(data);
         return;
       }
-      try { await deviceCommand(data.device, action); } catch (err) { await fail('action', err); }
+      try { await deviceCommand(data.device, action); } catch (err) { await fail(action.cmd === 'reply' ? 'send your reply in' : 'run that action in', data, err); }
       return;
     }
     if (data.device && data.key && data.hasIntent) {
-      deviceCommand(data.device, { cmd: 'open', key: data.key }).catch((err) => fail('opening it on the device', err));
+      deviceCommand(data.device, { cmd: 'open', key: data.key }).catch((err) => fail('open', data, err));
     }
     await openPage(data);
   })());

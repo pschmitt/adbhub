@@ -8,7 +8,7 @@
 //! group summaries are not forwarded; updates that change neither title nor
 //! text are dropped.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -75,12 +75,16 @@ pub fn spawn(state: Arc<AppState>) {
 async fn device_loop(state: Arc<AppState>, id: String) {
     let mut ready_on: Option<String> = None;
     let mut failures = 0u32;
+    // key -> package of what a browser got a notification for. Kept across
+    // reconnects so a notification that vanished while the stream was down
+    // still gets its close push (see `vanished`).
+    let mut pushed: HashMap<String, String> = HashMap::new();
     loop {
         if !state.push.wants_device(&id).await {
             tokio::time::sleep(RETRY).await;
             continue;
         }
-        match stream_once(&state, &id, &mut ready_on).await {
+        match stream_once(&state, &id, &mut ready_on, &mut pushed).await {
             Ok(()) => {
                 debug!(device = %id, "notification stream ended");
                 failures = 0;
@@ -99,7 +103,12 @@ async fn device_loop(state: Arc<AppState>, id: String) {
     }
 }
 
-async fn stream_once(state: &AppState, id: &str, ready_on: &mut Option<String>) -> Result<()> {
+async fn stream_once(
+    state: &AppState,
+    id: &str,
+    ready_on: &mut Option<String>,
+    pushed: &mut HashMap<String, String>,
+) -> Result<()> {
     let push = &state.push;
     let dev = state.registry.resolve(id).await?;
     let adb = state.registry.adb_for(&dev);
@@ -116,8 +125,6 @@ async fn stream_once(state: &AppState, id: &str, ready_on: &mut Option<String>) 
     let mut lines = BufReader::new(stream).lines();
     // key -> (title, body) of what the device shows now.
     let mut shown: HashMap<String, (String, String)> = HashMap::new();
-    // Keys a browser got a notification for: only their removal is pushed.
-    let mut pushed: HashSet<String> = HashSet::new();
     loop {
         // Re-check now and then so the stream closes once nobody subscribes.
         let line = match tokio::time::timeout(Duration::from_secs(60), lines.next_line()).await {
@@ -133,22 +140,19 @@ async fn stream_once(state: &AppState, id: &str, ready_on: &mut Option<String>) 
             "snapshot" => {
                 shown.insert(ev.key.clone(), content(&ev));
             }
-            "ready" => info!(device = %id, active = shown.len(), "notification stream ready"),
+            "ready" => {
+                info!(device = %id, active = shown.len(), "notification stream ready");
+                // Notifications that went away while no stream was open (hub
+                // restart, adb reconnect): their browser copies are stale.
+                for (key, pkg) in vanished(pushed, &shown) {
+                    pushed.remove(&key);
+                    send_close(push, id, &key, &pkg).await;
+                }
+            }
             "removed" => {
                 shown.remove(&ev.key);
-                // Close the browsers' copy, unless the removal came from a browser.
-                if pushed.remove(&ev.key)
-                    && !push.take_web_origin(&tag_of(id, &ev.key))
-                    && push.wants(id, &ev.pkg).await
-                {
-                    let payload = close_payload(id, &ev.key);
-                    push.notify(&Message {
-                        device: id.to_owned(),
-                        package: ev.pkg.clone(),
-                        app_payload: payload.clone(),
-                        hub_payload: payload,
-                    })
-                    .await;
+                if pushed.remove(&ev.key).is_some() {
+                    send_close(push, id, &ev.key, &ev.pkg).await;
                 }
             }
             "posted" => {
@@ -179,12 +183,40 @@ async fn stream_once(state: &AppState, id: &str, ready_on: &mut Option<String>) 
                     .unwrap_or_else(|| crate::apps::friendly_label_from_package(&ev.pkg));
                 let msg = build_message(id, &ev, &label, &title, &body);
                 push.notify(&msg).await;
-                pushed.insert(ev.key.clone());
+                pushed.insert(ev.key.clone(), ev.pkg.clone());
             }
             _ => {}
         }
     }
     Ok(())
+}
+
+/// The pushed notifications the device no longer has: `(key, package)`.
+fn vanished(
+    pushed: &HashMap<String, String>,
+    shown: &HashMap<String, (String, String)>,
+) -> Vec<(String, String)> {
+    pushed
+        .iter()
+        .filter(|(key, _)| !shown.contains_key(*key))
+        .map(|(key, pkg)| (key.clone(), pkg.clone()))
+        .collect()
+}
+
+/// Closes the browsers' copy of a notification that is gone from the device,
+/// unless a browser itself caused the removal (tap, dismissal, action).
+async fn send_close(push: &crate::push::Push, device: &str, key: &str, pkg: &str) {
+    if push.take_web_origin(&tag_of(device, key)) || !push.wants(device, pkg).await {
+        return;
+    }
+    let payload = close_payload(device, key);
+    push.notify(&Message {
+        device: device.to_owned(),
+        package: pkg.to_owned(),
+        app_payload: payload.clone(),
+        hub_payload: payload,
+    })
+    .await;
 }
 
 /// The Web Notification tag (and thus the id a close push targets).
@@ -233,7 +265,7 @@ fn build_message(device: &str, ev: &Event, label: &str, title: &str, body: &str)
     let common = |title: String, url: String| {
         json!({
             "title": title, "body": body, "tag": tag, "icon": icon, "url": url,
-            "device": device, "key": ev.key,
+            "device": device, "key": ev.key, "app": label, "device_name": device,
             "has_intent": ev.has_intent, "clearable": ev.clearable,
             "actions": web_actions(&ev.actions),
         })
@@ -323,6 +355,30 @@ mod tests {
         let m = build_message("dev", &ev, "App", "", "World");
         assert_eq!(m.app_payload["title"], "App");
         assert_eq!(m.hub_payload["title"], "App (dev)");
+    }
+
+    #[test]
+    fn notifications_gone_while_disconnected_are_found() {
+        let pushed: HashMap<String, String> = [("k1", "a.b"), ("k2", "c.d")]
+            .into_iter()
+            .map(|(k, p)| (k.to_owned(), p.to_owned()))
+            .collect();
+        let mut shown: HashMap<String, (String, String)> = HashMap::new();
+        shown.insert("k1".into(), (String::new(), String::new()));
+        assert_eq!(
+            vanished(&pushed, &shown),
+            vec![("k2".to_owned(), "c.d".to_owned())]
+        );
+        shown.insert("k2".into(), (String::new(), String::new()));
+        assert!(vanished(&pushed, &shown).is_empty());
+    }
+
+    #[test]
+    fn the_payload_names_the_app_and_device() {
+        let ev = event(r#"{"event":"posted","key":"k1","pkg":"a.b"}"#);
+        let m = build_message("dev", &ev, "App", "T", "B");
+        assert_eq!(m.app_payload["app"], "App");
+        assert_eq!(m.hub_payload["device_name"], "dev");
     }
 
     #[test]
