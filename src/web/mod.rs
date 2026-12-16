@@ -368,7 +368,9 @@ async fn push_subscribe(
     State(state): State<Arc<AppState>>,
     Json(req): Json<PushSubscribeReq>,
 ) -> Response {
-    if !state.config.devices.contains_key(&req.device) {
+    if req.device != crate::scan::hub::PUSH_DEVICE
+        && !state.config.devices.contains_key(&req.device)
+    {
         return (StatusCode::NOT_FOUND, "unknown device").into_response();
     }
     let sub = Subscription {
@@ -1253,8 +1255,30 @@ async fn handle_ws_events(mut socket: WebSocket, state: Arc<AppState>) {
     }
 
     let mut rx = state.registry.subscribe();
+    let mut scan_rx = state.scan.as_ref().map(|s| s.subscribe());
     loop {
         tokio::select! {
+            notice = async {
+                match scan_rx.as_mut() {
+                    Some(r) => r.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match notice {
+                    Ok(notice) => {
+                        if let Ok(text) = serde_json::to_string(&json!({
+                            "type": "scan",
+                            "new": notice.new,
+                            "found": notice.found,
+                        })) && socket.send(Message::Text(text.into())).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => scan_rx = None,
+                }
+            }
             res = rx.recv() => {
                 match res {
                     Ok(devices) => {

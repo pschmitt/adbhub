@@ -26,8 +26,13 @@ adbhub tui                                    # interactive ratatui dashboard
 adbhub connect <device>                       # put the device on this host's adb server, print its serial
 adbhub scrcpy <device> [--notify] [-- ARGS]   # focus/run a reconnecting scrcpy window
 adbhub shell <device> [-- CMD...]             # adb shell, exit code passed through
+adbhub scan [--node N] [--subnet CIDR] [--port N] [--cached] [--json]  # find devices on the network
+adbhub scan dismiss <ip:port> [--undo]        # hide a scan result
+adbhub scan connect <ip:port>                 # adb connect a scan result
 adbhub desktop-entries [--dir DIR]            # one scrcpy launcher per configured device
 ```
+
+`scan` is described in [Network scan](scan.md).
 
 `connect`, `scrcpy` and `shell` are meant for [cluster nodes](cluster.md#the-cli-on-a-node).
 
@@ -54,7 +59,8 @@ The Nix package installs completions for bash, zsh and fish. They are dynamic: o
 every `<TAB>` the shell asks `adbhub`, so subcommands, flags, `--color`/`--icons`
 values and directory/file arguments complete, and so do device ids (read live from
 the hub or the node's local socket, with the label, model and state as the
-description; silently nothing when the hub does not answer within 300 ms).
+description; `--node` completes the cluster's nodes and the targets of `scan dismiss`
+and `scan connect` the cached scan results; silently nothing when the hub does not answer within 300 ms).
 
 Without Nix, load the script yourself:
 
@@ -84,6 +90,10 @@ In the list:
 - `s`: open an embedded shell in the Shell tab and focus it; `S`: a full-screen
   `adb shell` (the TUI steps aside, as a fallback for odd terminals)
 - `v`: an external scrcpy window (`adbhub scrcpy`); `c`: `adbhub connect`
+- `n`: the [network scan](scan.md) view (`★N` marks new devices found by background
+  scans). There: `←` `→` pick the host, `enter` or `s` scans, `c` connects, `p` pairs
+  (asks for the code), `d` dismisses, `u` restores, `a` shows dismissed results, `y`
+  copies the `devices.<id>.connect` Nix snippet (OSC 52), `r` reloads, `esc` goes back
 - `tab` / `i`: switch tab; `/`: filter (same matching as a `DEVICE` argument),
   `enter` accepts, `esc` clears; `r`: refresh; `q`, `esc` or `Ctrl-c`: quit
 

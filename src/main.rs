@@ -604,6 +604,13 @@ async fn run_server(cfg: Config) -> Result<()> {
         client.set_relay_port_base(hub.relay_port_base);
         if let Some(scan) = &scan {
             client.set_scan(scan.clone());
+            // A node scans in the background only when asked to (scan.interval);
+            // one that also serves the web UI scans through the hub's task below.
+            if !cfg.web.enable
+                && let Some(every) = scan::periodic::effective_interval(&cfg.scan, false)?
+            {
+                scan::periodic::spawn_node(scan.clone(), client.clone(), every);
+            }
         }
         if let Some(socket) = hub.socket.clone() {
             let (client, group) = (client.clone(), hub.socket_group.clone());
@@ -680,6 +687,18 @@ async fn run_server(cfg: Config) -> Result<()> {
         streams: Default::default(),
     });
     notify::spawn(state.clone());
+    if let Some(scan) = &state.scan {
+        if let Some(ctx) = &hub_ctx {
+            scan.spawn_node_reports(ctx);
+        }
+        scan::hub::spawn_push(scan, state.push.clone());
+        // The hub scans every hour unless told otherwise; a host that also is a
+        // node of another hub does not, like any node.
+        let hub_default = cfg.cluster.hub.is_none();
+        if let Some(every) = scan::periodic::effective_interval(&cfg.scan, hub_default)? {
+            scan::periodic::spawn_hub(scan.clone(), every);
+        }
+    }
 
     let auth = auth::Auth::from_config(&cfg.auth, &cfg.cache_dir)?;
     let app = web::router(state);

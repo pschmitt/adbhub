@@ -45,6 +45,8 @@
 - `adbhub.service`: runs `adbhub serve` with a generated TOML config,
   `scrcpy-server` path from `pkgs.scrcpy`, and `AmbientCapabilities = [ "CAP_NET_RAW" ]`
   when interface-bound listeners are configured.
+- `services.adbhub.scan.{enable,subnets,ports,interval}`: the `[scan]` section (see
+  [Network scan](scan.md)); `interval` unset means hourly on the hub and off on a node.
 - `adb-tunnel-<name>` users and `Match User` OpenSSH blocks for devices with
   `reverseTunnel.port` set.
 - Firewall rules for proxy ports with `openFirewall = true`.

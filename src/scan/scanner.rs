@@ -225,6 +225,7 @@ mod tests {
             enable: true,
             subnets: subnets.iter().map(|s| (*s).to_owned()).collect(),
             ports: ports.to_vec(),
+            interval: None,
         })
     }
 

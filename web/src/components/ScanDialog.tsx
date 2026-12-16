@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { done, toast, withToast } from "../toast";
+import { currentSubscription, ensureSubscription, pushCall, pushSupported, saveSubscription } from "../push";
 import "./ScanDialog.css";
 
 export interface ScanFound {
@@ -180,6 +181,8 @@ export function ScanDialog({ onClose, onOverview, onPair }: Props) {
   const [showDismissed, setShowDismissed] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
+  // Whether this browser gets a notification when a background scan finds a new device.
+  const [notify, setNotify] = useState<boolean | null>(null);
 
   const apply = (o: ScanOverview) => {
     setOverview(o);
@@ -199,6 +202,13 @@ export function ScanDialog({ onClose, onOverview, onPair }: Props) {
   };
 
   useEffect(() => {
+    if (pushSupported()) {
+      void currentSubscription()
+        .then((sub) => (sub ? pushCall("status", "@scan", sub.endpoint) : null))
+        .then((res) => (res ? res.json() : null))
+        .then((st) => setNotify(Boolean(st?.subscribed)))
+        .catch(() => setNotify(false));
+    }
     void load();
     return () => abort.current?.abort();
   }, []);
@@ -277,6 +287,22 @@ export function ScanDialog({ onClose, onOverview, onPair }: Props) {
     await load();
   };
 
+  const toggleNotify = async (on: boolean) => {
+    await withToast(
+      on ? "Turning on notifications…" : "Turning off notifications…",
+      async () => {
+        if (on) {
+          await saveSubscription("@scan", await ensureSubscription(), { all: true });
+        } else {
+          const sub = await currentSubscription();
+          if (sub) await pushCall("unsubscribe", "@scan", sub.endpoint);
+        }
+        setNotify(on);
+      },
+      () => ({ ok: true, text: on ? "You will hear about new devices" : "Notifications for new devices are off" }),
+    );
+  };
+
   const copy = async (r: ScanFound) => {
     const text = nixSnippet(r);
     try {
@@ -352,6 +378,20 @@ export function ScanDialog({ onClose, onOverview, onPair }: Props) {
                   {phase} · {progress.found} found
                 </span>
               </div>
+            )}
+
+            {notify !== null && (
+              <label class="scan-switch-row">
+                <span>Notify me about new devices</span>
+                <span class="switch">
+                  <input
+                    type="checkbox"
+                    checked={notify}
+                    onChange={(e) => void toggleNotify(e.currentTarget.checked)}
+                  />
+                  <span class="switch-track" />
+                </span>
+              </label>
             )}
 
             <label class="scan-switch-row">

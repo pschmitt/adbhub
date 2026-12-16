@@ -215,7 +215,6 @@ pub struct HubCtx {
 }
 
 /// Longest wait for a node's answer to a `SCAN` (a scan of a /22 takes seconds).
-#[allow(dead_code)] // used by the hub's scan service
 const SCAN_TIMEOUT: Duration = Duration::from_secs(60);
 
 impl HubCtx {
@@ -224,13 +223,11 @@ impl HubCtx {
         let _ = self.services.set(services);
     }
 
-    #[allow(dead_code)] // used by the hub's scan service
     /// Receive the scan results nodes report on their own (once).
     pub fn set_scan_reports(&self, tx: mpsc::UnboundedSender<(String, String)>) {
         let _ = self.scan_reports.set(tx);
     }
 
-    #[allow(dead_code)] // used by the hub's scan service
     /// Ask `node` to scan its networks: `opts` goes out as JSON, the node's JSON
     /// reply comes back. Fails when the node is not connected or does not answer
     /// (a node from before scans ignores the request).

@@ -210,6 +210,8 @@ impl Drop for Live {
 
 /// What the scan requests running in the background send back.
 enum ScanMsg {
+    /// Only the count of new devices (the marker, while the view is closed).
+    Badge(usize),
     Overview(Result<crate::scan::api::Overview, String>),
     Progress(crate::scan::scanner::Progress),
     /// A scan ended: a summary, or why it failed.
@@ -428,6 +430,16 @@ impl App {
         });
     }
 
+    /// Look for the count of new devices, for the marker on `n`.
+    fn load_scan_badge(&self) {
+        let (client, tx) = (self.client.clone(), self.scan_tx.clone());
+        tokio::spawn(async move {
+            if let Ok(o) = client.scan_overview().await {
+                let _ = tx.send(ScanMsg::Badge(o.new));
+            }
+        });
+    }
+
     /// Start a scan from `host` (`None`: the hub's own).
     fn start_scan(&self, host: Option<String>) {
         use crate::scan::api::{ScanEvent, ScanRequest};
@@ -480,7 +492,9 @@ impl App {
         while let Ok(msg) = self.scan_rx.try_recv() {
             self.dirty = true;
             match msg {
+                ScanMsg::Badge(n) => self.m.scan_new = n,
                 ScanMsg::Overview(Ok(o)) => {
+                    self.m.scan_new = o.new;
                     if let Some(v) = self.m.scan.as_mut() {
                         v.set_overview(o);
                     }
@@ -711,6 +725,9 @@ impl App {
                     self.draw(terminal)?;
                 }
                 refresh(&self.client, &self.tools, &mut self.m).await;
+                if self.m.scan.is_none() {
+                    self.load_scan_badge();
+                }
                 last = Some(Instant::now());
                 self.dirty = true;
             }

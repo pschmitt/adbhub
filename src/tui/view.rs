@@ -111,6 +111,8 @@ pub struct Model {
     pub ask: Option<Ask>,
     /// The network scan view, when open.
     pub scan: Option<crate::tui::scan::ScanView>,
+    /// New (not known, not dismissed) devices the scans found: the marker on `n`.
+    pub scan_new: usize,
 }
 
 /// "4 devices · 3 online · 1 via gk4".
@@ -493,6 +495,11 @@ pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme, ui: &mut Ui) {
         };
         f.render_widget(Paragraph::new(Line::styled(n.text.as_str(), style)), note);
     }
+    let scan_label = if m.scan_new > 0 {
+        format!("network scan ★{}", m.scan_new)
+    } else {
+        "network scan".to_owned()
+    };
     let line = if m.ask.is_some() {
         hints(th, &[("y", "yes, connect"), ("n", "cancel")])
     } else if m.filtering {
@@ -526,7 +533,7 @@ pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme, ui: &mut Ui) {
                 ("S", "full shell"),
                 ("v", "scrcpy"),
                 ("c", "connect"),
-                ("n", "network scan"),
+                ("n", scan_label.as_str()),
                 ("tab", "tabs"),
                 ("/", "filter"),
                 ("q", "quit"),
@@ -797,6 +804,15 @@ mod tests {
             assert!(out.contains(g.icon()), "missing {g:?}\n{out}");
         }
         assert!(out.contains('▌'));
+    }
+
+    #[test]
+    fn new_scan_findings_mark_the_scan_key() {
+        let mut m = model();
+        assert!(!render(&m, Style::plain(), 160, 20).contains('★'));
+        m.scan_new = 2;
+        let out = render(&m, Style::plain(), 160, 20);
+        assert!(out.contains("n network scan ★2"), "{out}");
     }
 
     #[test]

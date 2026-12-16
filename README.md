@@ -55,6 +55,9 @@ Android), and `declaroid` plans and applies run from the same UI or CLI.
   terminal dashboard. On a cluster node, `adbhub connect`, `scrcpy` and `shell`
   put a hub device on the local adb server over the authenticated cluster channel.
   See [CLI and TUI](docs/cli.md).
+- **Network scan**: finds ADB devices on the network (mDNS and an ADB handshake
+  probe) from the hub or any node, in the Web UI, the TUI and the CLI, and tells
+  you about new ones. See [Network scan](docs/scan.md).
 - **NixOS module**: configures the daemon, `adb-server`, per-device proxy
   ports, reverse SSH tunnel accounts, and firewall rules declaratively. See
   [NixOS](docs/nix.md).
@@ -108,6 +111,7 @@ apps as PWAs.
 | [Notifications](docs/notifications.md) | Helper app, Web Push, per-app and per-device forwarding |
 | [Declaroid](docs/declaroid.md) | Declarative app provisioning integration and streaming logs |
 | [Settings](docs/settings.md) | Settings tab: quick settings, raw settings editor, HTTP endpoints |
+| [Network scan](docs/scan.md) | Finding devices on the network: mDNS, probe, nodes, periodic scans, API |
 | [CLI and TUI](docs/cli.md) | Subcommands, environment variables, terminal dashboard keybindings |
 | [NixOS](docs/nix.md) | Flake outputs, `services.adbhub` module options, nginx reverse proxy |
 

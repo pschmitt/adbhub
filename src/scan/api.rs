@@ -36,10 +36,6 @@ impl Overview {
             new: 0,
         }
     }
-
-    pub fn host(&self, name: &str) -> Option<&HostView> {
-        self.hosts.iter().find(|h| h.host == name)
-    }
 }
 
 /// The `result` event of `POST /api/scan` (and the body of the node socket's answer).

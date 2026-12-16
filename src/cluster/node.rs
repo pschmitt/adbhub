@@ -280,7 +280,6 @@ impl Shared {
         }
     }
 
-    #[allow(dead_code)] // used by the periodic scan
     /// Tell the hub the result of a scan this node ran on its own.
     pub async fn report_scan(&self, reply: &ScanReply) {
         if let Ok(json) = serde_json::to_string(reply) {

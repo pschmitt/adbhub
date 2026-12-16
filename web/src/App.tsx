@@ -30,7 +30,7 @@ import {
 import { loadStatsForNerds, saveStatsForNerds } from "./components/StatsForNerds";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { ShellPane } from "./components/ShellPane";
-import { withToast } from "./toast";
+import { toast, withToast } from "./toast";
 import { promptInstall, useInstallable } from "./install";
 
 interface DeviceCommandView {
@@ -826,6 +826,13 @@ export function App() {
           const list = msg.devices as DeviceView[];
           setDevices(list);
           setSelectedId((prev) => prev ?? list.find((d) => d.online)?.id ?? list[0]?.id ?? null);
+        } else if (msg.type === "scan") {
+          // A background scan found devices nobody has seen yet.
+          setScanNew(msg.new as number);
+          const found = (msg.found ?? []) as { host: string; title: string; ip: string }[];
+          for (const f of found.slice(0, 3)) {
+            toast(`New ADB device on ${f.host}: ${f.title} (${f.ip})`, "info");
+          }
         }
       };
       ws.onclose = () => {
@@ -853,6 +860,11 @@ export function App() {
       document.removeEventListener("visibilitychange", kick);
       ws?.close();
     };
+  }, []);
+
+  // A notification opens /?scan=1: show the scan dialog.
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("scan") === "1") setShowScan(true);
   }, []);
 
   // The badge of the scan entry: how many new devices the scans found.

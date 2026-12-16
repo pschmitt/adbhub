@@ -69,6 +69,10 @@ pub struct ScanConfig {
     pub subnets: Vec<String>,
     /// TCP ports probed for the ADB handshake.
     pub ports: Vec<u16>,
+    /// How often to scan in the background (`30m`, `1h`, `1d12h`; `off` or `0`
+    /// disables it). Unset: every hour on the hub, never on a cluster node (a node
+    /// still scans on demand, and scans in the background when this is set).
+    pub interval: Option<String>,
 }
 
 impl Default for ScanConfig {
@@ -77,6 +81,7 @@ impl Default for ScanConfig {
             enable: true,
             subnets: Vec::new(),
             ports: vec![5555],
+            interval: None,
         }
     }
 }

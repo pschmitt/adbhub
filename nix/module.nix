@@ -301,6 +301,12 @@ let
         }
       ) enabledDevices;
     }
+    // {
+      scan = {
+        inherit (cfg.scan) enable subnets ports;
+      }
+      // lib.optionalAttrs (cfg.scan.interval != null) { inherit (cfg.scan) interval; };
+    }
     // lib.optionalAttrs (cfg.proxyListen != null) { proxy_listen = cfg.proxyListen; }
     // lib.optionalAttrs (cfg.authorizedKeysFile != null) {
       authorized_keys_file = cfg.authorizedKeysFile;
@@ -523,6 +529,43 @@ in
       };
     };
 
+    scan = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Allow scanning this host's networks for ADB devices (see docs/scan.md).";
+      };
+
+      subnets = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [ "192.168.7.0/24" ];
+        description = ''
+          Subnets (IPv4 CIDR, at most a /22 each) probed in addition to the ones of this
+          host's network interfaces. VPN, container and bridge interfaces are skipped.
+        '';
+      };
+
+      ports = mkOption {
+        type = types.listOf types.port;
+        default = [ 5555 ];
+        description = "TCP ports probed for the ADB handshake.";
+      };
+
+      interval = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "30m";
+        description = ''
+          How often to scan in the background (`30m`, `1h`, `1d12h`; `off` or `0` disables
+          it). Null: every hour on the hub, never on a cluster node (a node still scans on
+          demand, and scans in the background when this is set on it). Only devices that are
+          new (not known, not dismissed) are surfaced: a badge, a toast and a Web Push for
+          browsers that opted in.
+        '';
+      };
+    };
+
     web.enable = mkOption {
       type = types.bool;
       default = true;
@@ -711,6 +754,8 @@ in
               pkgs.avahi
               pkgs.bash
               pkgs.coreutils
+              # The network scan lists this host's interfaces with `ip`.
+              pkgs.iproute2
             ]
             ++ cfg.extraPackages;
             serviceConfig = {

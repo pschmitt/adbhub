@@ -5,12 +5,14 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
+use serde::Serialize;
+use tokio::sync::{broadcast, mpsc};
 
 use super::api::{HostView, Outcome, Overview, valid_target};
 use super::scanner::{Progress, ScanOpts, ScanReply};
 use super::service::ScanService;
-use super::store::Row;
-use crate::adb::{DeviceRegistry, DeviceView};
+use super::store::Status;
+use crate::adb::DeviceRegistry;
 use crate::cluster::hub::HubCtx;
 
 /// A host a scan runs on.
@@ -21,7 +23,35 @@ pub enum Host {
     Node(String),
 }
 
+/// A device a background scan found that nobody has seen yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NewDevice {
+    pub host: String,
+    pub target: String,
+    /// Model or name, for a message.
+    pub title: String,
+    pub ip: String,
+}
+
+/// What a scan surfaces: the devices that are new, and how many are new in all.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScanNotice {
+    pub found: Vec<NewDevice>,
+    pub new: usize,
+}
+
+impl NewDevice {
+    /// "New ADB device on gk4: Pixel 4a (192.168.1.9)".
+    pub fn text(&self) -> String {
+        format!(
+            "New ADB device on {}: {} ({})",
+            self.host, self.title, self.ip
+        )
+    }
+}
+
 pub struct ScanHub {
+    events: broadcast::Sender<ScanNotice>,
     svc: Arc<ScanService>,
     ctx: Option<Arc<HubCtx>>,
     registry: Arc<DeviceRegistry>,
@@ -52,6 +82,7 @@ impl ScanHub {
         registry: Arc<DeviceRegistry>,
     ) -> Arc<Self> {
         Arc::new(Self {
+            events: broadcast::channel(16).0,
             svc,
             ctx,
             registry,
@@ -61,6 +92,59 @@ impl ScanHub {
 
     pub fn service(&self) -> &Arc<ScanService> {
         &self.svc
+    }
+
+    /// Notices of new devices that background scans found.
+    pub fn subscribe(&self) -> broadcast::Receiver<ScanNotice> {
+        self.events.subscribe()
+    }
+
+    /// Mark the new results of `name` as seen; a background scan also tells
+    /// subscribers about them (once per host and target).
+    async fn surface(&self, name: &str, manual: bool) {
+        let devices = self.registry.snapshot().await;
+        let (found, new) = self.svc.with_store(|s| {
+            let mut found = Vec::new();
+            for row in s.rows(name, &devices) {
+                let target = row.entry.found.target();
+                if row.status == Status::New && s.announce(name, &target) {
+                    found.push(NewDevice {
+                        host: name.to_owned(),
+                        title: row.entry.found.title(),
+                        ip: row.entry.found.ip.clone(),
+                        target,
+                    });
+                }
+            }
+            (found, s.new_count(&devices))
+        });
+        if !manual && !found.is_empty() {
+            let _ = self.events.send(ScanNotice { found, new });
+        }
+    }
+
+    /// Take what a node's own scan found: keep it and surface the new devices.
+    pub async fn node_report(&self, node: &str, json: &str) {
+        match serde_json::from_str::<ScanReply>(json) {
+            Ok(reply) if reply.error.is_none() => {
+                self.svc.record(node, reply.found);
+                self.surface(node, false).await;
+            }
+            Ok(reply) => tracing::warn!(%node, "node scan failed: {:?}", reply.error),
+            Err(err) => tracing::warn!(%node, "unreadable scan report: {err}"),
+        }
+    }
+
+    /// Feed the node reports of the cluster listener into [`Self::node_report`].
+    pub fn spawn_node_reports(self: &Arc<Self>, ctx: &HubCtx) {
+        let (tx, mut rx) = mpsc::unbounded_channel::<(String, String)>();
+        ctx.set_scan_reports(tx);
+        let hub = self.clone();
+        tokio::spawn(async move {
+            while let Some((node, json)) = rx.recv().await {
+                hub.node_report(&node, &json).await;
+            }
+        });
     }
 
     /// The host a request names: nothing, `local` or the hub's hostname mean the hub.
@@ -134,8 +218,9 @@ impl ScanHub {
         manual: bool,
         progress: &(dyn Fn(Progress) + Send + Sync),
     ) -> Result<ScanReply> {
-        match host {
-            Host::Local => self.svc.run_local(opts, manual, progress).await,
+        let name = self.name(host);
+        let reply = match host {
+            Host::Local => self.svc.run_local(opts, manual, progress).await?,
             Host::Node(node) => {
                 let ctx = self
                     .ctx
@@ -167,9 +252,11 @@ impl ScanHub {
                     bail!("{node}: {err}");
                 }
                 self.svc.record(node, reply.found.clone());
-                Ok(reply)
+                reply
             }
-        }
+        };
+        self.surface(&name, manual).await;
+        Ok(reply)
     }
 
     /// Dismiss (or, with `undo`, restore) a result; false when nothing changed.
@@ -204,15 +291,69 @@ impl ScanHub {
         let _ = self.registry.refresh_once().await;
         Ok(msg)
     }
+}
 
-    /// The devices, for callers that classify results themselves.
-    pub async fn devices(&self) -> Vec<DeviceView> {
-        self.registry.snapshot().await
-    }
+/// The reserved push "device" browsers subscribe to for new-device notices.
+pub const PUSH_DEVICE: &str = "@scan";
 
-    pub fn rows_of(&self, host: &Host, devices: &[DeviceView]) -> Vec<Row> {
-        self.svc.snapshot().rows(&self.name(host), devices)
+/// The most notices pushed for one scan; the rest is summed up in one more.
+const MAX_PUSHES: usize = 3;
+
+/// The push payloads of a notice (title, body and tag, opening the scan dialog).
+pub fn push_payloads(notice: &ScanNotice) -> Vec<serde_json::Value> {
+    let payload = |title: &str, body: String, tag: String| {
+        serde_json::json!({
+            "title": title,
+            "body": body,
+            "tag": tag,
+            "icon": "/icon.svg",
+            "url": "/?scan=1",
+        })
+    };
+    let mut out: Vec<_> = notice
+        .found
+        .iter()
+        .take(MAX_PUSHES)
+        .map(|d| {
+            payload(
+                "adbhub",
+                d.text(),
+                format!("{PUSH_DEVICE}/{}/{}", d.host, d.target),
+            )
+        })
+        .collect();
+    if notice.found.len() > MAX_PUSHES {
+        out.push(payload(
+            "adbhub",
+            format!("{} more new ADB devices", notice.found.len() - MAX_PUSHES),
+            format!("{PUSH_DEVICE}/more"),
+        ));
     }
+    out
+}
+
+/// Push every notice to the browsers that subscribed to new devices.
+pub fn spawn_push(hub: &Arc<ScanHub>, push: Arc<crate::push::Push>) {
+    let mut rx = hub.subscribe();
+    tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(notice) => {
+                    for payload in push_payloads(&notice) {
+                        push.notify(&crate::push::Message {
+                            device: PUSH_DEVICE.to_owned(),
+                            package: "scan".to_owned(),
+                            app_payload: payload.clone(),
+                            hub_payload: payload,
+                        })
+                        .await;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            }
+        }
+    });
 }
 
 /// The adb server answers `OKAY` even when it could not connect: read its message.
@@ -231,6 +372,40 @@ pub fn connect_outcome(message: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn device(n: u8) -> NewDevice {
+        NewDevice {
+            host: "gk4".into(),
+            target: format!("10.0.0.{n}:5555"),
+            title: "Pixel 4a".into(),
+            ip: format!("10.0.0.{n}"),
+        }
+    }
+
+    #[test]
+    fn a_notice_reads_like_the_message() {
+        assert_eq!(
+            device(2).text(),
+            "New ADB device on gk4: Pixel 4a (10.0.0.2)"
+        );
+    }
+
+    #[test]
+    fn pushes_are_capped_and_open_the_scan_dialog() {
+        let one = push_payloads(&ScanNotice {
+            found: vec![device(2)],
+            new: 1,
+        });
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0]["body"], "New ADB device on gk4: Pixel 4a (10.0.0.2)");
+        assert_eq!(one[0]["url"], "/?scan=1");
+        let many = push_payloads(&ScanNotice {
+            found: (2..8).map(device).collect(),
+            new: 6,
+        });
+        assert_eq!(many.len(), 4);
+        assert_eq!(many[3]["body"], "3 more new ADB devices");
+    }
 
     #[test]
     fn connect_messages_are_read() {
