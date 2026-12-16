@@ -176,7 +176,9 @@ pub fn spawn(adb: AdbClient, serial: String) -> Watcher {
 }
 
 async fn watch(adb: &AdbClient, serial: &str, tx: &mpsc::UnboundedSender<Update>) -> Result<()> {
+    debug!(%serial, "vibration watcher: checking the jar");
     ensure_jar(adb, serial).await?;
+    debug!(%serial, "vibration watcher: jar in place, starting it");
     let mut shell = adb
         .open_device_service(
             serial,
@@ -203,15 +205,18 @@ async fn watch(adb: &AdbClient, serial: &str, tx: &mpsc::UnboundedSender<Update>
             }
             let text = String::from_utf8_lossy(&line).into_owned();
             line.clear();
+            debug!(%serial, line = %text.trim(), "vibration watcher output");
             let Some(update) = update_for(&mut pairer, &text) else {
                 continue;
             };
+            debug!(%serial, ?update, "vibration update");
             said_why |= matches!(update, Update::Unavailable(_));
             if tx.send(update).is_err() {
                 return Ok(());
             }
         }
     }
+    info!(%serial, said_why, "vibration watcher stopped: the device closed the stream");
     if !said_why {
         let _ = tx.send(Update::Unavailable(EXITED.to_owned()));
     }
@@ -252,7 +257,9 @@ pub async fn run(session: &Session, id: &str, json: bool, st: &Style) -> Result<
     if !json {
         eprintln!("watching the vibrations of {id} (Ctrl-C stops)");
     }
-    let mut out = std::io::stdout().lock();
+    // Never hold the stdout lock across an await: the log subscriber writes to
+    // stdout too, so the watcher task would block on it forever.
+    let mut out = std::io::stdout();
     while let Some(update) = watcher.rx.recv().await {
         let now = chrono::Local::now();
         let line = match update {
@@ -355,6 +362,61 @@ mod tests {
         assert_eq!(&JAR[..2], b"PK");
         assert!(JAR.windows(11).any(|w| w == b"classes.dex"));
         assert_eq!(jar_sha256().len(), 64);
+    }
+
+    /// A fake adb server: every connection reads `host:transport:..` and a
+    /// `shell:` request; the sha256sum query gets the jar's hash, the watcher
+    /// start gets `lines` and then the connection closes.
+    async fn fake_adb(lines: &'static str) -> String {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    for _ in 0..2 {
+                        let mut len = [0u8; 4];
+                        sock.read_exact(&mut len).await.unwrap();
+                        let n =
+                            usize::from_str_radix(std::str::from_utf8(&len).unwrap(), 16).unwrap();
+                        let mut req = vec![0u8; n];
+                        sock.read_exact(&mut req).await.unwrap();
+                        sock.write_all(b"OKAY").await.unwrap();
+                        let req = String::from_utf8(req).unwrap();
+                        if req.contains("sha256sum") {
+                            let reply = format!("{}  {REMOTE_JAR}\n", jar_sha256());
+                            sock.write_all(reply.as_bytes()).await.unwrap();
+                            return;
+                        }
+                    }
+                    sock.write_all(lines.as_bytes()).await.unwrap();
+                });
+            }
+        });
+        addr
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_watcher_turns_the_adb_stream_into_updates() {
+        let addr = fake_adb("# ready 1\n1 10 0 0\n1 20 0 1\n1 70 0 0\n").await;
+        let mut w = spawn(AdbClient::new(addr), "dev".into());
+        let mut got = Vec::new();
+        while let Ok(Some(u)) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), w.rx.recv()).await
+        {
+            got.push(u);
+        }
+        assert_eq!(
+            got,
+            vec![
+                Update::Event(Event::On),
+                Update::Event(Event::Off { ms: 50 }),
+                Update::Unavailable(EXITED.into()),
+            ]
+        );
     }
 
     #[test]

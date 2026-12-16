@@ -1,6 +1,6 @@
 import { createPortal } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { vibrate } from "../vibration";
+import { forwardVibration, vibrate } from "../vibration";
 import { AudioPlayer, AudioStatus, audioUnsupported, clampVolume, loadVolume, saveVolume } from "../audio";
 import { isLite, noteStreamStall, policy, useConnection, useLite } from "../connection";
 import { createDecoder, VideoMeta, VideoSink } from "../scrcpy";
@@ -755,7 +755,7 @@ export function ScrcpyViewer({
           }
         } else if (msg.type === "vibrate") {
           // Another window is the target when none of these arrive here.
-          if (!vibrate(Boolean(msg.on)) && msg.on && !vibrationRefused) {
+          if (!forwardVibration(Boolean(msg.on)) && msg.on && !vibrationRefused) {
             vibrationRefused = true;
             toast("Vibration needs a tap on this page first", "info", "screen");
           }

@@ -81,14 +81,22 @@ fn plan(running: Option<&ScrcpyOptions>, wanted: &ScrcpyOptions, restart: bool) 
     }
 }
 
+/// How long to wait before restarting a watcher the device closed.
+const VIBRATION_RESTART_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Hands a watcher update to the viewers.
 fn apply_vibration(fanout: &Fanout, update: vibration::Update) {
     match update {
         vibration::Update::Event(vibration::Event::On) => {
-            fanout.vibrate(true, None);
+            let sent = fanout.vibrate(true, None);
+            debug!(sent, "device vibrates: forwarded to the target viewer");
         }
         vibration::Update::Event(vibration::Event::Off { ms }) => {
-            fanout.vibrate(false, Some(ms));
+            let sent = fanout.vibrate(false, Some(ms));
+            debug!(
+                sent,
+                ms, "device stopped vibrating: forwarded to the target viewer"
+            );
         }
         vibration::Update::Unavailable(reason) => {
             fanout.vibration_unavailable(format!("vibration unavailable: {reason}"));
@@ -144,10 +152,24 @@ impl StreamSlot {
                         return;
                     }
                 };
-                let mut watcher =
-                    vibration::spawn(state.registry.adb_for(&dev).clone(), dev.serial.clone());
-                while let Some(update) = watcher.rx.recv().await {
-                    apply_vibration(&fanout, update);
+                // The device closing the stream (adb reconnect, Wi-Fi blip) is no
+                // reason to stay deaf until every viewer has left: start again.
+                loop {
+                    let mut watcher =
+                        vibration::spawn(state.registry.adb_for(&dev).clone(), dev.serial.clone());
+                    let mut ended = false;
+                    while let Some(update) = watcher.rx.recv().await {
+                        if update == vibration::Update::Unavailable(vibration::EXITED.to_owned()) {
+                            ended = true;
+                            continue;
+                        }
+                        apply_vibration(&fanout, update);
+                    }
+                    if !ended {
+                        break;
+                    }
+                    info!(%id, "vibration watcher ended: restarting it");
+                    tokio::time::sleep(VIBRATION_RESTART_DELAY).await;
                 }
             })
         });

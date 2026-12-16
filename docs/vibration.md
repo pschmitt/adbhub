@@ -59,7 +59,9 @@ runs it with `app_process`, like scrcpy-server. It registers a vibrator state
 listener per vibrator (the shell user holds `ACCESS_VIBRATOR_STATE`) and prints
 one line per change. Closing the shell stream, which happens when the last
 viewer with Vibration on leaves, stops it (it also exits at the end of its
-stdin). The hub keeps one watcher per device, however many viewers.
+stdin). The hub keeps one watcher per device, however many viewers. When the device
+ends the stream on its own (adb reconnect, a Wi-Fi blip) the hub starts it again
+after 3 s without telling the viewers.
 
 The jar is committed as `helper/vibwatch.jar`, built reproducibly by
 `nix/vibwatch.nix` (javac and d8 from the Android SDK build-tools) and embedded
@@ -83,7 +85,10 @@ on, and whenever it changes). Server to page:
 - `{"type":"vibrate","on":true}` when the device starts vibrating,
   `{"type":"vibrate","on":false,"ms":120}` when it stops (`ms`: how long it
   lasted). Sent at once, never batched, to the target window only. The page
-  maps `on` to `navigator.vibrate(5000)` and `off` to `navigator.vibrate(0)`.
+  maps `on` to `navigator.vibrate(5000)` and `off` to `navigator.vibrate(0)`,
+  but never stops sooner than 40 ms after the start: an app's haptic tick
+  lasts 10 to 20 ms and a cancel that follows that fast may make the browser skip
+  the buzz.
 - `{"type":"vibration_target","target":true|false}` to a window that asked for
   vibrations, whenever it becomes or stops being the target. A page stops
   vibrating on `false`.
@@ -93,7 +98,8 @@ on, and whenever it changes). Server to page:
 ## CLI and TUI
 
 `adbhub vibrations <device> [--json] [--yes]` prints the device's vibrations
-until interrupted, for debugging the feature without a browser:
+until interrupted (`RUST_LOG=adbhub=debug` logs every line the device sends and
+every update, to stderr), for debugging the feature without a browser:
 
 ```text
 12:34:56.789 on
