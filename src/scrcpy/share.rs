@@ -366,8 +366,14 @@ impl Fanout {
     }
 
     /// The video size changed (a rotation or resize).
+    /// The device's stream description. scrcpy 5 repeats it with every
+    /// keyframe request (`RESET_VIDEO`); viewers only hear about a change,
+    /// since each `meta` makes a page rebuild its decoder.
     pub fn set_meta(&self, meta: VideoMeta) {
         let mut g = self.lock();
+        if g.meta.as_ref() == Some(&meta) {
+            return;
+        }
         g.meta = Some(meta.clone());
         g.text_all(json_text(json!({ "type": "meta", "meta": meta })));
     }
@@ -642,6 +648,25 @@ mod tests {
         let got = drain(&mut a);
         assert_eq!(types(&got)[0], "meta");
         assert_eq!(videos(&got), vec![config(b"sps"), key(0), delta(1)]);
+    }
+
+    #[test]
+    fn an_unchanged_meta_is_not_repeated() {
+        // scrcpy 5 sends the stream description again after every RESET_VIDEO;
+        // a repeated meta made pages rebuild their decoder and stay black.
+        let f = Fanout::default();
+        f.begin_session(meta(), false);
+        let mut a = f.join(true, false);
+        drain(&mut a);
+        f.set_meta(meta());
+        assert!(types(&drain(&mut a)).iter().all(|t| t != "meta"));
+        let rotated = VideoMeta {
+            width: 200,
+            height: 100,
+            ..meta()
+        };
+        f.set_meta(rotated);
+        assert_eq!(types(&drain(&mut a)), vec!["meta"]);
     }
 
     #[test]

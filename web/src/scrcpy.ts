@@ -135,6 +135,8 @@ export class ScrcpyDecoder {
   private nerd = emptyNerdStats("WebCodecs");
   /** Arrival time of chunks in the decoder, by timestamp. */
   private arrivals = new Map<number, number>();
+  /** The stream the decoder was set up for (codec and size). */
+  private meta: VideoMeta | null = null;
 
   constructor(canvas: HTMLCanvasElement, onError?: (msg: string) => void) {
     this.canvas = canvas;
@@ -145,6 +147,21 @@ export class ScrcpyDecoder {
   }
 
   configure(meta: VideoMeta) {
+    // The same stream again (a viewer joined, a keyframe was requested): keep
+    // the decoder. Resetting it here used to wait for SPS/PPS that the hub
+    // had already sent, and the picture stayed black.
+    const prev = this.meta;
+    this.meta = { ...meta };
+    if (
+      prev &&
+      prev.codec === meta.codec &&
+      prev.width === meta.width &&
+      prev.height === meta.height &&
+      this.decoder &&
+      this.decoder.state !== "closed"
+    ) {
+      return;
+    }
     this.canvas.width = meta.width;
     this.canvas.height = meta.height;
     this.hasKeyframe = false;
@@ -160,6 +177,9 @@ export class ScrcpyDecoder {
     }
 
     this.createDecoder();
+    // SPS/PPS seen before this (re)configuration still describe the stream
+    // until the device sends new ones (handled in feedPacket).
+    void this.configureFromSpsPps();
   }
 
   private createDecoder() {
@@ -223,6 +243,8 @@ export class ScrcpyDecoder {
       return;
     }
     this.configuring = true;
+    const spsUsed = this.sps;
+    const ppsUsed = this.pps;
     const exact = buildAvcC(this.sps, this.pps);
     // Older Qualcomm encoders (e.g. Snapdragon 660 / Mi Pad 4) emit Baseline with compat=0x80
     // (avc1.428032), which Firefox's WebCodecs rejects; Constrained Baseline (0x42 0xe0)
@@ -340,6 +362,15 @@ export class ScrcpyDecoder {
       this.onError?.(`Browser does not support H.264 codec ${exact.codec}`);
     } finally {
       this.configuring = false;
+      // New SPS/PPS arrived while this was being set up: redo it with those.
+      if (this.sps !== spsUsed || this.pps !== ppsUsed) {
+        if (this.configured) {
+          this.configured = false;
+          this.hasKeyframe = false;
+          this.createDecoder();
+        }
+        void this.configureFromSpsPps();
+      }
     }
   }
 
@@ -437,19 +468,34 @@ export class ScrcpyDecoder {
     const mediaNalus: Uint8Array[] = [];
     let updatedParams = false;
 
+    let changedParams = false;
     for (const n of nalus) {
       const naluType = n[0] & 0x1f;
       if (naluType === 7) {
-        this.sps = new Uint8Array(n);
+        if (!this.sps || !sameBytes(this.sps, n)) {
+          changedParams = true;
+          this.sps = new Uint8Array(n);
+        }
         updatedParams = true;
       } else if (naluType === 8) {
-        this.pps = new Uint8Array(n);
+        if (!this.pps || !sameBytes(this.pps, n)) {
+          changedParams = true;
+          this.pps = new Uint8Array(n);
+        }
         updatedParams = true;
       } else {
         mediaNalus.push(n);
       }
     }
 
+    if (changedParams && (this.configured || this.configuring)) {
+      // New parameters (rotation, encoder restart) for a decoder set up with
+      // the old ones: start over with these.
+      this.configured = false;
+      this.hasKeyframe = false;
+      this.pending = [];
+      this.createDecoder();
+    }
     if (updatedParams && this.sps && this.pps && !this.configured) {
       void this.configureFromSpsPps();
     }
@@ -570,4 +616,10 @@ export function createDecoder(canvas: HTMLCanvasElement, onError?: (msg: string)
   const forceMse = new URLSearchParams(window.location.search).get("decoder") === "mse";
   if ("VideoDecoder" in window && !forceMse) return new ScrcpyDecoder(canvas, onError);
   return new MseDecoder(canvas, onError);
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
 }

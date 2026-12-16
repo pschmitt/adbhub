@@ -59,7 +59,7 @@ impl ScrcpyOptions {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VideoMeta {
     pub device_name: String,
     pub codec: String,
