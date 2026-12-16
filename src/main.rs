@@ -191,7 +191,7 @@ enum Commands {
         #[arg(last = true, value_hint = ValueHint::CommandWithArguments)]
         command: Vec<String>,
     },
-    /// Press device keys by name (home, back, recents, power, volume-up, mute, ...).
+    /// Press device keys by name (home, back, power, volume-up, mute, ...).
     Key {
         #[arg(add = ArgValueCompleter::new(complete::device))]
         device: String,

@@ -68,7 +68,7 @@ pub struct MenuItem {
 }
 
 /// The actions the menu offers a device: everything for an online one (a TV
-/// gets select instead of recent apps), connect and copy for an offline one.
+/// also gets select), connect and copy for an offline one.
 pub fn menu_items(d: &DeviceView) -> Vec<MenuItem> {
     let item = |hotkey, label, action, gap| MenuItem {
         hotkey,
@@ -85,8 +85,6 @@ pub fn menu_items(d: &DeviceView) -> Vec<MenuItem> {
         out.push(item('b', "Back", press("back"), false));
         if d.form_factor == "tv" {
             out.push(item('o', "Select (d-pad centre)", press("select"), false));
-        } else {
-            out.push(item('r', "Recent apps", press("recents"), false));
         }
         out.push(item('p', "Power button", press("power"), false));
         out.push(item('+', "Volume up", press("volume-up"), true));
@@ -828,10 +826,10 @@ fn draw_help(f: &mut Frame<'_>, th: &Theme) {
     const PANE: &[(&str, &str)] = &[
         ("^] F12", "back to the list"),
         ("Esc Esc", "back (screen, shell)"),
-        ("Alt+H B S", "home, back, recents"),
+        ("Alt+H B", "home, back"),
         ("Alt+P M", "power, mute"),
         ("Alt+↑ ↓", "volume up, down"),
-        ("F1-F7", "home back apps power vol+ vol- mute"),
+        ("F1 F2 F4-F7", "home back power vol+ vol- mute"),
     ];
     let area = f.area();
     let rect = layout::popup(area, 52, (KEYS.len() + PANE.len() + 4) as u16);
@@ -1576,7 +1574,6 @@ mod tests {
             "Screen off",
             "Home",
             "Back",
-            "Recent apps",
             "Power button",
             "Volume up",
             "Volume down",
@@ -1586,6 +1583,7 @@ mod tests {
         ] {
             assert!(l.contains(&want), "{want} in {l:?}");
         }
+        assert!(!l.contains(&"Select (d-pad centre)"));
         assert!(!l.contains(&"Unlock"), "no PIN, no unlock");
         let mut unlockable = phone.clone();
         unlockable.can_unlock = true;
@@ -1594,7 +1592,6 @@ mod tests {
         tv.form_factor = "tv".into();
         let l = labels(&tv);
         assert!(l.contains(&"Select (d-pad centre)") && l.contains(&"Power button"));
-        assert!(!l.contains(&"Recent apps"));
         // Hotkeys are unique within a menu.
         for d in [phone, &unlockable, &tv] {
             let items = menu_items(d);

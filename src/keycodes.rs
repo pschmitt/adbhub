@@ -28,7 +28,6 @@ const fn key(name: &'static str, code: u16, help: &'static str, wakes: bool) -> 
 pub const KEYS: &[Key] = &[
     key("home", 3, "Home button", false),
     key("back", 4, "Back button", false),
-    key("recents", 187, "Recent apps (app switch)", false),
     key("power", 26, "Power button (wakes or locks)", true),
     key("wake", 224, "Turn the screen on", true),
     key("sleep", 223, "Turn the screen off", false),
@@ -52,12 +51,11 @@ pub const KEYS: &[Key] = &[
 ];
 
 /// The key called `name`: case-insensitive, `_` and `-` alike, with the usual
-/// aliases (`app-switch`, `vol-up`, `KEYCODE_HOME`).
+/// aliases (`vol-up`, `KEYCODE_HOME`).
 pub fn find(name: &str) -> Option<Key> {
     let n = name.trim().to_ascii_lowercase().replace('_', "-");
     let n = n.strip_prefix("keycode-").unwrap_or(&n);
     let n = match n {
-        "app-switch" | "recent" | "apps" | "overview" => "recents",
         "wakeup" | "screen-on" => "wake",
         "screen-off" => "sleep",
         "vol-up" | "volume-up" | "volup" => "volume-up",
@@ -117,7 +115,6 @@ mod tests {
         let code = |n: &str| find(n).unwrap().code;
         assert_eq!(code("home"), 3);
         assert_eq!(code("back"), 4);
-        assert_eq!(code("recents"), 187);
         assert_eq!(code("power"), 26);
         assert_eq!(code("wake"), 224);
         assert_eq!(code("sleep"), 223);
@@ -132,7 +129,6 @@ mod tests {
         for (alias, name) in [
             ("HOME", "home"),
             ("KEYCODE_HOME", "home"),
-            ("app_switch", "recents"),
             ("vol-up", "volume-up"),
             ("Volume_Down", "volume-down"),
             ("KEYCODE_VOLUME_MUTE", "mute"),

@@ -7,7 +7,7 @@ The same device actions are reachable from the web UI, the TUI and the CLI.
 | Screen on | Screen on (`wake`) | `w` | `adbhub screen DEVICE on` |
 | Screen off | Screen off (`sleep`) | `x` | `adbhub screen DEVICE off` |
 | Home, Back | Home, Back | `h`, `b` | `adbhub key DEVICE home back` |
-| Recent apps (TV: select) | Recent apps (Select) | `r` (`o`) | `recents` (`select`) |
+| Select (TV) | Select | `o` | `select` |
 | Power button | Power button | `p` | `power` |
 | Volume up, down, mute | Volume up/down, Mute / unmute | `+`, `-`, `m` | `volume-up`, `volume-down`, `mute` |
 | Unlock (needs a configured PIN) | Unlock | `u` | web and TUI only (needs the hub) |
@@ -28,9 +28,9 @@ at once, as the power button does; there is no lock key event), and **Disconnect
 this host's adb server (so it works on a node too). The names, which complete with
 descriptions (the device names complete from the hub):
 
-`home` `back` `recents` `power` `wake` `sleep` `volume-up` `volume-down` `mute`
+`home` `back` `power` `wake` `sleep` `volume-up` `volume-down` `mute`
 `notifications` `menu` `up` `down` `left` `right` `select` `enter` `play-pause`
-`next` `previous`. Case and `_` or `-` do not matter; `KEYCODE_HOME`, `app-switch`,
+`next` `previous`. Case and `_` or `-` do not matter; `KEYCODE_HOME`,
 `vol-up` and similar aliases work. `adbhub screen DEVICE on|off` sends `wake` or
 `sleep`; both are idempotent, unlike the power button.
 
@@ -60,7 +60,6 @@ microphone key (`KEYCODE_MUTE`, 91).
   | --- | --- |
   | `Alt+H` | Home |
   | `Alt+B` | Back |
-  | `Alt+S` | Recent apps |
   | `Alt+P` | Power |
   | `Alt+M` | Mute / unmute |
   | `Alt+↑` / `Alt+↓` | Device volume up / down |
@@ -68,7 +67,7 @@ microphone key (`KEYCODE_MUTE`, 91).
   | `Alt+Shift+S` | Screenshot (the page's, also with the stream focused) |
   | `Alt+Shift+O` | Stream settings dialog (picture, sound, device, lite mode) |
   | middle click | Home |
-  | mouse "back" / "forward" button | Back / Recent apps |
+  | mouse "back" button | Back (the "forward" button does nothing) |
 
   The mouse buttons no longer navigate the browser's history over the stream.
   Right-click keeps opening the stream's own menu, which lists these shortcuts.
@@ -82,8 +81,8 @@ and *Unlock* on `confirm.unlock`, ask `y` or `n` first; Home, Back and the volum
 not. Unlock needs the hub's API, so it is not available on a node's socket.
 
 In the **Screen** pane (also over the scrcpy video) these keys go to the device
-instead of being typed: `Alt+H` home, `Alt+B` back, `Alt+S` recent apps, `Alt+P`
-power, `Alt+M` mute, `Alt+↑` / `Alt+↓` volume, and `F1`...`F7` (home, back, recents,
-power, volume up, volume down, mute); `Ctrl+H`, `Ctrl+B`, `Ctrl+S` and `Ctrl+P` keep
+instead of being typed: `Alt+H` home, `Alt+B` back, `Alt+P`
+power, `Alt+M` mute, `Alt+↑` / `Alt+↓` volume, and `F1`, `F2` and `F4`...`F7` (home, back,
+power, volume up, volume down, mute); `Ctrl+H`, `Ctrl+B` and `Ctrl+P` keep
 working on the screencap picture (`Ctrl+M` is `Enter` in a terminal, so mute is
 `Alt+M` or `F7`). `Alt+Shift+Q` still quits first.

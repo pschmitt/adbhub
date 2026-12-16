@@ -89,13 +89,12 @@ impl Input {
 pub const KEY_HOME: u16 = 3;
 pub const KEY_BACK: u16 = 4;
 pub const KEY_POWER: u16 = 26;
-pub const KEY_APP_SWITCH: u16 = 187;
 pub const KEY_VOLUME_UP: u16 = 24;
 pub const KEY_VOLUME_DOWN: u16 = 25;
 pub const KEY_MUTE: u16 = 164;
 
 /// The device shortcuts of the focused screen pane, which scrcpy's Alt convention
-/// and the function keys share: Alt+H home, Alt+B back, Alt+S app switch, Alt+P
+/// and the function keys share: Alt+H home, Alt+B back, Alt+P
 /// power, Alt+M mute, Alt+Up and Alt+Down volume, and F7 mute (Ctrl+M is Enter in
 /// a terminal). They work over the video too, so the pane never types them into
 /// the device. Alt+Shift+letter is left alone (Alt+Shift+Q quits).
@@ -105,7 +104,6 @@ pub fn shortcut(key: KeyEvent) -> Option<Input> {
         return match key.code {
             KeyCode::Char('h') => Some(Input::Key(KEY_HOME)),
             KeyCode::Char('b') => Some(Input::Key(KEY_BACK)),
-            KeyCode::Char('s') => Some(Input::Key(KEY_APP_SWITCH)),
             KeyCode::Char('p') => Some(Input::Key(KEY_POWER)),
             KeyCode::Char('m') => Some(Input::Key(KEY_MUTE)),
             KeyCode::Up => Some(Input::Key(KEY_VOLUME_UP)),
@@ -120,8 +118,8 @@ pub fn shortcut(key: KeyEvent) -> Option<Input> {
 }
 
 /// A key pressed on the focused screen pane: Android key codes for special keys, text
-/// for printable ones. Ctrl+H home, Ctrl+B back, Ctrl+S app switch, Ctrl+P power,
-/// F1 home, F2 back, F3 app switch, F4 power, F5 and F6 volume up and down, F7 mute
+/// for printable ones. Ctrl+H home, Ctrl+B back, Ctrl+P power,
+/// F1 home, F2 back, F4 power, F5 and F6 volume up and down, F7 mute
 /// (and the Alt shortcuts of [`shortcut`]).
 pub fn key_input(key: KeyEvent) -> Option<Input> {
     if let Some(input) = shortcut(key) {
@@ -132,7 +130,6 @@ pub fn key_input(key: KeyEvent) -> Option<Input> {
         KeyCode::Char(c) if ctrl => match c.to_ascii_lowercase() {
             'h' => Input::Key(KEY_HOME),
             'b' => Input::Key(KEY_BACK),
-            's' => Input::Key(KEY_APP_SWITCH),
             'p' => Input::Key(KEY_POWER),
             _ => return None,
         },
@@ -152,7 +149,6 @@ pub fn key_input(key: KeyEvent) -> Option<Input> {
         KeyCode::End => Input::Key(123),
         KeyCode::F(1) => Input::Key(KEY_HOME),
         KeyCode::F(2) => Input::Key(KEY_BACK),
-        KeyCode::F(3) => Input::Key(KEY_APP_SWITCH),
         KeyCode::F(4) => Input::Key(KEY_POWER),
         KeyCode::F(5) => Input::Key(KEY_VOLUME_UP),
         KeyCode::F(6) => Input::Key(KEY_VOLUME_DOWN),
@@ -353,10 +349,7 @@ mod tests {
             key_input(key(KeyCode::Char('b'), c)),
             Some(Input::Key(KEY_BACK))
         );
-        assert_eq!(
-            key_input(key(KeyCode::Char('s'), c)),
-            Some(Input::Key(KEY_APP_SWITCH))
-        );
+        assert_eq!(key_input(key(KeyCode::Char('s'), c)), None);
         assert_eq!(
             key_input(key(KeyCode::Char('p'), c)),
             Some(Input::Key(KEY_POWER))
@@ -437,7 +430,7 @@ mod tests {
         let alt = |c| key(KeyCode::Char(c), KeyModifiers::ALT);
         assert_eq!(key_input(alt('h')), Some(Input::Key(KEY_HOME)));
         assert_eq!(key_input(alt('b')), Some(Input::Key(KEY_BACK)));
-        assert_eq!(key_input(alt('s')), Some(Input::Key(KEY_APP_SWITCH)));
+        assert_eq!(key_input(alt('s')), None);
         assert_eq!(key_input(alt('p')), Some(Input::Key(KEY_POWER)));
         assert_eq!(key_input(alt('m')), Some(Input::Key(KEY_MUTE)));
         assert_eq!(
@@ -461,7 +454,7 @@ mod tests {
 
     #[test]
     fn alt_shift_chords_and_plain_letters_are_not_shortcuts() {
-        // Alt+Shift+Q quits and Alt+Shift+S must not be the app switch.
+        // Alt+Shift+Q quits and Alt+Shift+S is no shortcut.
         let alt_shift = KeyModifiers::ALT | KeyModifiers::SHIFT;
         assert_eq!(shortcut(key(KeyCode::Char('S'), alt_shift)), None);
         assert_eq!(shortcut(key(KeyCode::Char('q'), alt_shift)), None);

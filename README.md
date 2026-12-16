@@ -56,7 +56,7 @@ Android), and `declaroid` plans and applies run from the same UI or CLI.
   put a hub device on the local adb server over the authenticated cluster channel.
   See [CLI and TUI](docs/cli.md).
 - **Device actions**: a right-click (long-press, `⋯`) menu on every device in the
-  sidebar and dashboard (screen on/off, home, back, recents, power, volume, mute,
+  sidebar and dashboard (screen on/off, home, back, power, volume, mute,
   unlock, screenshot, views), the same in the TUI (`a`) and as `adbhub key` /
   `adbhub screen`, plus scrcpy-style shortcuts in the screen view. See
   [Device actions](docs/device-actions.md).

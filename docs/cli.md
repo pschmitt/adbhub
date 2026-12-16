@@ -29,7 +29,7 @@ adbhub shell <device> [-- CMD...]             # adb shell, exit code passed thro
 adbhub scan [--node N] [--subnet CIDR] [--port N] [--cached] [--show-connected] [--json]  # find devices on the network
 adbhub scan dismiss <ip:port> [--undo]        # hide a scan result
 adbhub scan connect <ip:port>                 # adb connect a scan result
-adbhub key <device> <key>...                  # press device keys: home, back, recents, power, volume-up, mute, ...
+adbhub key <device> <key>...                  # press device keys: home, back, power, volume-up, mute, ...
 adbhub screen <device> on|off                 # wake the screen or turn it off
 adbhub screenshot [device] [-o FILE|-] [-s|--screencap] [--copy] [--open]  # smart screenshot
 adbhub logcat <device> [FILTERS]              # the device log, filtered and colored (see logcat.md)
@@ -99,7 +99,7 @@ In the list:
 - `s`: open an embedded shell in the Shell tab and focus it; `S`: a full-screen
   `adb shell` (the TUI steps aside, as a fallback for odd terminals)
 - `l`: the device log in the Logcat tab, focused (keys in [Logcat](logcat.md#tui))
-- `a`: the [action menu](device-actions.md#tui): screen on/off, home, back, recents,
+- `a`: the [action menu](device-actions.md#tui): screen on/off, home, back,
   power, volume, mute, unlock, screenshot and the views
 - `v`: an external scrcpy window (`adbhub scrcpy`); `c`: `adbhub connect`
 - `n`: the [add-device](scan.md) view: scan results and manual entry (`★N` marks new
@@ -121,8 +121,8 @@ In a focused pane, `Ctrl-]` (or `F12`) goes back to the list; in the Screen and 
 panes so does a double `Esc` (two within 350 ms). A single `Esc` is held for that
 window, then sent on to the device or the shell as `Esc` (Back, or leaving insert mode
 in vi), so it arrives a moment late. `F10` (any tab) and `P` (Info tab) take a
-screenshot. `Alt+H` `Alt+B` `Alt+S` `Alt+P` `Alt+M` and `Alt+↑` `Alt+↓` (or
-`F1`-`F7`) press home, back, recents, power, mute and the volume keys on the device
+screenshot. `Alt+H` `Alt+B` `Alt+P` `Alt+M` and `Alt+↑` `Alt+↓` (or
+`F1`, `F2`, `F4`-`F7`) press home, back, power, mute and the volume keys on the device
 from the Screen pane ([Device actions](device-actions.md#tui)).
 
 ### Small screens

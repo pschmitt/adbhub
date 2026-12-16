@@ -35,9 +35,9 @@ Home screen**):
 
 ## Controls on the app's page
 
-The installed app has no overflow menu. Its navigation (Back, Home, Recents) sits
+The installed app has no overflow menu. Its navigation (Back and Home) sits
 behind a floating button (drag it to a screen edge; a tap opens the panel) or in a
-bottom bar. Both hold only Back, Home, Recents and the **Stream settings** gear;
+bottom bar. Both hold only Back, Home and the **Stream settings** gear;
 everything else is in the dialog:
 
 - **Stream settings** (gear): the same dialog as the hub's overflow menu (picture,

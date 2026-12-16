@@ -360,7 +360,7 @@ export function buildStreamSettings(ctx: StreamSettingsContext): Setting[] {
       group: "layout",
       icon: icon("monitor"),
       title: "Navigation buttons",
-      hint: "Back, Home and Recents as a draggable floating button or a bottom bar.",
+      hint: "Back and Home as a draggable floating button or a bottom bar.",
       control: {
         kind: "choice",
         value: layout.style,

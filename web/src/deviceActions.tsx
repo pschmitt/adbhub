@@ -17,7 +17,6 @@ export type ActionTab = "screen" | "shell" | "logcat" | "files" | "apps";
 export type DeviceKey =
   | "home"
   | "back"
-  | "recents"
   | "power"
   | "wake"
   | "sleep"
@@ -43,7 +42,6 @@ export interface DeviceActionHandlers {
 export const KEY_SHORTCUTS: Partial<Record<DeviceKey, string>> = {
   home: "Alt+H",
   back: "Alt+B",
-  recents: "Alt+S",
   power: "Alt+P",
   mute: "Alt+M",
   "volume-up": "Alt+↑",
@@ -63,7 +61,6 @@ const P = {
   screenOff: "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z",
   home: "M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14z",
   back: "M19 12H5 M12 19l-7-7 7-7",
-  recents: "M6 6h12v12H6z",
   power: "M12 2v10 M18.4 6.6a9 9 0 1 1-12.8 0",
   select: "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z M3 5h18v14H3z",
   volUp: "M11 5 6 9H2v6h4l5 4z M15.5 8.5a5 5 0 0 1 0 7 M19 5a10 10 0 0 1 0 14",
@@ -110,7 +107,6 @@ export function deviceActions(
   key("home", "Home", P.home, "home button launcher", true);
   key("back", "Back", P.back, "back button return");
   if (tv) key("select", "Select (d-pad centre)", P.select, "ok enter dpad center confirm");
-  else key("recents", "Recent apps", P.recents, "recents overview app switch multitasking");
   key("power", "Power button", P.power, "power button wake sleep lock");
   key("volume-up", "Volume up", P.volUp, "louder sound", true);
   key("volume-down", "Volume down", P.volDown, "quieter sound");

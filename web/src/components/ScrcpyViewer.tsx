@@ -107,7 +107,6 @@ interface BeforeInstallPromptEvent extends Event {
 const CTX_ICONS = {
   back: "M19 12H5 M12 19l-7-7 7-7",
   home: "M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14z",
-  recents: "M6 6h12v12H6z",
   bell: "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9 M10.3 21a1.9 1.9 0 0 0 3.4 0",
   volUp: "M11 5 6 9H2v6h4l5 4z M15.5 8.5a5 5 0 0 1 0 7 M19 5a10 10 0 0 1 0 14",
   volDown: "M11 5 6 9H2v6h4l5 4z M15.5 8.5a5 5 0 0 1 0 7",
@@ -124,21 +123,20 @@ const CTX_ICONS = {
 
 /**
  * scrcpy's shortcuts (its modifier is Alt) for the device keys: Alt+H home,
- * Alt+B back, Alt+S recents, Alt+P power, Alt+M mute, Alt+Up/Down volume. By
+ * Alt+B back, Alt+P power, Alt+M mute, Alt+Up/Down volume. By
  * `KeyboardEvent.code`, so a layout or macOS's Alt-letters do not matter.
  */
 const ALT_KEYS: Record<string, number> = {
   KeyH: 3,
   KeyB: 4,
-  KeyS: 187,
   KeyP: 26,
   KeyM: 164, // KEYCODE_VOLUME_MUTE: toggles the sound (not the microphone key)
   ArrowUp: 24,
   ArrowDown: 25,
 };
 
-/** Mouse buttons like scrcpy's: middle is Home, the side buttons are Back and Recents. */
-const MOUSE_KEYS: Record<number, number> = { 1: 3, 3: 4, 4: 187 };
+/** Mouse buttons like scrcpy's: middle is Home, the back side button is Back. */
+const MOUSE_KEYS: Record<number, number> = { 1: 3, 3: 4 };
 
 function CtxIcon({ name }: { name: keyof typeof CTX_ICONS }) {
   return (
@@ -928,8 +926,8 @@ export function ScrcpyViewer({
   };
 
   const onPointer = (action: number) => (e: PointerEvent) => {
-    // Middle, back and forward buttons are Home, Back and Recents, as in
-    // scrcpy; they are no touches (and must not navigate the browser).
+    // Middle and back buttons are Home and Back, as in scrcpy (the forward
+    // button does nothing); they are no touches (and must not navigate the browser).
     if (e.pointerType === "mouse" && e.button in MOUSE_KEYS) {
       e.preventDefault();
       if (action === 0) {
@@ -1038,7 +1036,7 @@ export function ScrcpyViewer({
       nudgeLocalVolume(e.code === "ArrowUp" ? 0.05 : -0.05);
       return;
     }
-    // Alt+H/B/S/P/M and Alt+Up/Down: device keys. Alt+Shift+S (screenshot) is
+    // Alt+H/B/P/M and Alt+Up/Down: device keys. Alt+Shift+S (screenshot) is
     // the page's; preventDefault keeps Firefox's menu bar and access keys away.
     if (e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey && e.code in ALT_KEYS) {
       e.preventDefault();
@@ -1150,9 +1148,6 @@ export function ScrcpyViewer({
         </button>
         <button class="btn icon-only" title="Home (Alt+H)" onClick={() => sendKey(3)}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/></svg>
-        </button>
-        <button class="btn icon-only" title="Recents (Alt+S)" onClick={() => sendKey(187)}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
         </button>
     </>
   );
@@ -1451,7 +1446,6 @@ export function ScrcpyViewer({
               [
                 ["back", "Back", "Alt+B · Esc", () => sendKey(4)],
                 ["home", "Home", "Alt+H · middle click", () => sendKey(3)],
-                ["recents", "Recent apps", "Alt+S", () => sendKey(187)],
                 ["bell", "Notifications", "", () => sendKey(83)],
                 null,
                 ["volUp", "Volume up", "Alt+↑", () => sendKey(24)],
