@@ -55,6 +55,18 @@ everything else is in the dialog:
   the browser supports Web Push.
 - **Layout**: floating button or bottom bar for the navigation keys.
 
+- **Back gesture to device** (Device group, installed app only, on by default):
+  Android's native Back (gesture or button) presses Back on the device instead of
+  closing the app. An open dialog (Stream settings on a phone) gets the Back first.
+  Home and Recents still leave the app, and switching it off restores Android's
+  default. One Back is one device key press. Chrome reports Back to the page through
+  `CloseWatcher` (Chrome 120+; elsewhere a history entry stands in), which only
+  works after the page has seen a tap or key press: Chrome treats a Back with no
+  interaction since the last one as a request to leave, so after a long idle the
+  first Back may still close the app. The hub page itself is unaffected (Back
+  navigates its history). The `adbhub tui` has no counterpart: it is a browser-only
+  concern, a terminal has no native Back.
+
 The app page keeps its own display-size choice (`adbhub.appDisplayPreset`, default
 "Window"), separate from the hub's.
 

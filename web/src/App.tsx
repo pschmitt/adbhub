@@ -337,6 +337,12 @@ const MENU_ICONS: Record<string, JSX.Element> = {
       <circle cx="18" cy="18" r="2" />
     </>
   ),
+  back: (
+    <>
+      <path d="M19 12H5" />
+      <path d="M12 19l-7-7 7-7" />
+    </>
+  ),
   leaf: (
     <>
       <path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z" />

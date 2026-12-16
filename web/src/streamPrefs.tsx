@@ -18,6 +18,7 @@ import { liteSummary } from "./liteQuick";
 import { loadAudio, loadVolume, saveAudio } from "./audio";
 import { loadVibration, saveVibration, vibrationUnsupported } from "./vibration";
 import { toast } from "./toast";
+import { backClosesPage, useBackToDevice } from "./backGesture";
 
 /**
  * The stream preferences the "Stream settings" dialog edits, kept in one hook
@@ -110,7 +111,9 @@ export function useStreamPrefs(
   // Lite mode keeps audio off; this overrides it until the page is reloaded.
   const [audioInLite, setAudioInLite] = useState(false);
   const [volumeTick, setVolumeTick] = useState(0);
+  const [backToDevice, setBackToDevice] = useBackToDevice();
   return {
+    backToDevice, setBackToDevice,
     displayPreset, setDisplayPreset, screenVirtual, setScreenVirtual,
     orientation, setOrientation, stayAwake, toggleStayAwake,
     autoUnlock, toggleAutoUnlock, autoResizeFs, toggleAutoResizeFs,
@@ -144,7 +147,7 @@ export function buildStreamSettings(ctx: StreamSettingsContext): Setting[] {
     displayPreset, setDisplayPreset, screenVirtual, setScreenVirtual, orientation, setOrientation,
     stayAwake, toggleStayAwake, autoResizeFs, toggleAutoResizeFs, showTouches, toggleShowTouches,
     statsForNerds, toggleStatsForNerds, audioOn, setAudio, vibrationProblem, vibrationOn, toggleVibration,
-    audioInLite, setAudioInLite, setVolumeTick,
+    audioInLite, setAudioInLite, setVolumeTick, backToDevice, setBackToDevice,
   } = prefs;
   const summary = liteSummary(conn);
   const out: Setting[] = [];
@@ -244,6 +247,16 @@ export function buildStreamSettings(ctx: StreamSettingsContext): Setting[] {
         control: { kind: "switch", value: audioOn, set: (v) => setAudio(v, true) },
       },
     );
+    if (activeRemoteApp && backClosesPage()) {
+      out.push({
+        id: "backToDevice",
+        group: "device",
+        icon: icon("back"),
+        title: "Back gesture to device",
+        hint: "Android's Back gesture or button presses Back on the device instead of closing this app. Home and Recents still leave.",
+        control: { kind: "switch", value: backToDevice, set: (v) => v !== backToDevice && setBackToDevice(v) },
+      });
+    }
     out.push({
       id: "vibration",
       group: "sound",

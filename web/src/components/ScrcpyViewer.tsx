@@ -5,6 +5,8 @@ import { AudioPlayer, AudioStatus, audioUnsupported, clampVolume, loadVolume, sa
 import { isLite, noteStreamStall, policy, useConnection, useLite } from "../connection";
 import { createDecoder, VideoMeta, VideoSink } from "../scrcpy";
 import { done as toastDone, toast, ToastIcon, useToastSink } from "../toast";
+import { isStandalone } from "../install";
+import { useBackGesture, useBackToDevice } from "../backGesture";
 import { FloatingNav, useNavStyle } from "./FloatingNav";
 import { loadStatsForNerds, StatsForNerds } from "./StatsForNerds";
 import { portalRoot } from "../portal";
@@ -984,6 +986,9 @@ export function ScrcpyViewer({
     sendControl({ type: "key", action: 0, keycode, metastate });
     sendControl({ type: "key", action: 1, keycode, metastate });
   };
+  // Android's native Back in an installed app goes to the device, not out of the PWA.
+  const [backToDevice] = useBackToDevice();
+  useBackGesture(standalone && backToDevice && isStandalone(), () => sendKey(4));
 
   // Right-click menu (mouse only: a touch long-press goes to the device).
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);

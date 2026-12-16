@@ -1,5 +1,6 @@
 import type { ComponentChildren, JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { pushBack } from "../backGesture";
 import "./streamSettings.css";
 
 /** A Material-style on/off switch for menu and dialog rows (the row is the button). */
@@ -99,17 +100,10 @@ export function StreamSettingsDialog({ settings, footer, onClose, onApplied }: P
     // On a phone the dialog is a full page: Android Back closes it. It owns
     // one history entry, dropped again when the dialog closes another way.
     const page = window.matchMedia("(max-width: 600px)").matches;
-    const onPop = () => onClose();
-    if (page) {
-      window.history.pushState({ ...(window.history.state ?? {}), ssetOpen: true }, "");
-      window.addEventListener("popstate", onPop);
-    }
+    const dropBack = pushBack(onClose, page);
     return () => {
       window.removeEventListener("keydown", onKey);
-      if (page) {
-        window.removeEventListener("popstate", onPop);
-        if (window.history.state?.ssetOpen) window.history.back();
-      }
+      dropBack();
       if (opener?.isConnected) opener.focus();
     };
   }, [onClose]);
