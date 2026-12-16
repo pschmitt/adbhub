@@ -12,7 +12,9 @@ Setting: **Auto** (default), **On** or **Off**, kept per browser (`adbhub.liteMo
 localStorage). The overflow menu (`⋮`) has a "Lite mode" row that shows the current
 state ("Auto · on: cellular") and cycles Auto, On, Off on a click. The same choice is in
 the **Stream settings** dialog (group "Connection", with the reason and a button for the
-live signals), in the command palette (`Ctrl+K`, "Lite mode: ...") and in the dialog
+live signals), on an installed remote app's page (which has no overflow menu) as a
+leaf button in the floating button's panel and in the bottom dock (same cycle; pressed
+while lite mode is effectively on), in the command palette (`Ctrl+K`, "Lite mode: ...") and in the dialog
 behind the leaf badge. While lite mode is
 active the header shows a leaf badge with a tooltip naming the reason ("Lite mode:
 cellular"); clicking it opens the dialog with the mode and the live signals.

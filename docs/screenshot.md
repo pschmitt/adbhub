@@ -62,8 +62,9 @@ jar from `SCRCPY_SERVER_PATH` or next to the `scrcpy` binary).
 ## Web UI
 
 Overflow menu, command palette and the stream's right-click menu: **Screenshot**
-(also `Alt+Shift+S`, also while the stream has focus) and **Screenshot (force
-scrcpy)**. A dialog shows the picture with a note on the method, and offers
+(also `Alt+Shift+S`, also while the stream has focus), a single action: `auto` mode
+already uses scrcpy for secure windows and retries through it on a black capture. The
+forced modes stay in the CLI flags and the API `mode=` parameter, for debugging. A dialog shows the picture with a note on the method, and offers
 **Download PNG** (`<device>-<timestamp>.png`), **Copy** (image to the clipboard; needs
 HTTPS or localhost) and **Retake via scrcpy**. Every step gives a toast; a scrcpy
 capture names its reason.

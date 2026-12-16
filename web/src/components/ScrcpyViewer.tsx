@@ -2,12 +2,14 @@ import { createPortal } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { vibrate } from "../vibration";
 import { AudioPlayer, AudioStatus, audioUnsupported, clampVolume, loadVolume, saveVolume } from "../audio";
-import { isLite, noteStreamStall, policy, useLite } from "../connection";
+import { isLite, noteStreamStall, policy, useConnection, useLite } from "../connection";
+import { cycleLite, liteSummary } from "../liteQuick";
+import { LeafIcon } from "./LiteBadge";
 import { createDecoder, VideoMeta, VideoSink } from "../scrcpy";
 import { done as toastDone, toast, ToastIcon, useToastSink } from "../toast";
 import { BarIcon, FloatIcon, FloatingNav, NavStyle, loadNavStyle, saveNavStyle } from "./FloatingNav";
 import { NotifyToggle } from "./NotifyToggle";
-import { loadStatsForNerds, saveStatsForNerds, StatsForNerds } from "./StatsForNerds";
+import { loadStatsForNerds, StatsForNerds } from "./StatsForNerds";
 import { portalRoot } from "../portal";
 
 /** What the stream is asked for (the "Stats for nerds" overlay shows both); lite mode asks for less. */
@@ -93,6 +95,8 @@ interface Props {
   audioInLite?: boolean;
   /** Reports whether this window plays the stream's audio (null: not known yet). */
   onAudioRole?: (role: AudioRole | null) => void;
+  /** Open the "Stream settings" dialog (the floating button and the dock offer it when set). */
+  onOpenSettings?: () => void;
   /** The stream's current size (shown in the page menu). */
   onSize?: (size: { width: number; height: number } | null) => void;
 }
@@ -178,6 +182,7 @@ export function ScrcpyViewer({
   onExitRemoteApp,
   onScreenshot,
   onSize,
+  onOpenSettings,
   onAudioRole,
   audio = false,
   vibration = false,
@@ -250,13 +255,8 @@ export function ScrcpyViewer({
     autoUnlockProp ?? localStorage.getItem("adbhub.autoUnlock") !== "false";
   const showTouches =
     showTouchesProp ?? localStorage.getItem("adbhub.showTouches") === "true";
-  const [statsLocal, setStatsLocal] = useState(loadStatsForNerds);
+  const [statsLocal] = useState(loadStatsForNerds);
   const statsForNerds = statsForNerdsProp ?? statsLocal;
-  const toggleStatsLocal = () => {
-    const next = !statsLocal;
-    saveStatsForNerds(next);
-    setStatsLocal(next);
-  };
   const decoderRef = useRef<VideoSink | null>(null);
   const audioRef = useRef<AudioPlayer | null>(null);
   const [audioStatus, setAudioStatus] = useState<AudioStatus | null>(null);
@@ -437,6 +437,7 @@ export function ScrcpyViewer({
   // lock screen only matters when mirroring the physical screen.
   const virtualDisplay = Boolean(startApp) || displayPreset !== "device";
   const lite = useLite();
+  const conn = useConnection();
   const lockEvery = policy(lite).every.lock;
   // Lite mode asked the running audio to stop: the stream itself reconnects
   // without audio at its next (re)connect, the playback is muted at once.
@@ -1155,6 +1156,27 @@ export function ScrcpyViewer({
     </>
   );
 
+  // Stream settings and the lite-mode quick toggle: a remote app's page has no
+  // overflow menu, so the floating button and the dock carry them.
+  const quickSettings = (
+    <>
+      {onOpenSettings && (
+        <button class="btn icon-only" title="Stream settings" aria-label="Stream settings" onClick={onOpenSettings}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>
+        </button>
+      )}
+      <button
+        class="btn icon-only"
+        title={`Lite mode: ${liteSummary(conn)}. Click to switch Auto, On, Off`}
+        aria-label={`Lite mode: ${liteSummary(conn)}`}
+        aria-pressed={conn.decision.active}
+        onClick={() => cycleLite(conn)}
+      >
+        <LeafIcon />
+      </button>
+    </>
+  );
+
   return (
     <div
       ref={wrapRef}
@@ -1512,6 +1534,7 @@ export function ScrcpyViewer({
         <FloatingNav>
           {navKeys}
           {startApp && <NotifyToggle deviceId={deviceId} pkg={startApp} />}
+          {quickSettings}
           <button
             class="btn icon-only"
             title="Reconnect the stream"
@@ -1523,15 +1546,6 @@ export function ScrcpyViewer({
             }}
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5" /></svg>
-          </button>
-          <button
-            class="btn icon-only"
-            title="Stats for nerds"
-            aria-label="Stats for nerds"
-            aria-pressed={statsLocal}
-            onClick={toggleStatsLocal}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4" /></svg>
           </button>
           <button class="btn icon-only" title="Use the bottom bar" onClick={() => switchNavStyle("bar")}>
             <BarIcon />
@@ -1550,17 +1564,7 @@ export function ScrcpyViewer({
           </>
         )}
         {standalone && startApp && <NotifyToggle deviceId={deviceId} pkg={startApp} />}
-        {standalone && (
-          <button
-            class="btn icon-only"
-            title="Stats for nerds"
-            aria-label="Stats for nerds"
-            aria-pressed={statsLocal}
-            onClick={toggleStatsLocal}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4" /></svg>
-          </button>
-        )}
+        {standalone && quickSettings}
         {standalone && (
           <button class="btn icon-only" title="Use a floating button" onClick={() => switchNavStyle("float")}>
             <FloatIcon />

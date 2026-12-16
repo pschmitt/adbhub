@@ -1,6 +1,7 @@
 import { createPortal } from "preact/compat";
 import { useEffect } from "preact/hooks";
 import { LITE_MODES, openLiteSettings, policy, setLiteMode, useConnection } from "../connection";
+import { usePortalRoot } from "../portal";
 import "../lite.css";
 
 export function LeafIcon({ size = 16 }: { size?: number }) {
@@ -42,6 +43,7 @@ function rows(s: ReturnType<typeof useConnection>["signals"]): [string, string][
 /** The dialog behind the badge and the "Lite mode" menu entries; mounted once. */
 export function LiteDialog() {
   const { dialog, mode, decision, signals } = useConnection();
+  const root = usePortalRoot();
   useEffect(() => {
     if (!dialog) return;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && openLiteSettings(false);
@@ -78,6 +80,6 @@ export function LiteDialog() {
         </div>
       </div>
     </div>,
-    document.body,
+    root,
   );
 }

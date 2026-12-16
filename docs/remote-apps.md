@@ -33,6 +33,24 @@ Home screen**):
 - In **Firefox** or de-Googled browsers, it installs as a fullscreen home-screen
   shortcut with the app's icon.
 
+## Controls on the app's page
+
+The installed app has no overflow menu. Its navigation (Back, Home, Recents) sits
+behind a floating button (drag it to a screen edge; a tap opens the panel) or in a
+bottom bar; the same buttons are in both:
+
+- **Stream settings** (gear): the same dialog as the hub's overflow menu (picture,
+  sound, device, connection). Changes that restart the stream are staged and applied
+  together with "Apply and restart". The dialog opens inside the fullscreen element
+  when the stream is fullscreen. "Stats for nerds" lives in it (Picture group).
+- **Lite mode** (leaf): cycles Auto, On, Off; the tooltip shows the state
+  ("Lite mode: Auto · on: cellular"); pressed while lite mode is effectively on.
+  See [lite mode](lite-mode.md).
+- Notifications, Reconnect, and the switch between the floating button and the bar.
+
+The app page keeps its own display-size choice (`adbhub.appDisplayPreset`, default
+"Window"), separate from the hub's.
+
 ## App listing and icons
 
 `adbhub` discovers launchable apps via `cmd package` / `scrcpy-server` and

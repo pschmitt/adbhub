@@ -17,8 +17,10 @@ import { Logcat } from "./components/Logcat";
 import { Notifications } from "./components/Notifications";
 import { DeviceInfo } from "./components/DeviceInfo";
 import { DeclaroidPanel } from "./components/DeclaroidPanel";
-import { LITE_MODES, getConnection, openLiteSettings, policy, setLiteMode, useConnection, type LiteMode } from "./connection";
+import { LITE_MODES, openLiteSettings, policy, setLiteMode, useConnection } from "./connection";
 import { LiteBadge } from "./components/LiteBadge";
+import { buildStreamSettings, useStreamPrefs } from "./streamPrefs";
+import { cycleLite, liteSummary } from "./liteQuick";
 import { StreamSettingsDialog, Switch, type Setting } from "./components/StreamSettings";
 import { InstallSheet } from "./components/InstallSheet";
 import { AddDevice, type ScanOverview } from "./components/AddDevice";
@@ -27,21 +29,15 @@ import { NotifySettings } from "./components/NotifySettings";
 import {
   DisplayPreset,
   ORIENTATIONS,
-  Orientation,
   ScrcpyViewer,
   AudioRole,
   ViewerActions,
-  loadOrientation,
-  loadStayAwake,
-  saveStayAwake,
 } from "./components/ScrcpyViewer";
-import { loadStatsForNerds, saveStatsForNerds } from "./components/StatsForNerds";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { ShellPane } from "./components/ShellPane";
 import { ScreenshotDialog, type ShotMode } from "./components/Screenshot";
-import { loadAudio, loadVolume, saveAudio } from "./audio";
-import { loadVibration, saveVibration, vibrationUnsupported } from "./vibration";
 import { toast, withToast } from "./toast";
+import { usePortalRoot } from "./portal";
 import { promptInstall, useInstallable } from "./install";
 
 interface DeviceCommandView {
@@ -761,14 +757,76 @@ function RemoteAppPage({ device, pkg }: { device: string; pkg: string }) {
       />
     );
   }
+  return <RemoteAppViewer device={device} pkg={pkg} />;
+}
+
+/**
+ * The installed remote app: the stream plus the same "Stream settings" dialog
+ * as the hub, opened from the floating button or the bottom dock (this page
+ * has no overflow menu).
+ */
+function RemoteAppViewer({ device, pkg }: { device: string; pkg: string }) {
+  const conn = useConnection();
+  const prefs = useStreamPrefs(device, false, { key: "adbhub.appDisplayPreset", fallback: "window" });
+  const [showSettings, setShowSettings] = useState(false);
+  const [streamSize, setStreamSize] = useState<{ width: number; height: number } | null>(null);
+  const viewerActionsRef = useRef<ViewerActions | null>(null);
+  // In fullscreen only the stream is drawn: the dialog goes into it.
+  const root = usePortalRoot();
+  const settings = buildStreamSettings({
+    dev: { id: device, online: true },
+    tab: "screen",
+    activeRemoteApp: pkg,
+    prefs,
+    conn,
+    viewerActionsRef,
+    streamSize,
+    icon: (name) => <MenuIcon name={name} />,
+  });
   return (
-    <ScrcpyViewer
-      deviceId={device}
-      startApp={pkg}
-      // The app's own display, sized to this screen.
-      displayPreset="window"
-      standalone
-    />
+    <>
+      <ScrcpyViewer
+        deviceId={device}
+        startApp={pkg}
+        // The app's own display, sized to this screen.
+        displayPreset={prefs.displayPreset}
+        standalone
+        stayAwake={prefs.stayAwake}
+        orientation={prefs.orientation}
+        autoUnlock={prefs.autoUnlock}
+        autoResizeFs={prefs.autoResizeFs}
+        showTouches={prefs.showTouches}
+        statsForNerds={prefs.statsForNerds}
+        audio={prefs.audioOn}
+        audioInLite={prefs.audioInLite}
+        vibration={prefs.vibrationOn}
+        actionsRef={viewerActionsRef}
+        onSize={setStreamSize}
+        onOpenSettings={() => setShowSettings(true)}
+      />
+      {showSettings &&
+        createPortal(
+          <StreamSettingsDialog
+            settings={settings}
+            footer={{
+              connection: (
+                <div class="sset-foot">
+                  <span>{conn.decision.active ? `Lite mode is on: ${conn.decision.reason}.` : "Lite mode is off."}</span>
+                  <button class="btn" onClick={() => openLiteSettings()}>
+                    Show connection signals
+                  </button>
+                </div>
+              ),
+            }}
+            onClose={() => setShowSettings(false)}
+            onApplied={(n) => {
+              toast(`${n} setting${n > 1 ? "s" : ""} applied (restarting the stream)`, "ok", "screen");
+              setShowSettings(false);
+            }}
+          />,
+          root,
+        )}
+    </>
   );
 }
 
@@ -852,10 +910,6 @@ export function App() {
   const [activeRemoteApp, setActiveRemoteApp] = useState<string | null>(
     initialRoute?.app ?? null,
   );
-  const [displayPreset, setDisplayPreset] = useState<DisplayPreset>(
-    () => (localStorage.getItem("adbhub.displayPreset") as DisplayPreset) || "phone",
-  );
-  const [screenVirtual, setScreenVirtual] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
   // New (not known, not dismissed) devices the last scans found: the badge.
   const [scanNew, setScanNew] = useState(0);
@@ -884,22 +938,6 @@ export function App() {
     });
   const [menuOpen, setMenuOpen] = useState(false);
   const [cmdStatus, setCmdStatus] = useState<{ running: boolean; text: string } | null>(null);
-  const [orientation, setOrientationState] = useState<Orientation>(loadOrientation);
-  const setOrientation = (o: Orientation) => {
-    localStorage.setItem("adbhub.orientation", o);
-    setOrientationState(o);
-  };
-  // Keep awake is remembered per kind: a TV defaults to off, the rest to on.
-  const [stayAwakePref, setStayAwakePref] = useState(() => ({
-    tv: loadStayAwake(true),
-    other: loadStayAwake(false),
-  }));
-  const [autoUnlock, setAutoUnlock] = useState(
-    () => localStorage.getItem("adbhub.autoUnlock") !== "false",
-  );
-  const [autoResizeFs, setAutoResizeFs] = useState(
-    () => localStorage.getItem("adbhub.autoResizeFs") === "true",
-  );
   const viewerActionsRef = useRef<ViewerActions | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -923,47 +961,6 @@ export function App() {
     return () => document.removeEventListener("mousedown", onDocClick);
   }, [menuOpen]);
 
-  const [showTouches, setShowTouches] = useState(
-    () => localStorage.getItem("adbhub.showTouches") === "true",
-  );
-  const toggleShowTouches = () => {
-    setShowTouches((prev) => {
-      const next = !prev;
-      localStorage.setItem("adbhub.showTouches", next ? "true" : "false");
-      return next;
-    });
-  };
-
-  const [statsForNerds, setStatsForNerds] = useState(loadStatsForNerds);
-  const toggleStatsForNerds = () => {
-    setStatsForNerds((prev) => {
-      saveStatsForNerds(!prev);
-      return !prev;
-    });
-  };
-
-  const toggleStayAwake = () => {
-    const tv = isTv;
-    const next = !(tv ? stayAwakePref.tv : stayAwakePref.other);
-    saveStayAwake(tv, next);
-    setStayAwakePref((p) => (tv ? { ...p, tv: next } : { ...p, other: next }));
-  };
-
-  const toggleAutoUnlock = () => {
-    setAutoUnlock((prev) => {
-      const next = !prev;
-      localStorage.setItem("adbhub.autoUnlock", next ? "true" : "false");
-      return next;
-    });
-  };
-
-  const toggleAutoResizeFs = () => {
-    setAutoResizeFs((prev) => {
-      const next = !prev;
-      localStorage.setItem("adbhub.autoResizeFs", next ? "true" : "false");
-      return next;
-    });
-  };
   const [sidebarOpen, setSidebarOpen] = useState(
     () => localStorage.getItem("adbhub.sidebar") !== "closed",
   );
@@ -1048,36 +1045,13 @@ export function App() {
 
   const selected = devices.find((d) => d.id === selectedId) ?? null;
   const isTv = selected?.form_factor === "tv";
-  const stayAwake = isTv ? stayAwakePref.tv : stayAwakePref.other;
-  // Device audio in the Screen view: off unless switched on, remembered per
-  // device; toggling restarts the stream with or without the audio socket.
-  const [audioByDevice, setAudioByDevice] = useState<Record<string, boolean>>({});
-  const audioOn = selected ? (audioByDevice[selected.id] ?? loadAudio(selected.id)) : false;
-  const setAudio = (next: boolean, quiet = false) => {
-    if (!selected) return;
-    const id = selected.id;
-    saveAudio(id, next);
-    setAudioByDevice((m) => ({ ...m, [id]: next }));
-    if (!quiet) toast(next ? "Audio on (restarting the stream)" : "Audio off (restarting the stream)", "ok", "screen");
-  };
-  // The device's vibrations in this browser: off unless switched on,
-  // remembered per device, no stream restart. Only where the browser can vibrate.
-  const vibrationProblem = vibrationUnsupported();
-  const [vibrationByDevice, setVibrationByDevice] = useState<Record<string, boolean>>({});
-  const vibrationOn =
-    selected && !vibrationProblem ? (vibrationByDevice[selected.id] ?? loadVibration(selected.id)) : false;
-  const toggleVibration = () => {
-    if (!selected || vibrationProblem) return;
-    const id = selected.id;
-    const next = !vibrationOn;
-    saveVibration(id, next);
-    setVibrationByDevice((m) => ({ ...m, [id]: next }));
-    toast(next ? "Vibration on" : "Vibration off", "ok", "screen");
-  };
-  const toggleAudio = () => setAudio(!audioOn);
-  // Lite mode keeps audio off; this overrides it until the page is reloaded.
-  const [audioInLite, setAudioInLite] = useState(false);
-  const [volumeTick, setVolumeTick] = useState(0);
+  const prefs = useStreamPrefs(selected?.id ?? null, isTv);
+  const {
+    displayPreset, setDisplayPreset, screenVirtual, setScreenVirtual, orientation, setOrientation,
+    stayAwake, toggleStayAwake, autoUnlock, toggleAutoUnlock, autoResizeFs, toggleAutoResizeFs,
+    showTouches, toggleShowTouches, statsForNerds, toggleStatsForNerds, audioOn, setAudio, toggleAudio,
+    vibrationProblem, vibrationOn, toggleVibration, audioInLite, volumeTick,
+  } = prefs;
   const [showSettings, setShowSettings] = useState(false);
   // Another window may play the device's audio: this one can take it over.
   const [audioRole, setAudioRole] = useState<AudioRole | null>(null);
@@ -1282,190 +1256,18 @@ export function App() {
       reconnect: () => void reconnectDevice(d.id, d.label),
     });
 
-  // Lite mode in one line ("Auto · on: cellular"), and the quick cycle for the menu.
-  const liteSummary =
-    conn.mode === "auto"
-      ? `Auto · ${conn.decision.active ? `on: ${conn.decision.reason}` : "off"}`
-      : conn.mode === "on"
-        ? "On"
-        : "Off";
-  const cycleLite = () => {
-    const order: LiteMode[] = ["auto", "on", "off"];
-    setLiteMode(order[(order.indexOf(conn.mode) + 1) % order.length]);
-    const c = getConnection();
-    toast(`Lite mode: ${c.mode === "auto" ? `Auto (${c.decision.active ? `on, ${c.decision.reason}` : "off for now"})` : c.mode === "on" ? "On" : "Off"}`, "ok", "screen");
-  };
-
-  // The "Stream settings" dialog is this list and nothing else: a new toggle is one more entry.
-  const streamSettings = (): Setting[] => {
-    const dev = selected;
-    const out: Setting[] = [];
-    const icon = (name: keyof typeof MENU_ICONS) => <MenuIcon name={name} />;
-    const viewing = Boolean(dev?.online && (tab === "screen" || activeRemoteApp));
-    const liteNoAudio = conn.decision.active && !audioInLite;
-    if (dev && viewing) {
-      const physicalMirror = !activeRemoteApp && !screenVirtual;
-      out.push({
-        id: "orientation",
-        group: "picture",
-        icon: icon("rotate"),
-        title: "Orientation",
-        hint: "Turn the picture to a fixed orientation in this browser; Auto follows the device.",
-        restarts: true,
-        control: {
-          kind: "choice",
-          value: orientation,
-          options: ORIENTATIONS.map((o) => ({ id: o.id, label: o.label })),
-          set: (v) => setOrientation(v as Orientation),
-        },
-      });
-      if (!activeRemoteApp) {
-        out.push({
-          id: "virtual",
-          group: "picture",
-          icon: icon("monitor"),
-          title: "Virtual screen",
-          hint: "A virtual screen of its own instead of mirroring the phone's.",
-          restarts: true,
-          control: { kind: "switch", value: screenVirtual, set: setScreenVirtual },
-        });
-      }
-      if (!physicalMirror) {
-        out.push({
-          id: "preset",
-          group: "picture",
-          icon: icon("resize"),
-          title: "Display size",
-          hint: streamSize ? `Now ${streamSize.width}×${streamSize.height}` : undefined,
-          restarts: true,
-          control: {
-            kind: "choice",
-            value: displayPreset,
-            options: (activeRemoteApp
-              ? (["phone", "tablet", "window", "device"] as const)
-              : (["phone", "tablet", "window"] as const)
-            ).map((id) => ({ id, label: { phone: "Phone", tablet: "Tablet", window: "Window", device: "Device" }[id] })),
-            set: (v) => {
-              setDisplayPreset(v as DisplayPreset);
-              localStorage.setItem("adbhub.displayPreset", v);
-            },
-          },
-        });
-      }
-      if ((activeRemoteApp && displayPreset !== "device") || (!activeRemoteApp && screenVirtual)) {
-        out.push({
-          id: "resize",
-          group: "picture",
-          icon: icon("fit"),
-          title: "Resize to",
-          control: {
-            kind: "actions",
-            actions: [
-              { id: "phone", label: "Phone", title: "1080×2340", icon: icon("phone"), run: () => viewerActionsRef.current?.resize(1080, 2340) },
-              { id: "tablet", label: "Tablet", title: "1600×1000", icon: icon("tablet"), run: () => viewerActionsRef.current?.resize(1600, 1000) },
-              { id: "fit", label: "Window", title: "Fit the browser window", icon: icon("fit"), run: () => viewerActionsRef.current?.resizeToViewport() },
-            ],
-          },
-        });
-        out.push({
-          id: "autoResizeFs",
-          group: "picture",
-          icon: icon("expand"),
-          title: "Resize on fullscreen",
-          control: { kind: "switch", value: autoResizeFs, set: (v) => v !== autoResizeFs && toggleAutoResizeFs() },
-        });
-      }
-      out.push(
-        {
-          id: "touches",
-          group: "picture",
-          icon: icon("touch"),
-          title: "Show touches",
-          control: { kind: "switch", value: showTouches, set: (v) => v !== showTouches && toggleShowTouches() },
-        },
-        {
-          id: "nerds",
-          group: "picture",
-          icon: icon("stats"),
-          title: "Stats for nerds",
-          control: { kind: "switch", value: statsForNerds, set: (v) => v !== statsForNerds && toggleStatsForNerds() },
-        },
-        {
-          id: "audio",
-          group: "sound",
-          icon: icon("volume"),
-          title: "Audio",
-          hint: audioOn && liteNoAudio ? "Off in lite mode: the device is not asked for audio." : "Hear the device in this browser (Android 11+).",
-          restarts: true,
-          control: { kind: "switch", value: audioOn, set: (v) => setAudio(v, true) },
-        },
-      );
-      out.push({
-        id: "vibration",
-        group: "sound",
-        icon: icon("vibrate"),
-        title: "Vibration",
-        hint: vibrationProblem
-          ? `${vibrationProblem} (Chrome on Android can).`
-          : "Vibrate this device when the phone vibrates (Android 12+). The window that plays the audio gets it; otherwise the last one that switched it on. Allowed in lite mode (tiny data).",
-        disabled: vibrationProblem !== null,
-        control: { kind: "switch", value: vibrationOn, set: (v) => v !== vibrationOn && toggleVibration() },
-      });
-      if (conn.decision.active || audioInLite) {
-        out.push({
-          id: "audioInLite",
-          group: "sound",
-          icon: icon("leaf"),
-          title: "Use audio anyway in lite mode",
-          hint: "This session only (until the page reloads). Audio costs data on a slow connection.",
-          restarts: true,
-          control: { kind: "switch", value: audioInLite, set: setAudioInLite },
-        });
-      }
-      if (audioOn && !liteNoAudio) {
-        out.push({
-          id: "volume",
-          group: "sound",
-          icon: icon("volume"),
-          title: "Volume in this browser",
-          control: {
-            kind: "slider",
-            min: 0,
-            max: 100,
-            value: Math.round(loadVolume(dev.id) * 100),
-            format: (v) => `${v}%`,
-            set: (v) => {
-              viewerActionsRef.current?.setVolume(v / 100);
-              setVolumeTick((n) => n + 1);
-            },
-          },
-        });
-      }
-      out.push({
-        id: "awake",
-        group: "device",
-        icon: icon("sun"),
-        title: "Keep screen awake",
-        hint: "While this stream is open.",
-        restarts: true,
-        control: { kind: "switch", value: stayAwake, set: (v) => v !== stayAwake && toggleStayAwake() },
-      });
-    }
-    out.push({
-      id: "lite",
-      group: "connection",
-      icon: icon("leaf"),
-      title: "Lite mode",
-      hint: `${liteSummary}. A lighter stream and UI on a slow or metered link; audio stays off. Applies at the next stream connect.`,
-      control: {
-        kind: "choice",
-        value: conn.mode,
-        options: LITE_MODES.map((m) => ({ id: m.id, label: m.label, title: m.title })),
-        set: (v) => setLiteMode(v as LiteMode),
-      },
+  const summary = liteSummary(conn);
+  const streamSettings = (): Setting[] =>
+    buildStreamSettings({
+      dev: selected,
+      tab,
+      activeRemoteApp,
+      prefs,
+      conn,
+      viewerActionsRef,
+      streamSize,
+      icon: (name) => <MenuIcon name={name} />,
     });
-    return out;
-  };
   void volumeTick;
 
   const paletteEntries = (): PaletteEntry[] => {
@@ -1562,7 +1364,6 @@ export function App() {
         setActiveRemoteApp(null);
         setScreenVirtual((v) => !v);
       }, screenVirtual ? "Virtual" : "Physical");
-      a("shot-scrcpy", "Screenshot (force scrcpy)", "camera", () => openShot("scrcpy"), undefined, "capture image png secure black");
       a("refresh-apps", "Refresh app list", "refresh", () => {
         setTab("apps");
         void loadApps(dev.id, true);
@@ -1929,11 +1730,11 @@ export function App() {
                       )}
                       <button
                         class="menu-item"
-                        title={`Lite mode: ${liteSummary}. Click to switch Auto, On, Off (details in Settings)`}
-                        onClick={cycleLite}
+                        title={`Lite mode: ${summary}. Click to switch Auto, On, Off (details in Settings)`}
+                        onClick={() => cycleLite(conn)}
                       >
                         <span class="menu-item-icon"><MenuIcon name="leaf" />Lite mode</span>
-                        <span class="menu-kbd">{liteSummary}</span>
+                        <span class="menu-kbd">{summary}</span>
                       </button>
                       <button
                         class="menu-item"
@@ -1983,17 +1784,6 @@ export function App() {
                           }}
                         >
                           <span class="menu-item-icon"><MenuIcon name="camera" />Screenshot</span>
-                        </button>
-                      )}
-                      {selected.online && (
-                        <button
-                          class="menu-item"
-                          onClick={() => {
-                            openShot("scrcpy");
-                            setMenuOpen(false);
-                          }}
-                        >
-                          <span class="menu-item-icon"><MenuIcon name="camera" />Screenshot (force scrcpy)</span>
                         </button>
                       )}
                       {selected.online && (
