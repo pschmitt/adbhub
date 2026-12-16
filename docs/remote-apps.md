@@ -73,18 +73,36 @@ A remote app that finishes (the forwarded Back at its root, an in-app "Exit")
 leaves its virtual display empty. The hub notices and tells every viewer
 (`{"type":"app_exited","package":...}`):
 
-- **Detection**: the hub reads the activity manager's task list for the
-  session's display (`dumpsys activity activities`, filtered to the `Display #`
-  headers and `* Hist` activity records on the device, about 100 ms per
-  check; the display id comes from the scrcpy-server log). It looks 0.3 s,
-  0.45 s, 0.7 s, 1.1 s and 1.8 s after each forwarded Back, and every 10 s
-  otherwise. The app counts as gone when two checks in a row find no activity
-  of its package on that display, so it is announced about 0.5 s after the
-  Back (the record of a finishing app disappears within ~300 ms; checked on
-  Android 17). An app is only ever judged gone after it was seen running, so a
-  slow start is not an exit. An app that merely sends its task to the back
-  (Android's behaviour for a launcher root activity) keeps its record and is
-  not reported: it is still on screen.
+- **Detection (event-driven)**: the hub runs a small watcher on the device
+  (`dev.adbhub.TaskWatch`, in the same jar as the vibration watcher, started with
+  `app_process` as the adb shell user, one per remote-app stream). It registers an
+  `ITaskStackListener` with the activity task manager (`registerTaskStackListener`;
+  the shell user holds `MANAGE_ACTIVITY_TASKS`, Android 13 or newer) and, on every
+  callback (task created, removed, moved to the front or back, display changed,
+  focus changed, stack changed), reads the task list (`getTasks`) and prints the
+  difference per display: `task <display> <task> <package> front|back|removed
+  <epoch ms> [home]`. The hub keeps the tasks of the session's display (its id
+  comes from the scrcpy-server log) and judges the app **gone** when, for
+  150 ms, it has no task there, or its tasks are covered by a home (launcher)
+  task. That grace time absorbs an app that replaces its task by another within
+  milliseconds (Files starts a trampoline task first). The viewers hear about it
+  about 80 ms after the Back is injected (Pixel 5, Android 17; the callbacks
+  `onTaskFocusChanged` and `onTaskStackChanged` come first, `onTaskRemoved`
+  follows about 450 ms later, which is why the watcher does not wait for it).
+  Nothing is polled. An app is only ever judged gone after it was seen running,
+  so a slow start is not an exit. Another app's task on top (a custom tab, a
+  share target) is not an exit either. A root activity that calls
+  `moveTaskToBack` (Calculator) on a display with no launcher stays the only
+  task: Android keeps it resumed and re-fronts it at once, nothing changes on
+  screen and nothing is reported, so the app is correctly still "open".
+  If the device ends the watcher (adb reconnect, Wi-Fi blip) the hub restarts it
+  after 3 s (up to three times in a row) and judges again from its first report.
+- **Fallback**: where the watcher cannot run (Android before 13, or the
+  registration is refused) the hub reads the activity manager's task list once
+  (`dumpsys activity activities`, filtered on the device to the `Display #`
+  headers and `* Hist` records) 0.8 s after each forwarded Back and judges the
+  app gone when it has no activity on the display. Nothing is polled there
+  either, so an app that quits without a Back there is not noticed.
 - **Installed app (standalone)**: the Back interception is released at once
   and the page calls `window.close()`. Chrome allows that for a window with
   fewer than two session history entries, which an installed app has (the

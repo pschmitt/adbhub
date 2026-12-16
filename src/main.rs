@@ -23,6 +23,7 @@ mod scan;
 mod scrcpy;
 mod screenshot;
 mod style;
+mod taskwatch;
 mod tui;
 mod usbheal;
 mod vibration;

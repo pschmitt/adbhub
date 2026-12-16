@@ -24,6 +24,7 @@ use super::AppState;
 use crate::adb::AdbDevice;
 use crate::scrcpy::share::{Control, Fanout, Out, Subscription, ViewerCmd};
 use crate::scrcpy::{self, ControlEvent, ScrcpyOptions, ScrcpySession};
+use crate::taskwatch;
 use crate::vibration;
 
 /// How long a stopping session gets to release the device's encoder.
@@ -677,41 +678,38 @@ pub(super) async fn handle(
 
 /// What the control loop tells the app-exit watcher.
 enum ExitCmd {
-    /// A key that may have ended the app was sent: look soon.
+    /// Back was sent: without the task watcher, look soon.
     Check,
     /// The app is being started again.
     Restarted,
 }
 
-/// When, after a Back, the app's task list is looked at (the record of a
-/// finishing app is gone within ~300 ms; two misses in a row make an exit).
-const EXIT_CHECKS: [Duration; 5] = [
-    Duration::from_millis(300),
-    Duration::from_millis(450),
-    Duration::from_millis(700),
-    Duration::from_millis(1100),
-    Duration::from_millis(1800),
-];
-/// Without a Back, an app that quit by itself is noticed this often.
-const EXIT_IDLE_POLL: Duration = Duration::from_secs(10);
+/// Without the task watcher (Android before 13, a refused registration): how
+/// long after a Back the app's task list is read, once.
+const FALLBACK_CHECK: Duration = Duration::from_millis(800);
+/// How long to wait before starting a task watcher the device closed, and how
+/// many times in a row that may happen before the fallback takes over.
+const TASKWATCH_RESTART_DELAY: Duration = Duration::from_secs(3);
+const TASKWATCH_RESTARTS: u8 = 3;
 
-async fn app_present(
-    adb: &crate::adb::AdbClient,
-    serial: &str,
-    display: u32,
-    package: &str,
-) -> Option<bool> {
-    match adb.shell(serial, scrcpy::appexit::DUMP_CMD).await {
-        Ok(dump) => Some(scrcpy::appexit::app_on_display(&dump, display, package)),
-        Err(err) => {
-            debug!(%serial, "app task list failed: {err:#}");
-            None
+/// Tells the viewers the app is gone (or back).
+fn announce_exit(fanout: &Fanout, serial: &str, package: &str, verdict: taskwatch::Verdict) {
+    match verdict {
+        taskwatch::Verdict::Gone => {
+            info!(%serial, %package, "remote app left its virtual display");
+            fanout.set_app_exited(Some(package.to_owned()));
+        }
+        taskwatch::Verdict::Returned => {
+            info!(%serial, %package, "remote app is back on its virtual display");
+            fanout.set_app_exited(None);
         }
     }
 }
 
 /// Watches whether `package` is still on the session's virtual display and
-/// tells the viewers once it is not (see [`scrcpy::appexit`]).
+/// tells the viewers once it is not. The device's task watcher reports every
+/// change at once ([`taskwatch`]); where it cannot run, the task list is read
+/// once after each Back ([`scrcpy::appexit`]).
 async fn watch_app_exit(
     adb: crate::adb::AdbClient,
     serial: String,
@@ -729,44 +727,105 @@ async fn watch_app_exit(
             return;
         }
     };
-    let mut detector = scrcpy::appexit::ExitDetector::default();
-    loop {
-        // Once the app is gone only a viewer's command matters.
-        let cmd = if detector.is_gone() {
-            cmds.recv().await.map(Some)
-        } else {
+    let mut tracker = taskwatch::AppTracker::new(display, &package);
+    let mut restarts = 0u8;
+    'watch: loop {
+        let mut watcher = taskwatch::spawn(adb.clone(), serial.clone());
+        let mut ended = false;
+        loop {
+            let deadline = tracker.deadline();
             tokio::select! {
-                cmd = cmds.recv() => cmd.map(Some),
-                _ = tokio::time::sleep(EXIT_IDLE_POLL) => Some(None),
+                update = watcher.rx.recv() => {
+                    let now = tokio::time::Instant::now();
+                    let verdict = match update {
+                        Some(taskwatch::Update::Task(ev)) => tracker.apply(&ev, now),
+                        Some(taskwatch::Update::Ready) => {
+                            restarts = 0;
+                            tracker.ready(now)
+                        }
+                        Some(taskwatch::Update::Unavailable(reason)) => {
+                            if reason == taskwatch::EXITED {
+                                ended = true;
+                                None
+                            } else {
+                                debug!(%serial, %reason, "no task watcher: reading the task list after Back");
+                                break 'watch;
+                            }
+                        }
+                        None => break,
+                    };
+                    if let Some(verdict) = verdict {
+                        announce_exit(&fanout, &serial, &package, verdict);
+                    }
+                }
+                cmd = cmds.recv() => match cmd {
+                    None => return,
+                    Some(ExitCmd::Restarted) => {
+                        tracker.restart();
+                        fanout.set_app_exited(None);
+                    }
+                    Some(ExitCmd::Check) => {}
+                },
+                () = async {
+                    match deadline {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if let Some(verdict) = tracker.tick(tokio::time::Instant::now()) {
+                        announce_exit(&fanout, &serial, &package, verdict);
+                    }
+                }
             }
-        };
-        let burst = match cmd {
-            None => return,
-            Some(Some(ExitCmd::Restarted)) => {
-                detector.restart();
+        }
+        // The device closed the watcher (adb reconnect, Wi-Fi blip): start it
+        // again, a few times, before settling for the fallback.
+        if !ended {
+            break;
+        }
+        restarts += 1;
+        if restarts > TASKWATCH_RESTARTS {
+            break;
+        }
+        info!(%serial, "task watcher ended: restarting it");
+        drop(watcher);
+        tokio::time::sleep(TASKWATCH_RESTART_DELAY).await;
+        tracker.resync();
+    }
+    fallback_app_exit(&adb, &serial, &package, display, &fanout, &mut cmds).await;
+}
+
+/// The one task-list check after a Back, for devices without the task watcher.
+async fn fallback_app_exit(
+    adb: &crate::adb::AdbClient,
+    serial: &str,
+    package: &str,
+    display: u32,
+    fanout: &Fanout,
+    cmds: &mut mpsc::UnboundedReceiver<ExitCmd>,
+) {
+    let mut gone = false;
+    while let Some(cmd) = cmds.recv().await {
+        match cmd {
+            ExitCmd::Restarted => {
+                gone = false;
                 fanout.set_app_exited(None);
-                continue;
             }
-            Some(Some(ExitCmd::Check)) => true,
-            Some(None) => false,
-        };
-        let mut earlier = Duration::ZERO;
-        for at in EXIT_CHECKS {
-            tokio::time::sleep(at.saturating_sub(earlier)).await;
-            earlier = at;
-            let Some(present) = app_present(&adb, &serial, display, &package).await else {
-                continue;
-            };
-            if detector.observe(present) {
-                info!(%serial, %package, "remote app left its virtual display");
-                fanout.set_app_exited(Some(package.clone()));
-                break;
+            ExitCmd::Check if !gone => {
+                tokio::time::sleep(FALLBACK_CHECK).await;
+                let present = match adb.shell(serial, scrcpy::appexit::DUMP_CMD).await {
+                    Ok(dump) => scrcpy::appexit::app_on_display(&dump, display, package),
+                    Err(err) => {
+                        debug!(%serial, "app task list failed: {err:#}");
+                        true
+                    }
+                };
+                if !present {
+                    gone = true;
+                    announce_exit(fanout, serial, package, taskwatch::Verdict::Gone);
+                }
             }
-            // An idle check goes on only to confirm a miss of an app seen
-            // before; one after a Back runs its course.
-            if !burst && !detector.is_missing() {
-                break;
-            }
+            ExitCmd::Check => {}
         }
     }
 }

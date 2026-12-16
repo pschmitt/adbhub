@@ -1,7 +1,7 @@
 //! Forwarding the device's vibrations.
 //!
 //! adbhub runs [`CLASS`] (helper/vibwatch/) on the device with `app_process`,
-//! like scrcpy-server. It registers a vibrator state listener per vibrator
+//! like scrcpy-server. The same jar holds the task watcher (`crate::taskwatch`). It registers a vibrator state listener per vibrator
 //! (Android 12+, the shell user may) and prints one line per state change.
 //! This module pushes the jar, parses the lines and turns them into
 //! [`Event`]s: the timing (a short tick is one pulse, a long vibration is on
@@ -261,8 +261,13 @@ fn jar_sha256() -> String {
         .collect()
 }
 
+/// One push at a time: the vibration and the task watcher share the jar, and
+/// both may find it missing at once.
+static PUSH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Pushes the jar unless the device has this exact one.
 pub async fn ensure_jar(adb: &AdbClient, serial: &str) -> Result<()> {
+    let _one_at_a_time = PUSH.lock().await;
     let out = adb
         .shell(serial, &format!("sha256sum {REMOTE_JAR} 2>/dev/null"))
         .await?;

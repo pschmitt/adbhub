@@ -1,5 +1,6 @@
-# VibWatch (helper/vibwatch/): the program adbhub runs with app_process on a
-# device to learn when it vibrates. It uses reflection only, so javac needs
+# VibWatch and TaskWatch (helper/vibwatch/): the programs adbhub runs with
+# app_process on a device to learn when it vibrates and when an app's task
+# changes. It uses reflection only, so javac needs
 # nothing but android.jar, and d8 turns the classes into a dex jar.
 #
 # Like the helper APK it builds on x86_64 only (Android's build-tools) and the
@@ -34,7 +35,10 @@ stdenvNoCC.mkDerivation {
 
   src = lib.fileset.toSource {
     root = ../helper/vibwatch;
-    fileset = ../helper/vibwatch/src;
+    fileset = lib.fileset.unions [
+      ../helper/vibwatch/src
+      ../helper/vibwatch/stubs
+    ];
   };
 
   nativeBuildInputs = [
@@ -45,10 +49,13 @@ stdenvNoCC.mkDerivation {
   buildPhase = ''
     runHook preBuild
     mkdir -p classes dex
+    # stubs/ holds compile-time stand-ins for hidden framework classes: they are
+    # on the class path of javac but not in the dex (the framework's own is used).
     javac --release 8 -nowarn -encoding UTF-8 \
-      -classpath ${androidJar} -d classes $(find src -name '*.java' | sort)
+      -classpath ${androidJar} -d classes \
+      $(find src stubs -name '*.java' | sort)
     ${buildTools}/d8 --release --min-api 26 --lib ${androidJar} \
-      --output dex $(find classes -name '*.class' | sort)
+      --classpath classes --output dex $(find classes/dev -name '*.class' | sort)
     touch -d @0 dex/classes.dex
     (cd dex && zip -X -q ../vibwatch.jar classes.dex)
     runHook postBuild

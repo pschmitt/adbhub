@@ -116,7 +116,10 @@ after 3 s without telling the viewers.
 The jar is committed as `helper/vibwatch.jar`, built reproducibly by
 `nix/vibwatch.nix` (javac and d8 from the Android SDK build-tools) and embedded
 in the binary. After a change in `helper/vibwatch/` run `nix run .#update-helper`;
-the check `vibwatch-up-to-date` fails otherwise.
+the check `vibwatch-up-to-date` fails otherwise. The same jar also holds the
+task watcher (`dev.adbhub.TaskWatch`, see [Remote apps](remote-apps.md#when-the-app-closes));
+`helper/vibwatch/stubs/` has the compile-time stand-in of a hidden framework class
+it extends, which is not part of the dex.
 
 Watcher output, for the curious (run by hand with stdin held open):
 

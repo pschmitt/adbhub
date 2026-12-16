@@ -5,17 +5,19 @@
 //! display stays but is empty, and the page should say so (and close the PWA
 //! where the browser lets it).
 //!
-//! The reliable signal is the activity manager's task list for that display:
-//! `dumpsys activity activities` prints a `Display #<id>` section per display
-//! with one `* Hist` line per activity record (`ActivityRecord{<hash> u0
-//! <package>/<class> t<task>}`). The record of a finishing app is removed
-//! within about 300 ms of the Back (checked on a Pixel 5, Android 17); in
-//! between its task turns invisible. A root activity that merely moves its
-//! task to the back (`moveTaskToBack`, what Android does for launcher roots)
-//! keeps its record: that is not an exit, the app is still shown.
+//! The signal is the device's own: the task watcher (`crate::taskwatch`) is told
+//! by the activity task manager the moment a task is removed or covered, and
+//! `crate::taskwatch::AppTracker` decides. This module is what remains for a
+//! device where the watcher cannot run (before Android 13, or a refused
+//! registration): the activity manager's task list for the display, read once
+//! after each forwarded Back. `dumpsys activity activities` prints a
+//! `Display #<id>` section per display with one `* Hist` line per activity
+//! record (`ActivityRecord{<hash> u0 <package>/<class> t<task>}`); the record of
+//! a finishing app is removed within about 300 ms of the Back (checked on a
+//! Pixel 5, Android 17). A root activity that merely moves its task to the back
+//! (`moveTaskToBack`) keeps its record: that is not an exit.
 //!
-//! Everything here is pure (parsing and the decision); the polling is in
-//! `crate::web::stream`.
+//! Everything here is pure (parsing); the checking is in `crate::web::stream`.
 
 use std::collections::BTreeSet;
 
@@ -71,57 +73,6 @@ pub fn packages_on_display(dump: &str, display: u32) -> BTreeSet<String> {
 /// Whether `package` has an activity on `display`.
 pub fn app_on_display(dump: &str, display: u32, package: &str) -> bool {
     packages_on_display(dump, display).contains(package)
-}
-
-/// How many checks in a row must miss the app before it counts as gone:
-/// the task list is momentarily without it while the app restarts itself.
-const MISSES_TO_EXIT: u8 = 2;
-
-/// Decides from successive checks whether the app has exited.
-#[derive(Debug, Default)]
-pub struct ExitDetector {
-    seen: bool,
-    misses: u8,
-    gone: bool,
-}
-
-impl ExitDetector {
-    /// Feeds one check; true exactly once, when the app is judged gone. An
-    /// app that was never seen (still starting) is never gone.
-    pub fn observe(&mut self, present: bool) -> bool {
-        if self.gone {
-            return false;
-        }
-        if present {
-            self.seen = true;
-            self.misses = 0;
-            return false;
-        }
-        if !self.seen {
-            return false;
-        }
-        self.misses += 1;
-        if self.misses >= MISSES_TO_EXIT {
-            self.gone = true;
-            return true;
-        }
-        false
-    }
-
-    /// The app is judged gone and nothing started it again.
-    pub fn is_gone(&self) -> bool {
-        self.gone
-    }
-
-    /// The app was seen and the last check missed it.
-    pub fn is_missing(&self) -> bool {
-        self.seen && self.misses > 0 && !self.gone
-    }
-
-    /// The app is being started again: watch for it from scratch.
-    pub fn restart(&mut self) {
-        *self = Self::default();
-    }
 }
 
 #[cfg(test)]
@@ -220,52 +171,5 @@ Display #3 (activities from top to bottom):
       * Hist #0: ActivityRecord{abc123 u10 com.example.app/com.example.app.Main t9 f}
 ";
         assert!(app_on_display(odd, 3, "com.example.app"));
-    }
-
-    #[test]
-    fn the_app_is_gone_after_two_misses() {
-        let mut d = ExitDetector::default();
-        assert!(!d.observe(true));
-        assert!(!d.observe(false));
-        assert!(!d.is_gone());
-        assert!(d.observe(false));
-        assert!(d.is_gone());
-        // Said once.
-        assert!(!d.observe(false));
-    }
-
-    #[test]
-    fn a_blip_in_the_task_list_is_not_an_exit() {
-        let mut d = ExitDetector::default();
-        assert!(!d.observe(true));
-        assert!(!d.observe(false));
-        assert!(!d.observe(true));
-        assert!(!d.observe(false));
-        assert!(!d.is_gone());
-    }
-
-    #[test]
-    fn an_app_that_never_showed_up_is_not_gone() {
-        let mut d = ExitDetector::default();
-        for _ in 0..10 {
-            assert!(!d.observe(false));
-        }
-        assert!(!d.is_gone());
-    }
-
-    #[test]
-    fn restarting_the_app_watches_from_scratch() {
-        let mut d = ExitDetector::default();
-        d.observe(true);
-        d.observe(false);
-        assert!(d.observe(false));
-        d.restart();
-        assert!(!d.is_gone());
-        // Still starting: absence is not an exit yet.
-        assert!(!d.observe(false));
-        assert!(!d.observe(false));
-        assert!(!d.observe(true));
-        assert!(!d.observe(false));
-        assert!(d.observe(false));
     }
 }
