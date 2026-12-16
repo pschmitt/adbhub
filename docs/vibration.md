@@ -28,19 +28,35 @@ their length). The delay is about 15 ms on the device plus the network, plus the
 vibration's own length for a pulse (it is reported when it ends) and 25 ms plus the
 state read (see "How it works") for a long one.
 
-### Taps on a remote app feel nothing
+### Taps on a remote app
 
 When the Screen view shows a remote app on its **own virtual display**
-(`new_display`, "Own virtual display" and PWA remote apps), the device does
-not vibrate for your taps at all, so there is nothing to forward: scrcpy
-creates that display with `VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED`
-(Android 13+, hard-coded in scrcpy-server's `NewDisplayCapture`), and
+(`new_display`, "Own virtual display" and PWA remote apps), scrcpy creates the
+display with `VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED` (Android 13+,
+hard-coded in scrcpy-server's `NewDisplayCapture`), and
 `ViewRootImpl#performHapticFeedback` returns early for such a display
-(`Display.FLAG_TOUCH_FEEDBACK_DISABLED`), so no vibrator call is made. Long
-presses and haptics an app plays itself on another path may still arrive.
+(`Display.FLAG_TOUCH_FEEDBACK_DISABLED`), so apps (a PIN pad, keyboard keys)
+make no vibrator call and there is nothing to forward. With the stock server
 `dumpsys display` shows `FLAG_TOUCH_FEEDBACK_DISABLED` on the scrcpy display.
-adbhub cannot change the flag of a display scrcpy created; a server patched
-to leave it off would fix it.
+
+adbhub therefore ships a **patched scrcpy-server** (`nix/scrcpy-server.nix`,
+`packages.x86_64-linux.scrcpy-server`; the NixOS module uses it by default, see
+`services.adbhub.scrcpyServerPackage`). It is scrcpy 5.0.1 built from source
+with scrcpy's own `build_without_gradle.sh` and one new option,
+`vd_touch_feedback=true|false`. Default `false` leaves the flag set exactly as
+stock; `true` leaves it off, so apps vibrate normally and the forwarding works.
+
+adbhub sends `vd_touch_feedback=true` (query `vd_touch_feedback` of the stream
+WebSocket) only for a virtual display and only when the window has **Vibration**
+on (so in practice the installed PWA on Android). Desktop browsers, the CLI
+and the TUI never ask for it. The flag is fixed when the display is created, so
+changing the Vibration switch on a virtual screen **restarts the stream** (it
+is a "restarts" entry in Stream settings, staged with Apply). A viewer that
+joins a running shared session with a different wish joins it as it is: it has
+the haptics only if the viewer that started the session had Vibration on, until
+one of them restarts the stream. With a stock server (`scrcpyServerPackage =
+null`, another jar in `scrcpy_server_jar`) the option is ignored with a warning
+in the server log, and taps on a virtual display stay silent.
 
 ## Requirements
 

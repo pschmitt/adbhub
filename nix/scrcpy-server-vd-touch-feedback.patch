@@ -1,0 +1,62 @@
+--- a/server/src/main/java/com/genymobile/scrcpy/Options.java
++++ b/server/src/main/java/com/genymobile/scrcpy/Options.java
+@@ -67,6 +67,7 @@
+     private NewDisplay newDisplay;
+     private boolean vdDestroyContent = true;
+     private boolean vdSystemDecorations = true;
++    private boolean vdTouchFeedback;
+     private boolean flexDisplay;
+
+     private boolean keepActive;
+@@ -263,6 +264,10 @@
+         return vdDestroyContent;
+     }
+
++    public boolean getVDTouchFeedback() {
++        return vdTouchFeedback;
++    }
++
+     public boolean getVDSystemDecorations() {
+         return vdSystemDecorations;
+     }
+@@ -527,6 +532,9 @@
+                 case "vd_destroy_content":
+                     options.vdDestroyContent = Boolean.parseBoolean(value);
+                     break;
++                case "vd_touch_feedback":
++                    options.vdTouchFeedback = Boolean.parseBoolean(value);
++                    break;
+                 case "vd_system_decorations":
+                     options.vdSystemDecorations = Boolean.parseBoolean(value);
+                     break;
+--- a/server/src/main/java/com/genymobile/scrcpy/video/NewDisplayCapture.java
++++ b/server/src/main/java/com/genymobile/scrcpy/video/NewDisplayCapture.java
+@@ -60,6 +60,7 @@
+     private final float angle;
+     private final boolean vdDestroyContent;
+     private final boolean vdSystemDecorations;
++    private final boolean vdTouchFeedback;
+     private final boolean flexDisplay;
+
+     private VideoConstraints videoConstraints;
+@@ -87,6 +88,7 @@
+         this.angle = options.getAngle();
+         this.vdDestroyContent = options.getVDDestroyContent();
+         this.vdSystemDecorations = options.getVDSystemDecorations();
++        this.vdTouchFeedback = options.getVDTouchFeedback();
+         this.flexDisplay = options.getFlexDisplay();
+     }
+
+@@ -224,8 +226,10 @@
+             if (Build.VERSION.SDK_INT >= AndroidVersions.API_33_ANDROID_13) {
+                 flags |= VIRTUAL_DISPLAY_FLAG_TRUSTED
+                         | VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP
+-                        | VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED
+-                        | VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED;
++                        | VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED;
++                if (!vdTouchFeedback) {
++                    flags |= VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED;
++                }
+                 if (Build.VERSION.SDK_INT >= AndroidVersions.API_34_ANDROID_14) {
+                     flags |= VIRTUAL_DISPLAY_FLAG_OWN_FOCUS
+                             | VIRTUAL_DISPLAY_FLAG_DEVICE_DISPLAY_GROUP;

@@ -43,7 +43,9 @@
 - `adb-server.service`: runs `adb -L tcp:5037 nodaemon server` under
   `services.adbhub.user`.
 - `adbhub.service`: runs `adbhub serve` with a generated TOML config,
-  `scrcpy-server` path from `pkgs.scrcpy`, and `AmbientCapabilities = [ "CAP_NET_RAW" ]`
+  `scrcpy-server` path from `services.adbhub.scrcpyServerPackage` (adbhub's
+  [patched server](vibration.md#taps-on-a-remote-app), `null` for the stock one of
+  `pkgs.scrcpy`), and `AmbientCapabilities = [ "CAP_NET_RAW" ]`
   when interface-bound listeners are configured.
 - `services.adbhub.scan.{enable,subnets,ports,interval}`: the `[scan]` section (see
   [Network scan](scan.md)); `interval` unset means hourly on the hub and off on a node.

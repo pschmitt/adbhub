@@ -265,8 +265,11 @@ export function buildStreamSettings(ctx: StreamSettingsContext): Setting[] {
       title: "Vibration",
       hint: vibrationProblem
         ? `${vibrationProblem} (Chrome on Android can).`
-        : "Vibrate this device when the phone vibrates (Android 12+).",
+        : "Vibrate this device when the phone vibrates (Android 12+). On a virtual screen this also turns on its touch haptics (restarts the stream).",
       disabled: vibrationProblem !== null,
+      // Apps on a virtual display only vibrate when it is created with touch
+      // haptics (a stream restart); the physical screen needs none.
+      restarts: (activeRemoteApp && displayPreset !== "device") || (!activeRemoteApp && screenVirtual),
       control: { kind: "switch", value: vibrationOn, set: (v) => v !== vibrationOn && toggleVibration() },
     });
     if (conn.decision.active || audioInLite) {

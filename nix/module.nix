@@ -281,7 +281,11 @@ let
       inherit (cfg) listen;
       adb_addr = cfg.adbAddr;
       connect_interval = cfg.connectInterval;
-      scrcpy_server_jar = "${cfg.scrcpyPackage}/share/scrcpy/scrcpy-server";
+      scrcpy_server_jar =
+        if cfg.scrcpyServerPackage != null then
+          "${cfg.scrcpyServerPackage}/share/scrcpy/scrcpy-server"
+        else
+          "${cfg.scrcpyPackage}/share/scrcpy/scrcpy-server";
       scrcpy_server_version = cfg.scrcpyPackage.version;
       declaroid_bin = cfg.declaroidBin;
       cache_dir = cfg.cacheDir;
@@ -311,11 +315,14 @@ let
           confirm = lib.filterAttrs (_: v: v != null) { inherit (d.confirm) connect unlock; };
         }
         // lib.optionalAttrs (d.commands != { }) {
-          commands = lib.mapAttrs (_: c: {
-            inherit (c) label exec;
-            auto_on_offline_select = c.autoOnOfflineSelect;
-          }
-          // lib.optionalAttrs (c.role != null) { inherit (c) role; }) d.commands;
+          commands = lib.mapAttrs (
+            _: c:
+            {
+              inherit (c) label exec;
+              auto_on_offline_select = c.autoOnOfflineSelect;
+            }
+            // lib.optionalAttrs (c.role != null) { inherit (c) role; }
+          ) d.commands;
         }
         // lib.optionalAttrs (d.proxy.enable && d.proxy.port != null) {
           proxy = {
@@ -407,6 +414,20 @@ in
 
     adbPackage = lib.mkPackageOption pkgs "android-tools" { };
     scrcpyPackage = lib.mkPackageOption pkgs "scrcpy" { };
+
+    scrcpyServerPackage = mkOption {
+      type = types.nullOr types.package;
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.scrcpy-server or null;
+      defaultText = lib.literalExpression "adbhub's patched scrcpy-server (x86_64-linux), else null";
+      description = ''
+        Package providing `share/scrcpy/scrcpy-server`, which adbhub pushes to
+        the devices. The default is scrcpy-server built from source without
+        a `vd_touch_feedback` option that adbhub sets for viewers playing the
+        device's vibrations (without it apps on a `new_display` display never
+        vibrate, so there is nothing to forward; see docs/vibration.md). It must have the version of
+        `scrcpyPackage`. Set to `null` for the stock server of `scrcpyPackage`.
+      '';
+    };
 
     user = mkOption {
       type = types.str;

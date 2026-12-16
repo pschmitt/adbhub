@@ -437,6 +437,9 @@ export function ScrcpyViewer({
   // An app on its own (virtual) display runs while the phone is locked: the
   // lock screen only matters when mirroring the physical screen.
   const virtualDisplay = Boolean(startApp) || displayPreset !== "device";
+  // Touch haptics on the virtual display (a patched scrcpy-server option, fixed
+  // when the display is created): wanted by a window that plays the vibrations.
+  const vdHaptics = virtualDisplay && vibration;
   const lite = useLite();
   const conn = useConnection();
   const lockEvery = policy(lite).every.lock;
@@ -516,7 +519,7 @@ export function ScrcpyViewer({
     setAudioRole(null);
     onAudioRoleRef.current?.(null);
     setViewers(1);
-    const settingsKey = JSON.stringify([deviceId, startApp, displayPreset, standalone, stayAwake, orientation, floating, wantAudio]);
+    const settingsKey = JSON.stringify([deviceId, startApp, displayPreset, standalone, stayAwake, orientation, floating, wantAudio, vdHaptics]);
     const settingsChanged = lastSettingsRef.current !== null && lastSettingsRef.current !== settingsKey;
     lastSettingsRef.current = settingsKey;
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -535,6 +538,8 @@ export function ScrcpyViewer({
     if (settingsChanged || restartNextRef.current) params.set("restart", "true");
     restartNextRef.current = false;
     params.set("stay_awake", stayAwake ? "true" : "false");
+    // The haptics flag is fixed when the virtual display is created.
+    if (vdHaptics) params.set("vd_touch_feedback", "true");
     if (orientation !== "auto") params.set("orientation", orientation);
     if (startApp) {
       params.set("start_app", startApp);
@@ -795,7 +800,7 @@ export function ScrcpyViewer({
       if (decoderRef.current === decoder) decoderRef.current = null;
       wsRef.current = null;
     };
-  }, [deviceId, startApp, displayPreset, standalone, stayAwake, orientation, attempt, floating, gate, audio, audioInLite]);
+  }, [deviceId, startApp, displayPreset, standalone, stayAwake, orientation, attempt, floating, gate, audio, audioInLite, vdHaptics]);
 
   // "Take over audio": this window plays the device's sound from now on.
   // Called from a click, which lets the browser start the audio context.

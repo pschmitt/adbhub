@@ -32,6 +32,7 @@
           };
           adbhub-helper = pkgsAndroid.callPackage ./nix/helper.nix { };
           adbhub-vibwatch = pkgsAndroid.callPackage ./nix/vibwatch.nix { };
+          scrcpy-server = pkgsAndroid.callPackage ./nix/scrcpy-server.nix { };
           adbhub-web = pkgs.callPackage ./nix/web.nix { };
           adbhub = pkgs.callPackage ./nix/package.nix {
             craneLib = crane.mkLib pkgs;
@@ -43,7 +44,7 @@
             default = adbhub;
             inherit adbhub adbhub-web;
           }
-          // lib.optionalAttrs isX86 { inherit adbhub-helper adbhub-vibwatch; };
+          // lib.optionalAttrs isX86 { inherit adbhub-helper adbhub-vibwatch scrcpy-server; };
 
           apps = {
             default = {

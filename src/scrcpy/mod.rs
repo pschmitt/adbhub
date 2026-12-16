@@ -29,11 +29,23 @@ pub struct ScrcpyOptions {
     /// Forward the device's audio (Opus, Android 11+) over an extra socket.
     /// Off (the default) starts the server with `audio=false`, as before.
     pub audio: Option<bool>,
+    /// Keep the device's touch haptics on the virtual display (`new_display`):
+    /// the patched scrcpy-server (`vd_touch_feedback=true`) leaves
+    /// VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED off, so apps vibrate for
+    /// taps and the vibration forwarding has something to forward. Set for
+    /// viewers that play the device's vibrations. A stock server ignores it.
+    pub vd_touch_feedback: Option<bool>,
 }
 
 impl ScrcpyOptions {
     pub fn wants_audio(&self) -> bool {
         self.audio.unwrap_or(false)
+    }
+
+    /// Whether the virtual display is to keep touch haptics. Only a virtual
+    /// display has the flag, so it is off for the physical screen.
+    pub fn wants_vd_touch_feedback(&self) -> bool {
+        self.vd_touch_feedback.unwrap_or(false) && virtual_size(self).is_some()
     }
 
     /// Whether a viewer asking for `other` can share a session started with
@@ -55,6 +67,7 @@ impl ScrcpyOptions {
             && self.orientation == other.orientation
             && self.stay_awake.unwrap_or(true) == other.stay_awake.unwrap_or(true)
             && self.wants_audio() == other.wants_audio()
+            && self.wants_vd_touch_feedback() == other.wants_vd_touch_feedback()
             && virt(self) == virt(other)
     }
 }
@@ -415,6 +428,9 @@ fn server_args(
         if opts.start_app.is_some() {
             // A remote app fills its display: no status or navigation bar.
             args.push("vd_system_decorations=false".to_owned());
+        }
+        if opts.wants_vd_touch_feedback() {
+            args.push("vd_touch_feedback=true".to_owned());
         }
     }
     args
@@ -935,6 +951,7 @@ mod tests {
             height: None,
             dpi: None,
             audio,
+            vd_touch_feedback: None,
         }
     }
 
@@ -969,6 +986,27 @@ mod tests {
         assert!(args.contains(&"audio_source=output".to_owned()), "{args:?}");
         assert!(args.contains(&"video=true".to_owned()));
         assert!(args.contains(&"control=true".to_owned()));
+    }
+
+    #[test]
+    fn touch_haptics_are_asked_for_only_on_a_virtual_display() {
+        let arg = "vd_touch_feedback=true".to_owned();
+        let mut o = opts(None);
+        o.vd_touch_feedback = Some(true);
+        assert!(!server_args("/x.jar", "5.0.1", "0000abcd", &o).contains(&arg));
+        o.width = Some(1080);
+        o.height = Some(2340);
+        assert!(server_args("/x.jar", "5.0.1", "0000abcd", &o).contains(&arg));
+        o.vd_touch_feedback = Some(false);
+        assert!(!server_args("/x.jar", "5.0.1", "0000abcd", &o).contains(&arg));
+        // A changed wish needs a new display, so a restart.
+        let mut on = o.clone();
+        on.vd_touch_feedback = Some(true);
+        assert!(!o.same_settings(&on));
+        // Not on the physical screen: nothing to restart for.
+        let mut phys = opts(None);
+        phys.vd_touch_feedback = Some(true);
+        assert!(phys.same_settings(&opts(None)));
     }
 
     #[test]
