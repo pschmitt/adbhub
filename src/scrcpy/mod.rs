@@ -9,6 +9,8 @@ use tracing::{debug, info, warn};
 
 use crate::adb::AdbClient;
 
+pub mod share;
+
 pub const REMOTE_SCRCPY_JAR: &str = "/data/local/tmp/adbhub-scrcpy-server.jar";
 
 #[derive(Debug, Clone, Deserialize)]
@@ -32,6 +34,28 @@ pub struct ScrcpyOptions {
 impl ScrcpyOptions {
     pub fn wants_audio(&self) -> bool {
         self.audio.unwrap_or(false)
+    }
+
+    /// Whether a viewer asking for `other` can share a session started with
+    /// `self`: same app and same kind of display (the physical one, or a
+    /// virtual one). Viewers that differ here cannot share one stream.
+    pub fn same_stream(&self, other: &ScrcpyOptions) -> bool {
+        self.start_app == other.start_app
+            && virtual_size(self).is_some() == virtual_size(other).is_some()
+    }
+
+    /// Whether `other` would start the server with the same settings (size,
+    /// bitrate, fps, orientation, audio, virtual display, stay awake).
+    /// Different settings need a restart of the shared session.
+    pub fn same_settings(&self, other: &ScrcpyOptions) -> bool {
+        let virt = |o: &ScrcpyOptions| virtual_size(o).map(|s| (s, o.dpi.unwrap_or(420)));
+        self.max_size == other.max_size
+            && self.bitrate == other.bitrate
+            && self.fps == other.fps
+            && self.orientation == other.orientation
+            && self.stay_awake.unwrap_or(true) == other.stay_awake.unwrap_or(true)
+            && self.wants_audio() == other.wants_audio()
+            && virt(self) == virt(other)
     }
 }
 
@@ -932,6 +956,43 @@ mod tests {
         assert!(args.contains(&"audio_source=output".to_owned()), "{args:?}");
         assert!(args.contains(&"video=true".to_owned()));
         assert!(args.contains(&"control=true".to_owned()));
+    }
+
+    #[test]
+    fn viewers_share_a_stream_only_for_the_same_app_and_display_kind() {
+        let base = opts(None);
+        let mut virt = opts(None);
+        virt.width = Some(1080);
+        virt.height = Some(2340);
+        let mut app = virt.clone();
+        app.start_app = Some("com.example.app".into());
+        assert!(base.same_stream(&opts(Some(true))));
+        assert!(virt.same_stream(&virt.clone()));
+        assert!(!base.same_stream(&virt), "physical vs virtual display");
+        assert!(!virt.same_stream(&app), "another app");
+    }
+
+    #[test]
+    fn settings_changes_are_detected() {
+        let a = opts(None);
+        assert!(a.same_settings(&opts(Some(false))), "audio off either way");
+        assert!(!a.same_settings(&opts(Some(true))));
+        let mut b = opts(None);
+        b.bitrate = Some(1);
+        assert!(!a.same_settings(&b));
+        let mut c = opts(None);
+        c.stay_awake = Some(true);
+        assert!(a.same_settings(&c), "stay awake defaults to on");
+        c.stay_awake = Some(false);
+        assert!(!a.same_settings(&c));
+        let mut d = opts(None);
+        d.width = Some(100);
+        d.height = Some(100);
+        let mut e = d.clone();
+        e.dpi = Some(420);
+        assert!(d.same_settings(&e), "dpi defaults to 420");
+        e.height = Some(200);
+        assert!(!d.same_settings(&e));
     }
 
     #[test]

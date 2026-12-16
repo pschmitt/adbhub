@@ -35,7 +35,15 @@ export interface ViewerActions {
   unlock: () => Promise<void>;
   resize: (w: number, h: number) => void;
   resizeToViewport: () => void;
+  /** Make this window the one that plays the device's audio. */
+  takeAudio: () => void;
 }
+
+/**
+ * Where the device's audio stands for this viewer: "off" the shared session
+ * has none, "owner" this window plays it, "other" another window does.
+ */
+export type AudioRole = "off" | "owner" | "other";
 
 interface Props {
   deviceId: string;
@@ -61,6 +69,8 @@ interface Props {
   tv?: boolean;
   /** Forward the device's sound (Android 11+; the stream restarts when this changes). */
   audio?: boolean;
+  /** Reports whether this window plays the stream's audio (null: not known yet). */
+  onAudioRole?: (role: AudioRole | null) => void;
   /** The stream's current size (shown in the page menu). */
   onSize?: (size: { width: number; height: number } | null) => void;
 }
@@ -122,6 +132,7 @@ export function ScrcpyViewer({
   onExitRemoteApp,
   onScreenshot,
   onSize,
+  onAudioRole,
   audio = false,
   tv = false,
 }: Props) {
@@ -200,6 +211,19 @@ export function ScrcpyViewer({
   const decoderRef = useRef<VideoSink | null>(null);
   const audioRef = useRef<AudioPlayer | null>(null);
   const [audioStatus, setAudioStatus] = useState<AudioStatus | null>(null);
+  // The shared session: who plays the audio, and how many windows watch.
+  const [audioRole, setAudioRole] = useState<AudioRole | null>(null);
+  const [viewers, setViewers] = useState(1);
+  const onAudioRoleRef = useRef(onAudioRole);
+  onAudioRoleRef.current = onAudioRole;
+  useEffect(() => () => onAudioRoleRef.current?.(null), []);
+  // Set by the stream effect: starts this window's audio player (inside a
+  // click, so the browser lets it play).
+  const ensurePlayerRef = useRef<(() => AudioPlayer | null) | null>(null);
+  // The settings of the last connect: a change (not a plain reconnect) tells
+  // the server to restart the shared session with them.
+  const lastSettingsRef = useRef<string | null>(null);
+  const restartNextRef = useRef(false);
   const startedAtRef = useRef(0);
   const [encoder, setEncoder] = useState<string | null>(null);
   const touchLayerRef = useRef<HTMLDivElement>(null);
@@ -316,6 +340,7 @@ export function ScrcpyViewer({
       unlock: triggerUnlock,
       resize: resizeVirtualDisplay,
       resizeToViewport,
+      takeAudio,
     };
     return () => {
       actionsRef.current = null;
@@ -384,12 +409,16 @@ export function ScrcpyViewer({
     const audioProblem = audio ? audioUnsupported() : null;
     const wantAudio = audio && !audioProblem;
     let player: AudioPlayer | null = null;
-    if (wantAudio) {
+    const startPlayer = () => {
       try {
         player = new AudioPlayer(setAudioStatus);
       } catch (err) {
         setAudioStatus({ state: "unavailable", muted: false, reason: `cannot start audio: ${err}` });
       }
+      audioRef.current = player;
+    };
+    if (wantAudio) {
+      startPlayer();
     } else if (audioProblem) {
       setAudioStatus({ state: "unavailable", muted: false, reason: audioProblem });
       toast(`Audio unavailable: ${audioProblem}`, "err", "screen");
@@ -397,6 +426,18 @@ export function ScrcpyViewer({
       setAudioStatus(null);
     }
     audioRef.current = player;
+    // This window may become the audio owner later (a click on "Take over audio").
+    ensurePlayerRef.current = () => {
+      if (!player && !audioUnsupported()) startPlayer();
+      return player;
+    };
+    let role: AudioRole | null = null;
+    setAudioRole(null);
+    onAudioRoleRef.current?.(null);
+    setViewers(1);
+    const settingsKey = JSON.stringify([deviceId, startApp, displayPreset, standalone, stayAwake, orientation, floating, audio]);
+    const settingsChanged = lastSettingsRef.current !== null && lastSettingsRef.current !== settingsKey;
+    lastSettingsRef.current = settingsKey;
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const params = new URLSearchParams();
     if (sessionStorage.getItem(confirmKey) === "1") params.set("confirmed", "1");
@@ -404,6 +445,11 @@ export function ScrcpyViewer({
     params.set("bitrate", String(REQUESTED_BITRATE));
     params.set("fps", String(REQUESTED_FPS));
     if (player) params.set("audio", "true");
+    // Binary messages carry a tag byte (video or audio): this page can be
+    // given the audio later by a click on "Take over audio".
+    params.set("tagged", "true");
+    if (settingsChanged || restartNextRef.current) params.set("restart", "true");
+    restartNextRef.current = false;
     params.set("stay_awake", stayAwake ? "true" : "false");
     if (orientation !== "auto") params.set("orientation", orientation);
     if (startApp) {
@@ -569,10 +615,28 @@ export function ScrcpyViewer({
           }
         } else if (msg.type === "encoder") {
           setEncoder(String(msg.encoder));
+        } else if (msg.type === "audio_owner") {
+          const next: AudioRole = !msg.session_audio ? "off" : msg.owner ? "owner" : "other";
+          if (next === "owner") ensurePlayerRef.current?.();
+          if (role === "owner" && next === "other") {
+            toast("Audio playing in another window", "info", "screen");
+          } else if (role === "other" && next === "owner") {
+            toast("Audio now plays in this window", "ok", "screen");
+          }
+          role = next;
+          setAudioRole(next);
+          onAudioRoleRef.current?.(next);
+        } else if (msg.type === "viewers") {
+          setViewers(Number(msg.count) || 1);
+        } else if (msg.type === "restarting") {
+          setStatus("Restarting...");
+          toast(String(msg.reason ?? "Settings changed by another viewer"), "info", "screen");
         } else if (msg.type === "audio_unavailable") {
           const reason = String(msg.reason ?? "unknown reason");
-          player?.unavailable(reason);
-          toast(`Audio unavailable: ${reason}`, "err", "screen");
+          if (player) {
+            player.unavailable(reason);
+            toast(`Audio unavailable: ${reason}`, "err", "screen");
+          }
         } else if (msg.type === "clipboard") {
           clipFromDeviceRef.current(String(msg.text ?? ""));
         } else if (msg.type === "error") {
@@ -580,12 +644,10 @@ export function ScrcpyViewer({
           setStatus(msg.message);
         }
       } else if (ev.data instanceof ArrayBuffer) {
-        if (!player) {
-          decoder.feedPacket(ev.data);
-        } else if (ev.data.byteLength > 1) {
-          // With audio on, the first byte tells video (0) from audio (1).
+        if (ev.data.byteLength > 1) {
+          // The first byte tells video (0) from audio (1).
           const body = ev.data.slice(1);
-          if (new Uint8Array(ev.data, 0, 1)[0] === 1) player.feed(body);
+          if (new Uint8Array(ev.data, 0, 1)[0] === 1) player?.feed(body);
           else decoder.feedPacket(body);
         }
       }
@@ -599,11 +661,32 @@ export function ScrcpyViewer({
       ws.close();
       decoder.close();
       player?.close();
+      ensurePlayerRef.current = null;
       if (audioRef.current === player) audioRef.current = null;
       if (decoderRef.current === decoder) decoderRef.current = null;
       wsRef.current = null;
     };
   }, [deviceId, startApp, displayPreset, standalone, stayAwake, orientation, attempt, floating, gate, audio]);
+
+  // "Take over audio": this window plays the device's sound from now on.
+  // Called from a click, which lets the browser start the audio context.
+  const takeAudio = () => {
+    const player = ensurePlayerRef.current?.();
+    if (!player) {
+      toast(`Audio unavailable: ${audioUnsupported() ?? "cannot start the audio player"}`, "err", "screen");
+      return;
+    }
+    void player.resume();
+    sendControl({ type: "take_audio" });
+  };
+  // The shared session has no audio but this window wants it: restart it
+  // with audio (for everybody), as the Audio switch does.
+  const turnOnAudio = () => {
+    ensurePlayerRef.current?.();
+    restartNextRef.current = true;
+    toast("Turning on audio (restarting the stream)", "info", "screen");
+    setAttempt((n) => n + 1);
+  };
 
   const sendControl = (payload: object) => {
     const ws = wsRef.current;
@@ -1052,7 +1135,41 @@ export function ScrcpyViewer({
           Arrows move · Enter select · Esc/Backspace back · Home home
         </div>
       )}
-      {audioStatus && (
+      <div class="stream-chips">
+      {viewers > 1 && (
+        <span class="viewers-chip" title="Windows sharing this stream (control from every one of them)">
+          {viewers} viewers
+        </span>
+      )}
+      {audioRole === "other" && audioStatus?.state !== "unavailable" && (
+        <button
+          class="audio-chip take"
+          title="Audio is playing in another window. Click to play it here instead."
+          aria-label="Take over audio"
+          onClick={takeAudio}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M11 5 6 9H2v6h4l5 4z" />
+            <path d="M15.5 8.5a5 5 0 0 1 0 7 M19 5a10 10 0 0 1 0 14" />
+          </svg>
+          <span>Take over audio</span>
+        </button>
+      )}
+      {audioRole === "off" && audio && !audioUnsupported() && audioStatus?.state !== "unavailable" && (
+        <button
+          class="audio-chip take"
+          title="This stream runs without audio. Click to restart it with audio."
+          aria-label="Turn on audio"
+          onClick={turnOnAudio}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M11 5 6 9H2v6h4l5 4z" />
+            <path d="M22 9l-6 6 M16 9l6 6" />
+          </svg>
+          <span>Turn on audio</span>
+        </button>
+      )}
+      {audioStatus && (audioStatus.state === "unavailable" || audioRole === "owner" || audioRole === null) && (
         <button
           class={`audio-chip ${audioStatus.state}${audioStatus.muted ? " muted" : ""}`}
           aria-label={audioChipTitle(audioStatus)}
@@ -1078,6 +1195,7 @@ export function ScrcpyViewer({
           </svg>
         </button>
       )}
+      </div>
       {showTouches && <div class="touch-layer" ref={touchLayerRef} aria-hidden="true" />}
       {statsForNerds && (
         <StatsForNerds

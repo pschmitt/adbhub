@@ -141,8 +141,9 @@ The layout follows the real terminal size, so a phone or a small tmux pane works
   the local adb server (a hub's, or the node's relay) and decodes the H.264
   stream in-process (OpenH264, with [console](https://github.com/pschmitt/console)'s
   viewer), drawn with kitty graphics, also inside tmux with `allow-passthrough`.
-  The pane's session has its own id, so a web UI stream of the same device is not
-  affected. The scrcpy-server jar and version are the ones of the `scrcpy` in use
+  The pane's session has its own id, so it neither takes over nor joins the
+  [shared web UI stream](audio.md#shared-viewing-and-the-audio-owner) of the same
+  device. The scrcpy-server jar and version are the ones of the `scrcpy` in use
   (`--scrcpy`, `ADBHUB_SCRCPY`, `SCRCPY_SERVER_PATH`), as for screenshots. The
   video is stopped when the tab is not on show. The pane has no audio (a terminal
   cannot play it, see [Device audio](audio.md)): use `adbhub scrcpy <device> --audio`.

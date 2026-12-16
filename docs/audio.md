@@ -38,9 +38,53 @@ and unmutes (muting only silences the page; the stream keeps running). It shows:
   behind it drops frames to catch up, and after an underrun it restarts with a
   fresh cushion. Expect roughly 100-200 ms of delay, not lip-sync for video
   calls.
-- A device has one stream: a second viewer takes it over (the first shows
-  "Opened in another window"), and the audio setting of the viewer that started
-  the stream applies. Audio is never mixed or shared between tabs.
+- Audio is for one window at a time, see [Shared viewing](#shared-viewing-and-the-audio-owner).
+
+## Shared viewing and the audio owner
+
+A device runs one scrcpy session, and every window (tab, browser, PWA) that
+opens the Screen view of that device **shares** it: the hub reads the session
+once and fans the video out to all of them, and all of them can control the
+device (touch, keys, clipboard). The overlay shows "2 viewers" when the stream
+is shared. The session stops when the last window leaves. A window that asks for
+another app or the other kind of display (a remote app's virtual display, the
+physical screen) is a different stream: it replaces the running one, and the
+other windows show "Opened in another window" (Reconnect takes it back).
+
+- **Joining** never restarts the stream: a new window gets the codec config
+  and a keyframe (the hub asks the device for one) and shows the picture within
+  a moment. It runs with the settings of the running session.
+- **Changing a setting** in a window (audio, orientation, keep awake, display
+  size) restarts the shared session with the new settings for everybody; the
+  other windows toast "settings changed by another viewer" and pick the
+  stream up again by themselves. A plain reconnect or a page reload is not a
+  change: it joins.
+- A slow window (a bad connection, a throttled background tab) does not slow
+  the others: its queue is bounded, it drops video up to the next keyframe and
+  the hub asks the device for a fresh one.
+
+Exactly **one window plays the audio**, the audio owner, and the hub sends
+audio to that window only (no bandwidth for the others):
+
+- The owner is the window that started the session with audio, or that turned
+  audio on (the Audio switch restarts the session with audio, see above). A
+  window that joins never takes the audio away.
+- Every other window shows a **Take over audio** button (speaker icon and
+  label, top left of the stream; also in the `...` menu and the command
+  palette). A click makes that window the owner: it starts playing, the previous
+  owner is told and shows "Audio playing in another window" with its own
+  button.
+- When the owner leaves, nobody owns the audio (the session keeps running);
+  the remaining windows show **Take over audio**.
+- If the session runs without audio, a window with Audio switched on shows
+  **Turn on audio**, which restarts the session with audio and makes that
+  window the owner. Switching Audio off in any window restarts the session
+  without audio for everybody (the device captures nothing then).
+
+The TUI's Screen pane and `adbhub scrcpy` have their own scrcpy sessions on the
+device (each with its own `scid`, see [TUI](cli.md#tui)); they neither kick nor
+join the shared web stream. Do not run more than the device's encoder allows:
+a device that cannot run two encoders at once makes one of them fail to start.
 
 ## Protocol
 
@@ -54,12 +98,25 @@ framing: an 8-byte header (config flag and PTS in microseconds), a 4-byte size,
 the payload. The Opus config packet is the `OpusHead` that WebCodecs takes as
 the decoder description.
 
-On the stream WebSocket (`/api/ws/scrcpy/<id>?audio=true`) the text messages
-`{"type":"audio","codec":"opus","sample_rate":48000,"channels":2}` and
-`audio_unavailable` are added. Only when `audio=true` is requested, every binary
+On the stream WebSocket (`/api/ws/scrcpy/<id>`) the text messages
+`{"type":"audio","codec":"opus","sample_rate":48000,"channels":2}` (to the
+audio owner, when it starts playing) and `audio_unavailable` (to everybody) are
+added. When the page asks for `audio=true` or `tagged=true`, every binary
 message gets a leading tag byte (`0` video frame, `1` audio frame, then the
-usual 12-byte header and payload); without it the binary messages are the plain
-video frames.
+usual 12-byte header and payload); without either the binary messages are the
+plain video frames. The web UI always sends `tagged=true`, so a window can be
+given the audio later.
+
+Shared viewing adds, server to page: `{"type":"audio_owner","session_audio":
+bool,"owner":bool}` (sent on joining and whenever ownership changes),
+`{"type":"viewers","count":n}` and `{"type":"restarting","reason":...}`. Page
+to server: `{"type":"take_audio"}`, and `{"type":"reset_video"}` (that window
+lost its decoder: it gets the config and the next keyframe again). The query
+parameter `restart=true` marks a connect that changes a setting: if the
+session-level settings (max size, bitrate, fps, orientation, keep awake,
+audio, virtual display size) differ from the running session's, the session
+restarts for every window; without it a connect always joins. Control events
+(touch, keys, clipboard) from every window go to the one control socket.
 
 ## CLI and TUI
 

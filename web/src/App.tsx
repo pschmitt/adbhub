@@ -24,6 +24,7 @@ import {
   ORIENTATIONS,
   Orientation,
   ScrcpyViewer,
+  AudioRole,
   ViewerActions,
   loadOrientation,
 } from "./components/ScrcpyViewer";
@@ -924,6 +925,9 @@ export function App() {
     setAudioByDevice((m) => ({ ...m, [id]: next }));
     toast(next ? "Audio on (restarting the stream)" : "Audio off (restarting the stream)", "ok", "screen");
   };
+  // Another window may play the device's audio: this one can take it over.
+  const [audioRole, setAudioRole] = useState<AudioRole | null>(null);
+  const takeAudio = () => viewerActionsRef.current?.takeAudio();
   const selectedIdRef = useRef(selectedId);
   selectedIdRef.current = selectedId;
   const openShot = (mode: ShotMode = "auto") => {
@@ -1111,6 +1115,9 @@ export function App() {
       a("awake", "Keep screen awake", "sun", toggleStayAwake, stayAwake ? "On" : "Off", "stay on");
       a("touches", "Show touches", "touch", toggleShowTouches, showTouches ? "On" : "Off", "taps pointer indicator");
       a("audio", "Device audio", "volume", toggleAudio, audioOn ? "On" : "Off", "sound speaker mute opus");
+      if (audioRole === "other") {
+        a("take-audio", "Take over audio", "volume", takeAudio, "another window", "sound speaker play here move");
+      }
       a("nerds", "Stats for nerds", "stats", toggleStatsForNerds, statsForNerds ? "On" : "Off", "fps bitrate codec decoder encoder latency overlay debug");
       if (dev.can_unlock) {
         a("unlock", "Unlock device", "unlock", () => void viewerActionsRef.current?.unlock(), undefined, "pin password");
@@ -1517,6 +1524,15 @@ export function App() {
                             <span class="menu-item-icon"><MenuIcon name="volume" />Audio</span>
                             <Switch on={audioOn} />
                           </button>
+                          {audioRole === "other" && (
+                            <button
+                              class="menu-item"
+                              title="Audio is playing in another window: play it here instead"
+                              onClick={takeAudio}
+                            >
+                              <span class="menu-item-icon"><MenuIcon name="volume" />Take over audio</span>
+                            </button>
+                          )}
                           <button class="menu-item" role="switch" aria-checked={statsForNerds} onClick={toggleStatsForNerds}>
                             <span class="menu-item-icon"><MenuIcon name="stats" />Stats for nerds</span>
                             <Switch on={statsForNerds} />
@@ -1725,6 +1741,7 @@ export function App() {
                   autoResizeFs={autoResizeFs}
                   showTouches={showTouches}
                   audio={audioOn}
+                  onAudioRole={setAudioRole}
                   statsForNerds={statsForNerds}
                   transport={selected.transport}
                   tv={selected.form_factor === "tv"}
@@ -1747,6 +1764,7 @@ export function App() {
                   autoResizeFs={autoResizeFs}
                   showTouches={showTouches}
                   audio={audioOn}
+                  onAudioRole={setAudioRole}
                   statsForNerds={statsForNerds}
                   transport={selected.transport}
                   tv={selected.form_factor === "tv"}

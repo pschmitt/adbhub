@@ -21,14 +21,14 @@ use tokio::sync::RwLock;
 use tokio_stream::wrappers::ReceiverStream;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
-use tracing::{debug, info, warn};
+use tracing::info;
 
 use crate::adb::{AdbDevice, DeviceRegistry};
 use crate::apps::AppCatalog;
 use crate::config::{Config, RbwApiConfig, RbwPinRef};
 use crate::declaroid::{DeclaroidAction, Plan, parse_event_line, spawn_declaroid, supports_json};
 use crate::push::{Push, Subscription};
-use crate::scrcpy::{self, ControlEvent, ScrcpyOptions};
+use crate::scrcpy::ScrcpyOptions;
 
 mod app_details;
 mod apps_admin;
@@ -38,6 +38,9 @@ mod glance;
 mod logcat;
 mod notifications;
 mod scan;
+mod stream;
+
+pub use stream::StreamSlot;
 
 #[derive(Embed)]
 #[folder = "web/dist"]
@@ -207,29 +210,9 @@ pub struct AppState {
     pub push: Arc<Push>,
     /// Network scan; `None` when switched off (`scan.enable`).
     pub scan: Option<Arc<crate::scan::hub::ScanHub>>,
-    /// One scrcpy stream per device: older devices cannot run two encoders,
-    /// so a new viewer takes the stream over from the previous one.
+    /// One scrcpy stream per device (older devices cannot run two
+    /// encoders), shared by all its viewers.
     pub streams: std::sync::Mutex<HashMap<String, Arc<StreamSlot>>>,
-}
-
-#[derive(Default)]
-pub struct StreamSlot {
-    /// Held by the running session.
-    running: Arc<tokio::sync::Mutex<()>>,
-    /// The newest viewer's number; older sessions stop when it changes.
-    owner: std::sync::Mutex<Option<tokio::sync::watch::Sender<u64>>>,
-}
-
-impl StreamSlot {
-    /// Claims the stream; returns this viewer's number and a receiver that
-    /// changes when a newer viewer takes over.
-    fn claim(&self) -> (u64, tokio::sync::watch::Receiver<u64>) {
-        let mut owner = self.owner.lock().unwrap();
-        let tx = owner.get_or_insert_with(|| tokio::sync::watch::channel(0).0);
-        let mine = *tx.borrow() + 1;
-        tx.send_replace(mine);
-        (mine, tx.subscribe())
-    }
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -1345,6 +1328,7 @@ async fn ws_scrcpy(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Query(opts): Query<ScrcpyOptions>,
+    Query(view): Query<stream::ViewQuery>,
     Query(confirm): Query<ConfirmQuery>,
 ) -> Response {
     let needs = confirm_of(&state, &id).await.connect;
@@ -1355,7 +1339,7 @@ async fn ws_scrcpy(
         )
             .into_response();
     }
-    ws.on_upgrade(move |socket| handle_ws_scrcpy(socket, state, id, opts))
+    ws.on_upgrade(move |socket| stream::handle(socket, state, id, opts, view))
 }
 
 /// Toggles the physical display between portrait and landscape and keeps it
@@ -1368,372 +1352,6 @@ async fn rotate_physical(state: &AppState, dev: &AdbDevice) -> anyhow::Result<()
     let out = out.trim();
     anyhow::ensure!(out.is_empty(), "{out}");
     Ok(())
-}
-
-async fn handle_ws_scrcpy(
-    socket: WebSocket,
-    state: Arc<AppState>,
-    id: String,
-    opts: ScrcpyOptions,
-) {
-    let (mut ws_tx, mut ws_rx) = socket.split();
-
-    // Take the device's stream over from an older viewer, and wait until
-    // that one's scrcpy-server is gone.
-    let slot = state
-        .streams
-        .lock()
-        .unwrap()
-        .entry(id.clone())
-        .or_default()
-        .clone();
-    let (mine, mut owner) = slot.claim();
-    let _running = match slot.running.clone().try_lock_owned() {
-        Ok(guard) => guard,
-        Err(_) => {
-            info!(%id, "taking the stream over from another viewer");
-            match tokio::time::timeout(Duration::from_secs(8), slot.running.clone().lock_owned())
-                .await
-            {
-                Ok(guard) => {
-                    tokio::time::sleep(Duration::from_millis(400)).await;
-                    guard
-                }
-                Err(_) => {
-                    warn!(%id, "previous stream did not stop");
-                    return;
-                }
-            }
-        }
-    };
-    if *owner.borrow() != mine {
-        return; // an even newer viewer came along meanwhile
-    }
-
-    let dev = match state.registry.resolve(&id).await {
-        Ok(d) => d,
-        Err(err) => {
-            let _ = ws_tx
-                .send(Message::Text(
-                    json!({ "type": "error", "message": err.to_string() })
-                        .to_string()
-                        .into(),
-                ))
-                .await;
-            return;
-        }
-    };
-
-    let jar = match scrcpy::find_scrcpy_server_jar(state.config.scrcpy_server_jar.as_deref()) {
-        Ok(p) => p,
-        Err(err) => {
-            let _ = ws_tx
-                .send(Message::Text(
-                    json!({ "type": "error", "message": err.to_string() })
-                        .to_string()
-                        .into(),
-                ))
-                .await;
-            return;
-        }
-    };
-
-    let session = match scrcpy::start_session(
-        state.registry.adb_for(&dev),
-        &dev.serial,
-        &jar,
-        &state.config.scrcpy_server_version,
-        &opts,
-    )
-    .await
-    {
-        Ok(s) => s,
-        Err(err) => {
-            warn!(%id, "scrcpy start failed: {err}");
-            let _ = ws_tx
-                .send(Message::Text(
-                    json!({ "type": "error", "message": err.to_string() })
-                        .to_string()
-                        .into(),
-                ))
-                .await;
-            return;
-        }
-    };
-
-    info!(%id, codec = %session.meta.codec, w = session.meta.width, h = session.meta.height, "scrcpy session active");
-    if let Ok(meta_json) = serde_json::to_string(&json!({
-        "type": "meta",
-        "meta": session.meta,
-    })) && ws_tx.send(Message::Text(meta_json.into())).await.is_err()
-    {
-        return;
-    }
-
-    let is_v5 = session.is_v5;
-    let mut current_meta = session.meta.clone();
-    let ws_tx = Arc::new(tokio::sync::Mutex::new(ws_tx));
-    let video_tx = ws_tx.clone();
-    let mut video = session.video;
-    // With audio on, every binary message carries a tag byte (video or audio);
-    // without it the stream is exactly the untagged video frames.
-    let tagged = session.audio.is_some();
-    // Note apps that block screenshots while they are on screen.
-    let secure_scan = {
-        let state = state.clone();
-        let (id, serial) = (id.clone(), dev.serial.clone());
-        let adb = state.registry.adb_for(&dev).clone();
-        tokio::spawn(async move {
-            let mut wait = Duration::from_secs(3);
-            loop {
-                tokio::time::sleep(wait).await;
-                if let Err(err) = state.apps.scan_secure(&adb, &id, &serial).await {
-                    debug!(%serial, "secure window scan failed: {err:#}");
-                }
-                wait = Duration::from_secs(20);
-            }
-        })
-    };
-    // The control socket is two-way: commands go out, and the device sends
-    // its clipboard back whenever it changes (scrcpy's clipboard autosync).
-    let (mut control_rd, mut control_wr) = session.control.into_split();
-    let clipboard_task = {
-        let ws_tx = ws_tx.clone();
-        tokio::spawn(async move {
-            loop {
-                match scrcpy::read_device_message(&mut control_rd).await {
-                    Ok(scrcpy::DeviceMessage::Clipboard(text)) => {
-                        let msg = json!({ "type": "clipboard", "text": text }).to_string();
-                        if ws_tx
-                            .lock()
-                            .await
-                            .send(Message::Text(msg.into()))
-                            .await
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Ok(scrcpy::DeviceMessage::Other) => {}
-                    Err(err) => {
-                        debug!("scrcpy device messages ended: {err}");
-                        break;
-                    }
-                }
-            }
-        })
-    };
-    // The encoder name shows up in the server log after the handshake.
-    let encoder_task = {
-        let ws_tx = ws_tx.clone();
-        let mut encoder = session.encoder.clone();
-        tokio::spawn(async move {
-            while encoder.changed().await.is_ok() {
-                let Some(name) = encoder.borrow_and_update().clone() else {
-                    continue;
-                };
-                let msg = json!({ "type": "encoder", "encoder": name }).to_string();
-                if ws_tx
-                    .lock()
-                    .await
-                    .send(Message::Text(msg.into()))
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-    };
-    let video_task = tokio::spawn(async move {
-        let ws_tx = video_tx;
-        loop {
-            match scrcpy::read_video_packet(&mut video, is_v5).await {
-                Ok(scrcpy::VideoPacket::Media(packet)) => {
-                    let packet = if tagged {
-                        scrcpy::tag_frame(scrcpy::WS_TAG_VIDEO, &packet)
-                    } else {
-                        packet
-                    };
-                    if ws_tx
-                        .lock()
-                        .await
-                        .send(Message::Binary(packet.into()))
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                Ok(scrcpy::VideoPacket::Resize { width, height }) => {
-                    current_meta.width = width;
-                    current_meta.height = height;
-                    if let Ok(meta_json) = serde_json::to_string(&json!({
-                        "type": "meta",
-                        "meta": current_meta,
-                    })) && ws_tx
-                        .lock()
-                        .await
-                        .send(Message::Text(meta_json.into()))
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                Err(err) => {
-                    debug!("scrcpy video stream ended: {err}");
-                    break;
-                }
-            }
-        }
-    });
-
-    // The device's sound, when asked for: a codec message (or the reason
-    // there is none), then tagged packets. The video does not depend on it.
-    let audio_task = session.audio.map(|mut audio| {
-        let ws_tx = ws_tx.clone();
-        tokio::spawn(async move {
-            let say = |msg: serde_json::Value| {
-                let ws_tx = ws_tx.clone();
-                async move {
-                    ws_tx
-                        .lock()
-                        .await
-                        .send(Message::Text(msg.to_string().into()))
-                        .await
-                        .is_ok()
-                }
-            };
-            let start = match scrcpy::read_audio_start(&mut audio).await {
-                Ok(start) => start,
-                Err(err) => {
-                    debug!("scrcpy audio socket ended: {err}");
-                    say(json!({ "type": "audio_unavailable", "reason": "the device sent no audio" }))
-                        .await;
-                    return;
-                }
-            };
-            if let Some(reason) = start.unavailable_reason() {
-                info!(?start, "scrcpy audio unavailable");
-                say(json!({ "type": "audio_unavailable", "reason": reason })).await;
-                return;
-            }
-            if !say(json!({
-                "type": "audio",
-                "codec": "opus",
-                "sample_rate": 48000,
-                "channels": 2,
-            }))
-            .await
-            {
-                return;
-            }
-            loop {
-                match scrcpy::read_audio_frame(&mut audio, is_v5).await {
-                    Ok(frame) => {
-                        if ws_tx
-                            .lock()
-                            .await
-                            .send(Message::Binary(frame.into()))
-                            .await
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Err(err) => {
-                        debug!("scrcpy audio stream ended: {err}");
-                        break;
-                    }
-                }
-            }
-        })
-    });
-
-    // A virtual display rotates by swapping its size; the physical one
-    // through the window manager (see `rotate_physical`).
-    let mut virtual_size = match (opts.width, opts.height) {
-        (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
-        _ => None,
-    };
-    let taken_over = loop {
-        let msg = tokio::select! {
-            msg = ws_rx.next() => msg,
-            changed = owner.changed() => {
-                if changed.is_err() || *owner.borrow() != mine {
-                    break true;
-                }
-                continue;
-            }
-        };
-        let Some(Ok(msg)) = msg else { break false };
-        match msg {
-            Message::Text(text) => {
-                let Ok(mut event) = serde_json::from_str::<ControlEvent>(&text) else {
-                    continue;
-                };
-                // A manual resize changes what "rotated" means.
-                if let (ControlEvent::ResizeDisplay { width, height }, Some(size)) =
-                    (&event, virtual_size.as_mut())
-                {
-                    *size = (u32::from(*width), u32::from(*height));
-                }
-                if matches!(event, ControlEvent::Rotate) {
-                    match virtual_size.as_mut() {
-                        Some(size) => {
-                            *size = (size.1, size.0);
-                            event = ControlEvent::ResizeDisplay {
-                                width: size.0.min(u32::from(u16::MAX)) as u16,
-                                height: size.1.min(u32::from(u16::MAX)) as u16,
-                            };
-                        }
-                        None => {
-                            let state = state.clone();
-                            let dev = dev.clone();
-                            tokio::spawn(async move {
-                                if let Err(err) = rotate_physical(&state, &dev).await {
-                                    warn!(serial = %dev.serial, "rotating the screen failed: {err:#}");
-                                }
-                            });
-                            continue;
-                        }
-                    }
-                }
-                if let Err(err) = scrcpy::send_control(&mut control_wr, &event).await {
-                    debug!("scrcpy control write failed: {err}");
-                    break false;
-                }
-            }
-            Message::Close(_) => break false,
-            _ => {}
-        }
-    };
-
-    video_task.abort();
-    secure_scan.abort();
-    encoder_task.abort();
-    clipboard_task.abort();
-    if let Some(task) = &audio_task {
-        task.abort();
-    }
-    let _ = clipboard_task.await;
-    let _ = video_task.await;
-    if taken_over {
-        let _ = ws_tx
-            .lock()
-            .await
-            .send(Message::Text(
-                json!({ "type": "error", "message": "Opened in another window" })
-                    .to_string()
-                    .into(),
-            ))
-            .await;
-    }
-    // Stop scrcpy-server before the next viewer may start one.
-    drop(control_wr);
-    drop(session.server_log);
-    info!(%id, taken_over, "scrcpy session closed");
 }
 
 async fn ws_shell(
