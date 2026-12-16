@@ -265,6 +265,125 @@
   color: var(--danger);
 }
 
+/* Hidden notifications (shown on request) read as set aside. */
+.nm-card.is-hidden {
+  opacity: 0.6;
+  border-style: dashed;
+}
+
+.nm-group-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.nm-group-bar .nm-group-head {
+  flex: 1;
+  min-width: 0;
+}
+
+.nm-filter-btn.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.nm-inline {
+  display: inline;
+  font-size: inherit;
+}
+
+.nm-filter-menu {
+  min-width: 280px;
+  max-width: min(92vw, 360px);
+}
+
+.nm-filter-menu .menu-item {
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.menu-hint {
+  max-width: 300px;
+  padding: 4px 12px 8px;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+/* Android's own action buttons ("Check activity", "Cancel"): text only,
+   as tonal pills so they still read as buttons. */
+.nm-action {
+  padding: 6px 14px;
+  border-radius: 999px;
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.nm-action:hover {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.nm-action.primary {
+  background: var(--accent);
+  color: var(--bg, #fff);
+}
+
+/* Material snackbar: dismissals wait here for an Undo. */
+.nm-snackbar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: min(92vw, 460px);
+  min-height: 48px;
+  padding: 6px 8px 6px 16px;
+  transform: translateX(-50%);
+  border-radius: 4px;
+  background: #322f35;
+  color: #f5eff7;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.4);
+  font-size: 0.9rem;
+  animation: nm-snackbar-in 0.2s ease-out;
+}
+
+.nm-snackbar.error {
+  background: #601410;
+  color: #ffdad6;
+}
+
+.nm-snackbar-text {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.nm-snackbar-action {
+  flex: none;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 20px;
+  background: transparent;
+  color: #d0bcff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.nm-snackbar-action:hover {
+  background: rgba(208, 188, 255, 0.12);
+}
+
+@keyframes nm-snackbar-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 12px);
+  }
+}
+
 @media (max-width: 560px) {
   .nm-card {
     flex-direction: column;
@@ -277,7 +396,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .nm-card,
-  .nm-chevron {
+  .nm-chevron,
+  .nm-snackbar {
     animation: none;
     transition: none;
   }

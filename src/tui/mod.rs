@@ -9,6 +9,7 @@ mod embed;
 mod keys;
 mod layout;
 mod logcat;
+mod notifs;
 mod panes;
 mod scan;
 mod screen;
@@ -41,6 +42,7 @@ use crate::cli::HubClient;
 use crate::connect::{Session, Tools};
 use crate::screenshot::{self, Mode};
 use crate::style::Style;
+use notifs::{Act as NotifAct, NotifView};
 use panes::{ScreenView, Ui};
 use scan::{Act as ScanAct, ScanView};
 use screen::{Gesture, Input, coalesce, key_input, tv_key};
@@ -243,9 +245,22 @@ enum ScanMsg {
     Notice(Level, String),
 }
 
+/// What the notification requests running in the background send back.
+enum NotifMsg {
+    Loaded {
+        device: String,
+        result: Result<(Vec<crate::notifications::Item>, crate::cli::NotifRules), String>,
+    },
+    Notice(Level, String),
+    /// Something changed on the hub: load the list again.
+    Reload,
+}
+
 struct App {
     scan_tx: mpsc::UnboundedSender<ScanMsg>,
     scan_rx: mpsc::UnboundedReceiver<ScanMsg>,
+    notif_tx: mpsc::UnboundedSender<NotifMsg>,
+    notif_rx: mpsc::UnboundedReceiver<NotifMsg>,
     client: HubClient,
     tools: Tools,
     theme: Theme,
@@ -742,6 +757,169 @@ impl App {
         }
     }
 
+    /// Open the notification view of the selected device.
+    fn open_notifs(&mut self) {
+        let Some(d) = self.m.selected_device() else {
+            return;
+        };
+        if !d.online {
+            self.m
+                .notify(Level::Info, format!("{} is offline", d.label));
+            return;
+        }
+        self.m.notifs = Some(NotifView::new(&d.id, &d.label));
+        self.m.notice = None;
+        self.load_notifs();
+    }
+
+    /// Fetch the notifications and what is hidden, with the view's filters.
+    fn load_notifs(&self) {
+        let Some(v) = self.m.notifs.as_ref() else {
+            return;
+        };
+        let (client, tx, device, filter) = (
+            self.client.clone(),
+            self.notif_tx.clone(),
+            v.device.clone(),
+            v.filter,
+        );
+        tokio::spawn(async move {
+            let result = async {
+                let items = client.notifications(&device, filter).await?;
+                let rules = client.notification_rules(&device).await?;
+                anyhow::Ok((items, rules))
+            }
+            .await
+            .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(NotifMsg::Loaded { device, result });
+        });
+    }
+
+    /// Run `request` in the background; its outcome becomes a notice and the list reloads.
+    fn notif_request<F>(&self, request: impl FnOnce(HubClient) -> F + Send + 'static)
+    where
+        F: std::future::Future<Output = Result<String>> + Send + 'static,
+    {
+        let (client, tx) = (self.client.clone(), self.notif_tx.clone());
+        tokio::spawn(async move {
+            let msg = match request(client).await {
+                Ok(text) => NotifMsg::Notice(Level::Ok, text),
+                Err(err) => NotifMsg::Notice(Level::Err, format!("{err:#}")),
+            };
+            let _ = tx.send(msg);
+            let _ = tx.send(NotifMsg::Reload);
+        });
+    }
+
+    /// Sends the dismissals that waited for an undo to the device.
+    fn send_dismissals(&self, items: Vec<crate::notifications::Item>) {
+        let Some(v) = self.m.notifs.as_ref() else {
+            return;
+        };
+        let device = v.device.clone();
+        self.send_dismissals_for(device, items);
+    }
+
+    fn send_dismissals_for(&self, device: String, items: Vec<crate::notifications::Item>) {
+        if items.is_empty() {
+            return;
+        }
+        self.notif_request(move |c| async move {
+            let mut failed = Vec::new();
+            for i in &items {
+                if let Err(e) = c.dismiss_notification(&device, &i.key).await {
+                    failed.push(format!("{}: {e:#}", i.title));
+                }
+            }
+            if failed.is_empty() {
+                Ok(match items.as_slice() {
+                    [one] => format!("dismissed {}", one.title),
+                    many => format!("dismissed {} notifications", many.len()),
+                })
+            } else {
+                Err(anyhow::anyhow!("could not dismiss {}", failed.join("; ")))
+            }
+        });
+    }
+
+    /// Dismissals whose undo time is up; all of them when `force`d.
+    fn flush_notifs(&mut self, force: bool) {
+        let Some(v) = self.m.notifs.as_mut() else {
+            return;
+        };
+        let due = v.take_due(Instant::now(), force);
+        if !due.is_empty() {
+            self.send_dismissals(due);
+            self.dirty = true;
+        }
+    }
+
+    /// Results of the background notification requests since the last pass.
+    fn poll_notifs(&mut self) {
+        self.flush_notifs(false);
+        while let Ok(msg) = self.notif_rx.try_recv() {
+            self.dirty = true;
+            match msg {
+                NotifMsg::Loaded { device, result } => {
+                    if let Some(v) = self.m.notifs.as_mut().filter(|v| v.device == device) {
+                        match result {
+                            Ok((items, rules)) => v.set(items, rules),
+                            Err(e) => v.error = Some(e),
+                        }
+                    }
+                }
+                NotifMsg::Notice(level, text) => self.m.notify(level, text),
+                NotifMsg::Reload => self.load_notifs(),
+            }
+        }
+    }
+
+    /// A key in the notification view.
+    fn notifs_key(&mut self, key: KeyEvent) {
+        let Some(view) = self.m.notifs.as_mut() else {
+            return;
+        };
+        let act = view.handle_key(key);
+        let device = view.device.clone();
+        match act {
+            NotifAct::None => {}
+            NotifAct::Close => {
+                // Dismissals that wait for an undo go out now.
+                self.flush_notifs(true);
+                self.m.notifs = None;
+            }
+            NotifAct::Reload => {
+                if let Some(v) = self.m.notifs.as_mut() {
+                    v.loaded = false;
+                }
+                self.load_notifs();
+            }
+            NotifAct::Say(text) => self.m.notify(Level::Info, text),
+            NotifAct::Undo => {
+                let n = self.m.notifs.as_mut().map_or(0, NotifView::undo);
+                self.m.notify(
+                    Level::Info,
+                    if n == 0 {
+                        "nothing to undo".to_owned()
+                    } else {
+                        format!("{n} restored")
+                    },
+                );
+            }
+            NotifAct::Dismiss => {
+                if let Some(v) = self.m.notifs.as_mut() {
+                    v.dismiss_selected(Instant::now());
+                }
+            }
+            NotifAct::Hide(what) => self.notif_request(move |c| async move {
+                crate::notifcmd::set(&c, &device, what, true).await
+            }),
+            NotifAct::Unhide(what) => self.notif_request(move |c| async move {
+                crate::notifcmd::set(&c, &device, what, false).await
+            }),
+        }
+    }
+
     /// A key in the scan view.
     fn scan_key(&mut self, key: KeyEvent) {
         let Some(view) = self.m.scan.as_mut() else {
@@ -970,9 +1148,12 @@ pub async fn run_tui(
 ) -> Result<()> {
     let client = HubClient::new(base_url, token_file);
     let (scan_tx, scan_rx) = mpsc::unbounded_channel();
+    let (notif_tx, notif_rx) = mpsc::unbounded_channel();
     let mut app = App {
         scan_tx,
         scan_rx,
+        notif_tx,
+        notif_rx,
         theme: Theme { st: style },
         m: Model {
             endpoint: if client.is_node() {
@@ -1003,6 +1184,14 @@ pub async fn run_tui(
 
     let res = app.event_loop(&mut terminal).await;
 
+    // Dismissals still waiting for an undo go out before the TUI ends.
+    if let Some(v) = app.m.notifs.as_mut() {
+        let device = v.device.clone();
+        for item in v.take_due(Instant::now(), true) {
+            let _ = app.client.dismiss_notification(&device, &item.key).await;
+        }
+    }
+
     if let Some(viewer) = app.ui.screen.as_mut().and_then(|s| s.viewer.as_mut()) {
         viewer.shutdown(false);
     }
@@ -1031,6 +1220,7 @@ impl App {
             }
             self.poll_panes();
             self.poll_scan();
+            self.poll_notifs();
             if self.dirty {
                 self.draw(terminal)?;
             }
@@ -1040,7 +1230,12 @@ impl App {
                 .scan
                 .as_ref()
                 .is_some_and(|v| v.scanning() || v.overview.is_none());
-            let spinner = !self.m.loaded || self.m.error.is_some() || scan_busy;
+            let notifs_busy = self
+                .m
+                .notifs
+                .as_ref()
+                .is_some_and(|v| !v.loaded && v.error.is_none());
+            let spinner = !self.m.loaded || self.m.error.is_some() || scan_busy || notifs_busy;
             // A held Esc is sent on once its window is over.
             let now = Instant::now();
             if self.m.focus != Focus::Pane {
@@ -1065,6 +1260,9 @@ impl App {
                 if spinner {
                     self.m.tick += 1;
                     if let Some(v) = self.m.scan.as_mut() {
+                        v.tick += 1;
+                    }
+                    if let Some(v) = self.m.notifs.as_mut() {
                         v.tick += 1;
                     }
                     self.dirty = true;
@@ -1188,6 +1386,10 @@ impl App {
             self.scan_key(key);
             return Ok(false);
         }
+        if self.m.notifs.is_some() {
+            self.notifs_key(key);
+            return Ok(false);
+        }
         if self.m.focus == Focus::Pane && self.m.tab == Tab::Logcat {
             self.logcat_key(key).await;
             return Ok(false);
@@ -1216,6 +1418,7 @@ impl App {
             Action::Quit => return Ok(true),
             Action::None => {}
             Action::OpenScan => self.open_scan(),
+            Action::OpenNotifications => self.open_notifs(),
             Action::Refresh => {
                 self.m.notify(Level::Info, "refreshing");
                 refresh(&self.client, &self.tools, &mut self.m).await;

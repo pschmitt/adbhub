@@ -17,7 +17,116 @@ export interface Notif {
   big_text?: string;
   sub_text?: string;
   category?: string;
+  /** The Android notification channel's id. */
+  channel?: string;
   actions?: NotifAction[];
+}
+
+/** What the device's view hides, as the hub keeps it (the stream's `view` event). */
+export interface HiddenView {
+  notifications: Set<string>;
+  apps: Set<string>;
+  channels: Set<string>;
+  /** Packages "Hide system notifications" hides (hub configuration). */
+  system: Set<string>;
+}
+
+export const emptyView = (): HiddenView => ({
+  notifications: new Set(),
+  apps: new Set(),
+  channels: new Set(),
+  system: new Set(),
+});
+
+export type HiddenBy = "notification" | "app" | "channel";
+
+export const channelRule = (pkg: string, channel: string) => `${pkg}:${channel}`;
+
+/** Why a notification is hidden: its app outranks its channel, that the notification. */
+export function hiddenBy(n: Notif, v: HiddenView): HiddenBy | null {
+  if (v.apps.has(n.pkg)) return "app";
+  if (n.channel && v.channels.has(channelRule(n.pkg, n.channel))) return "channel";
+  if (v.notifications.has(n.key)) return "notification";
+  return null;
+}
+
+export const HIDDEN_LABEL: Record<HiddenBy, string> = {
+  notification: "Hidden",
+  app: "App hidden",
+  channel: "Channel hidden",
+};
+
+export const isSystem = (n: Notif, v: HiddenView) => v.system.has(n.pkg);
+
+/** The filters of the list; kept per browser. */
+export interface NmFilters {
+  showHidden: boolean;
+  hideSilent: boolean;
+  hideSystem: boolean;
+}
+
+const FILTERS_KEY = "adbhub.notifications.filters";
+const DEFAULT_FILTERS: NmFilters = { showHidden: false, hideSilent: false, hideSystem: false };
+
+export function loadFilters(): NmFilters {
+  try {
+    const raw = JSON.parse(localStorage.getItem(FILTERS_KEY) ?? "{}") as Partial<NmFilters>;
+    return {
+      showHidden: raw.showHidden === true,
+      hideSilent: raw.hideSilent === true,
+      hideSystem: raw.hideSystem === true,
+    };
+  } catch {
+    return { ...DEFAULT_FILTERS };
+  }
+}
+
+export function saveFilters(f: NmFilters) {
+  try {
+    localStorage.setItem(FILTERS_KEY, JSON.stringify(f));
+  } catch {
+    // Storage may be unavailable (private mode): the choice just is not kept.
+  }
+}
+
+/** The title, or the best stand-in: subtext, first line of the text, channel name, app. */
+export function displayTitle(n: Notif, label: string): string {
+  const first = (s?: string) => s?.split("\n").map((l) => l.trim()).find(Boolean);
+  const channel = n.channel && /[a-z]/i.test(n.channel) ? n.channel.replace(/[_.-]+/g, " ").trim() : undefined;
+  const named = channel ? channel.charAt(0).toUpperCase() + channel.slice(1) : undefined;
+  return first(n.title) ?? first(n.sub_text) ?? first(n.big_text) ?? first(n.text) ?? named ?? label;
+}
+
+const device = (id: string) => `/api/devices/${encodeURIComponent(id)}/notifications`;
+
+async function post(url: string, body?: unknown): Promise<void> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const b = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(b.error ?? `HTTP ${res.status}`);
+  }
+}
+
+/** Hide (or show again) one notification in the view; the device keeps it. */
+export const hideNotification = (dev: string, key: string, hide: boolean) =>
+  post(`${device(dev)}/${encodeURIComponent(key)}/${hide ? "hide" : "unhide"}`);
+
+/** Hide (or show again) a whole app (`{app}`) or channel (`{channel: "pkg:channel"}`). */
+export const hideRule = (dev: string, rule: { app: string } | { channel: string }, hide: boolean) =>
+  post(`${device(dev)}/rules/${hide ? "hide" : "unhide"}`, rule);
+
+/** Dismiss on the device from a page that is going away (survives unload). */
+export function dismissBeacon(dev: string, key: string) {
+  void fetch(`${device(dev)}/command`, {
+    method: "POST",
+    keepalive: true,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ cmd: "dismiss", key }),
+  }).catch(() => {});
 }
 
 export interface NotifAction {
@@ -95,6 +204,7 @@ export const appIconUrl = (device: string, pkg: string) =>
  */
 export function useNotificationStream(deviceId: string, enabled: boolean) {
   const [items, setItems] = useState<Map<string, Notif>>(new Map());
+  const [view, setView] = useState<HiddenView>(emptyView());
   const [phase, setPhase] = useState<Phase>("connecting");
   const [status, setStatus] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -106,6 +216,7 @@ export function useNotificationStream(deviceId: string, enabled: boolean) {
 
   useEffect(() => {
     setItems(new Map());
+    setView(emptyView());
     setPhase("connecting");
     setStatus("");
     setError(null);
@@ -142,6 +253,14 @@ export function useNotificationStream(deviceId: string, enabled: boolean) {
         switch (m.event) {
           case "status":
             setStatus(String(m.message ?? ""));
+            break;
+          case "view":
+            setView({
+              notifications: new Set((m.notifications as string[]) ?? []),
+              apps: new Set((m.apps as string[]) ?? []),
+              channels: new Set((m.channels as string[]) ?? []),
+              system: new Set((m.system_packages as string[]) ?? []),
+            });
             break;
           case "snapshot":
             fresh.set(m.key as string, m as unknown as Notif);
@@ -214,5 +333,5 @@ export function useNotificationStream(deviceId: string, enabled: boolean) {
     });
   }, []);
 
-  return { items, phase, status, error, send };
+  return { items, view, phase, status, error, send };
 }

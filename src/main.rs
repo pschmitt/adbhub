@@ -8,12 +8,14 @@ mod config;
 mod connect;
 mod declaroid;
 mod helper;
+mod hidden;
 mod imgout;
 mod keepawake;
 mod keycodes;
 mod logcat;
 mod matching;
 mod mdns;
+mod notifcmd;
 mod notifications;
 mod notify;
 mod proxy;
@@ -311,6 +313,36 @@ enum Commands {
         #[arg(short, long)]
         yes: bool,
     },
+    /// List a device's notifications as the notification manager shows them
+    /// (hidden ones are left out unless asked for).
+    Notifications {
+        #[arg(add = ArgValueCompleter::new(complete::device))]
+        device: Option<String>,
+        /// Include the notifications hidden from the view (marked).
+        #[arg(long, conflicts_with = "hidden")]
+        all: bool,
+        /// Only the hidden ones.
+        #[arg(long)]
+        hidden: bool,
+        /// Leave out silent notifications (importance low or below).
+        #[arg(long)]
+        no_silent: bool,
+        /// Leave out system notifications (the hub's `notifications.system_packages`).
+        #[arg(long)]
+        no_system: bool,
+        /// Also print each notification's key.
+        #[arg(long)]
+        keys: bool,
+        /// One JSON array.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Hide notifications, apps or channels from adbhub's view (the device
+    /// keeps them; this is not muting).
+    Notification {
+        #[command(subcommand)]
+        action: NotificationAction,
+    },
     /// Print when the device vibrates (on, off and how long), until interrupted. Android 12+.
     Vibrations {
         #[arg(add = ArgValueCompleter::new(complete::device))]
@@ -378,6 +410,73 @@ enum ScanAction {
         #[arg(value_name = "IP:PORT", add = ArgValueCompleter::new(complete::scan_target))]
         target: String,
     },
+}
+
+#[derive(Subcommand)]
+enum NotificationAction {
+    /// Hide a notification, or all of an app or channel, from the view.
+    Hide(HideArgs),
+    /// Show hidden notifications, apps or channels again.
+    Unhide(UnhideArgs),
+    /// List what is hidden on a device: apps, channels and notifications.
+    Rules {
+        #[arg(add = ArgValueCompleter::new(complete::device))]
+        device: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(clap::Args)]
+#[command(group = clap::ArgGroup::new("what").required(true).args(["key", "app", "channel"]))]
+struct HideArgs {
+    #[arg(add = ArgValueCompleter::new(complete::device))]
+    device: String,
+    /// The notification's key, or a part of it that is unique.
+    #[arg(add = ArgValueCompleter::new(complete::notification_key_hide))]
+    key: Option<String>,
+    /// Hide all notifications of this package.
+    #[arg(long, value_name = "PACKAGE", add = ArgValueCompleter::new(complete::notification_app_hide))]
+    app: Option<String>,
+    /// Hide all notifications of this channel.
+    #[arg(long, value_name = "PACKAGE:CHANNEL", add = ArgValueCompleter::new(complete::notification_channel_hide))]
+    channel: Option<String>,
+}
+
+#[derive(clap::Args)]
+#[command(group = clap::ArgGroup::new("what").required(true).args(["key", "app", "channel"]))]
+struct UnhideArgs {
+    #[arg(add = ArgValueCompleter::new(complete::device))]
+    device: String,
+    /// The notification's key, or a part of it that is unique.
+    #[arg(add = ArgValueCompleter::new(complete::notification_key_unhide))]
+    key: Option<String>,
+    /// Show this package's notifications again.
+    #[arg(long, value_name = "PACKAGE", add = ArgValueCompleter::new(complete::notification_app_unhide))]
+    app: Option<String>,
+    /// Show this channel's notifications again.
+    #[arg(long, value_name = "PACKAGE:CHANNEL", add = ArgValueCompleter::new(complete::notification_channel_unhide))]
+    channel: Option<String>,
+}
+
+impl HideArgs {
+    fn what(self) -> notifcmd::What {
+        what_of(self.key, self.app, self.channel)
+    }
+}
+
+impl UnhideArgs {
+    fn what(self) -> notifcmd::What {
+        what_of(self.key, self.app, self.channel)
+    }
+}
+
+fn what_of(key: Option<String>, app: Option<String>, channel: Option<String>) -> notifcmd::What {
+    match (key, app, channel) {
+        (_, Some(app), _) => notifcmd::What::App(app),
+        (_, _, Some(channel)) => notifcmd::What::Channel(channel),
+        (key, _, _) => notifcmd::What::Key(key.unwrap_or_default()),
+    }
 }
 
 #[derive(Subcommand)]
@@ -763,6 +862,50 @@ async fn run() -> Result<()> {
             let device = pick(&session.client, device, cli.strict, &tools).await?;
             vibration::run(&session, &device, json, &out).await
         }
+        Commands::Notifications {
+            device,
+            all,
+            hidden,
+            no_silent,
+            no_system,
+            keys,
+            json,
+        } => {
+            let client = HubClient::new(&url, &cli.token_file);
+            let device = pick(&client, device, cli.strict, &tools).await?;
+            let opts = notifcmd::ListOpts {
+                all,
+                hidden,
+                no_silent,
+                no_system,
+                keys,
+                json,
+            };
+            notifcmd::list(&client, &device, opts, &out).await
+        }
+        Commands::Notification { action } => {
+            let client = HubClient::new(&url, &cli.token_file);
+            match action {
+                NotificationAction::Hide(args) => {
+                    let device =
+                        pick(&client, Some(args.device.clone()), cli.strict, &tools).await?;
+                    let line = notifcmd::set(&client, &device, args.what(), true).await?;
+                    style::success(&line);
+                    Ok(())
+                }
+                NotificationAction::Unhide(args) => {
+                    let device =
+                        pick(&client, Some(args.device.clone()), cli.strict, &tools).await?;
+                    let line = notifcmd::set(&client, &device, args.what(), false).await?;
+                    style::success(&line);
+                    Ok(())
+                }
+                NotificationAction::Rules { device, json } => {
+                    let device = pick(&client, Some(device), cli.strict, &tools).await?;
+                    notifcmd::rules(&client, &device, json, &out).await
+                }
+            }
+        }
         Commands::DesktopEntries { dir } => {
             let dir = dir.unwrap_or_else(|| {
                 std::env::var_os("XDG_DATA_HOME")
@@ -1088,6 +1231,7 @@ async fn run_server(cfg: Config) -> Result<()> {
         streams: Default::default(),
         keep_awake: keepawake::KeepAwake::load(&cfg.cache_dir),
         unmute: unmute::Unmute::load(&cfg.cache_dir),
+        hidden: hidden::HiddenStore::load(&cfg.cache_dir),
     });
     keepawake::spawn_recovery(state.clone());
     unmute::spawn_recovery(state.clone());

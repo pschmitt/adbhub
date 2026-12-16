@@ -367,6 +367,39 @@ fn query_escape(text: &str) -> String {
         .collect()
 }
 
+/// Escape a value for one segment of a URL path (a `/` is escaped too).
+fn segment_escape(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'.' | b'-' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// An app or channel the notification view hides as a whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HideRule {
+    App(String),
+    /// `package:channel`
+    Channel(String),
+}
+
+/// What a device's notification view hides (`GET .../notifications/rules`).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct NotifRules {
+    #[serde(default)]
+    pub notifications: Vec<String>,
+    #[serde(default)]
+    pub apps: Vec<String>,
+    #[serde(default)]
+    pub channels: Vec<String>,
+    #[serde(default)]
+    pub system_packages: Vec<String>,
+}
+
 /// Splits a server-sent event stream into `(event, data)` pairs.
 #[derive(Default)]
 pub struct SseParser {
@@ -649,5 +682,112 @@ mod tests {
         let c = HubClient::new("unix:/run/adbhub/node.sock", token);
         assert!(c.is_node());
         assert_eq!(c.http_host(), None);
+    }
+}
+
+/// What the notification list shows (`adbhub notifications`, the TUI view).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NotifFilter {
+    pub show_hidden: bool,
+    pub hide_silent: bool,
+    pub hide_system: bool,
+}
+
+impl HubClient {
+    /// The device's notifications as the hub's view shows them.
+    pub async fn notifications(
+        &self,
+        device: &str,
+        filter: NotifFilter,
+    ) -> Result<Vec<crate::notifications::Item>> {
+        self.require_http()?;
+        let path = format!(
+            "/api/devices/{}/notifications?show_hidden={}&hide_silent={}&hide_system={}",
+            segment_escape(device),
+            filter.show_hidden,
+            filter.hide_silent,
+            filter.hide_system
+        );
+        self.http_json(reqwest::Method::GET, &path, None::<&()>)
+            .await
+    }
+
+    /// The notifications, apps and channels the view hides.
+    pub async fn notification_rules(&self, device: &str) -> Result<NotifRules> {
+        self.require_http()?;
+        let path = format!(
+            "/api/devices/{}/notifications/rules",
+            segment_escape(device)
+        );
+        self.http_json(reqwest::Method::GET, &path, None::<&()>)
+            .await
+    }
+
+    /// Hides (or shows again) one notification, by its key.
+    pub async fn hide_notification(&self, device: &str, key: &str, hide: bool) -> Result<()> {
+        self.require_http()?;
+        let path = format!(
+            "/api/devices/{}/notifications/{}/{}",
+            segment_escape(device),
+            segment_escape(key),
+            if hide { "hide" } else { "unhide" }
+        );
+        let _: serde_json::Value = self
+            .http_json(reqwest::Method::POST, &path, None::<&()>)
+            .await?;
+        Ok(())
+    }
+
+    /// Dismisses one notification on the device (the hub's browser-notification
+    /// command route).
+    pub async fn dismiss_notification(&self, device: &str, key: &str) -> Result<()> {
+        self.require_http()?;
+        let url = format!(
+            "{}/api/devices/{}/notifications/command",
+            self.base,
+            segment_escape(device)
+        );
+        let resp = self
+            .http
+            .post(&url)
+            .json(&serde_json::json!({ "cmd": "dismiss", "key": key }))
+            .send()
+            .await
+            .with_context(|| url.clone())?;
+        let status = resp.status();
+        let body = resp.bytes().await?;
+        anyhow::ensure!(status.is_success(), "{}", error_text(&body));
+        Ok(())
+    }
+
+    /// Hides (or shows again) a whole app or channel.
+    pub async fn hide_rule(&self, device: &str, rule: &HideRule, hide: bool) -> Result<()> {
+        self.require_http()?;
+        let path = format!(
+            "/api/devices/{}/notifications/rules/{}",
+            segment_escape(device),
+            if hide { "hide" } else { "unhide" }
+        );
+        let body = match rule {
+            HideRule::App(pkg) => serde_json::json!({ "app": pkg }),
+            HideRule::Channel(rule) => serde_json::json!({ "channel": rule }),
+        };
+        let _: serde_json::Value = self
+            .http_json(reqwest::Method::POST, &path, Some(&body))
+            .await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod notification_tests {
+    use super::*;
+
+    #[test]
+    fn path_segments_escape_keys() {
+        assert_eq!(
+            segment_escape("0|com.x|12|a/b|10001"),
+            "0%7Ccom.x%7C12%7Ca%2Fb%7C10001"
+        );
     }
 }

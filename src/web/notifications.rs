@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use axum::Json;
 use axum::Router;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -24,8 +24,10 @@ use super::AppState;
 use crate::adb::AdbDevice;
 use crate::apps::admin::is_valid_package;
 use crate::helper;
+use crate::hidden::Target;
 use crate::notifications::{
-    Command, Event, Request, dnd_arg, parse_notifications_muted, parse_zen_mode, summarize,
+    Command, Event, HiddenRules, Request, Visibility, dnd_arg, list, parse_notifications_muted,
+    parse_zen_mode, summarize, system_packages, valid_key,
 };
 
 const SHELL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -41,6 +43,21 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/devices/{id}/notifications/stream", get(stream))
         .route("/api/devices/{id}/notifications/command", post(command))
+        .route("/api/devices/{id}/notifications", get(list_notifications))
+        .route("/api/devices/{id}/notifications/rules", get(rules_get))
+        .route(
+            "/api/devices/{id}/notifications/rules/hide",
+            post(rule_hide),
+        )
+        .route(
+            "/api/devices/{id}/notifications/rules/unhide",
+            post(rule_unhide),
+        )
+        .route("/api/devices/{id}/notifications/{key}/hide", post(key_hide))
+        .route(
+            "/api/devices/{id}/notifications/{key}/unhide",
+            post(key_unhide),
+        )
         .route("/api/notifications/summary", get(summary))
         .route("/api/devices/{id}/dnd", get(dnd_get).post(dnd_set))
         .route(
@@ -113,6 +130,27 @@ async fn connect(state: &AppState, id: &str, ws: &mut WebSocket) -> Result<TcpSt
     Err(last.unwrap_or_else(|| anyhow::anyhow!("cannot reach the helper")))
 }
 
+/// The fields of a helper line the stream needs for pruning.
+#[derive(Deserialize)]
+struct Probe {
+    event: String,
+    #[serde(default)]
+    key: String,
+}
+
+/// What the view hides (and which packages count as system), sent to the web
+/// UI on connect and whenever it changes.
+fn view_event(state: &AppState, id: &str) -> Value {
+    let rules = state.hidden.rules(id);
+    json!({
+        "event": "view",
+        "notifications": rules.notifications,
+        "apps": rules.apps,
+        "channels": rules.channels,
+        "system_packages": system_packages(&state.config.notifications),
+    })
+}
+
 async fn run_stream(mut socket: WebSocket, state: Arc<AppState>, id: String) {
     let dev_stream = match connect(&state, &id, &mut socket).await {
         Ok(s) => s,
@@ -130,10 +168,33 @@ async fn run_stream(mut socket: WebSocket, state: Arc<AppState>, id: String) {
     let mut lines = BufReader::new(dev_read).lines();
     let (mut tx, mut rx) = socket.split();
     let mut ping = tokio::time::interval(Duration::from_secs(25));
+    let mut changes = state.hidden.subscribe();
+    // The keys the device has, collected until "ready" (for pruning).
+    let mut present: Option<std::collections::HashSet<String>> =
+        Some(std::collections::HashSet::new());
+    if tx.send(text(&view_event(&state, &id))).await.is_err() {
+        return;
+    }
     loop {
         tokio::select! {
             line = lines.next_line() => match line {
                 Ok(Some(l)) => {
+                    if let Ok(p) = serde_json::from_str::<Probe>(&l) {
+                        match p.event.as_str() {
+                            "snapshot" => {
+                                if let Some(set) = present.as_mut() {
+                                    set.insert(p.key);
+                                }
+                            }
+                            "ready" => {
+                                if let Some(set) = present.take() {
+                                    state.hidden.prune(&id, &set);
+                                }
+                            }
+                            "removed" => state.hidden.forget(&id, &p.key),
+                            _ => {}
+                        }
+                    }
                     if tx.send(Message::Text(l.into())).await.is_err() {
                         break;
                     }
@@ -165,6 +226,16 @@ async fn run_stream(mut socket: WebSocket, state: Arc<AppState>, id: String) {
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                 Some(Ok(_)) => {}
             },
+            changed = changes.recv() => {
+                let ours = match changed {
+                    Ok(device) => device == id,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => false,
+                };
+                if ours && tx.send(text(&view_event(&state, &id))).await.is_err() {
+                    break;
+                }
+            }
             _ = ping.tick() => {
                 if tx.send(Message::Ping(Vec::new().into())).await.is_err() {
                     break;
@@ -266,16 +337,49 @@ async fn read_snapshot(state: &AppState, id: &str) -> Result<Vec<Event>> {
     bail!("the helper closed the stream")
 }
 
-async fn summary(State(state): State<Arc<AppState>>) -> Json<Value> {
+/// The filters of the dashboard summary and the list.
+#[derive(Debug, Default, Deserialize)]
+struct ViewQuery {
+    #[serde(default)]
+    show_hidden: bool,
+    #[serde(default)]
+    hide_silent: bool,
+    #[serde(default)]
+    hide_system: bool,
+}
+
+/// Drops the hide of notifications the device does not have any more.
+fn prune_gone(state: &AppState, id: &str, events: &[Event]) {
+    let present = events
+        .iter()
+        .filter(|e| e.event == "snapshot")
+        .map(|e| e.key.clone())
+        .collect();
+    state.hidden.prune(id, &present);
+}
+
+async fn summary(State(state): State<Arc<AppState>>, Query(q): Query<ViewQuery>) -> Json<Value> {
+    let system = system_packages(&state.config.notifications);
     let devices = state.registry.snapshot().await;
     let reads = devices.iter().filter(|d| d.online).map(|d| {
         let state = state.clone();
+        let system = &system;
+        let q = &q;
         let id = d.id.clone();
         async move {
             let res = tokio::time::timeout(SUMMARY_TIMEOUT, read_snapshot(&state, &id)).await;
             match res {
                 Ok(Ok(events)) => {
-                    let s = summarize(&events, helper::HELPER_PKG);
+                    prune_gone(&state, &id, &events);
+                    let rules = state.hidden.rules(&id);
+                    let vis = Visibility {
+                        rules: &rules,
+                        system,
+                        show_hidden: false,
+                        hide_silent: q.hide_silent,
+                        hide_system: q.hide_system,
+                    };
+                    let s = summarize(&events, helper::HELPER_PKG, &vis);
                     json!({ "device": id, "available": true, "summary": s })
                 }
                 _ => json!({ "device": id, "available": false }),
@@ -283,6 +387,148 @@ async fn summary(State(state): State<Arc<AppState>>) -> Json<Value> {
         }
     });
     Json(Value::Array(futures_util::future::join_all(reads).await))
+}
+
+// --- Hiding from the view ------------------------------------------------------
+
+/// The device's notifications as the view shows them, for the CLI and TUI
+/// (the web UI follows the live stream instead). Installs the helper first.
+async fn list_notifications(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(q): Query<ViewQuery>,
+) -> Response {
+    let dev = match device_of(&state, &id).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    let events = async {
+        {
+            let _guard = INSTALL.lock().await;
+            helper::ensure_installed(state.registry.adb_for(&dev), &dev.serial).await?;
+        }
+        let mut last = None;
+        for attempt in 0..CONNECT_ATTEMPTS {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            match tokio::time::timeout(SHELL_TIMEOUT, read_snapshot(&state, &id)).await {
+                Ok(Ok(events)) => return Ok(events),
+                Ok(Err(e)) => last = Some(e),
+                Err(_) => bail!("the device did not answer in time"),
+            }
+        }
+        Err(last.unwrap_or_else(|| anyhow::anyhow!("cannot reach the helper")))
+    }
+    .await;
+    match events {
+        Ok(events) => {
+            prune_gone(&state, &id, &events);
+            let rules = state.hidden.rules(&id);
+            let system = system_packages(&state.config.notifications);
+            let vis = Visibility {
+                rules: &rules,
+                system: &system,
+                show_hidden: q.show_hidden,
+                hide_silent: q.hide_silent,
+                hide_system: q.hide_system,
+            };
+            Json(list(&events, &vis)).into_response()
+        }
+        Err(e) => error(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    }
+}
+
+async fn rules_get(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    let HiddenRules {
+        notifications,
+        apps,
+        channels,
+    } = state.hidden.rules(&id);
+    Json(json!({
+        "notifications": notifications,
+        "apps": apps,
+        "channels": channels,
+        "system_packages": system_packages(&state.config.notifications),
+    }))
+    .into_response()
+}
+
+/// The rules are kept even while the device is offline, so no device lookup:
+/// only a sane id.
+async fn set_hidden(state: &AppState, id: &str, target: Target, hide: bool) -> Response {
+    if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
+        return error(StatusCode::BAD_REQUEST, "bad device id");
+    }
+    match state.hidden.set(id, &target, hide) {
+        Ok(changed) => Json(json!({ "hidden": hide, "changed": changed })).into_response(),
+        Err(e) => error(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn key_hide(
+    State(state): State<Arc<AppState>>,
+    Path((id, key)): Path<(String, String)>,
+) -> Response {
+    if !valid_key(&key) {
+        return error(StatusCode::BAD_REQUEST, "bad notification key");
+    }
+    set_hidden(&state, &id, Target::Notification(key), true).await
+}
+
+async fn key_unhide(
+    State(state): State<Arc<AppState>>,
+    Path((id, key)): Path<(String, String)>,
+) -> Response {
+    if !valid_key(&key) {
+        return error(StatusCode::BAD_REQUEST, "bad notification key");
+    }
+    set_hidden(&state, &id, Target::Notification(key), false).await
+}
+
+/// An app or channel rule: `{"app": "pkg"}` or `{"channel": "pkg:channel"}`.
+#[derive(Deserialize)]
+struct RuleReq {
+    app: Option<String>,
+    channel: Option<String>,
+}
+
+impl RuleReq {
+    fn target(self) -> Result<Target, &'static str> {
+        match (self.app, self.channel) {
+            (Some(app), None) if is_valid_package(&app) => Ok(Target::App(app)),
+            (None, Some(channel)) => match crate::notifications::split_channel_rule(&channel) {
+                Some((pkg, ch)) if is_valid_package(pkg) && valid_key(ch) => {
+                    Ok(Target::Channel(channel))
+                }
+                _ => Err("a channel is PACKAGE:CHANNEL"),
+            },
+            (Some(_), None) => Err("invalid package name"),
+            _ => Err("give an app or a channel"),
+        }
+    }
+}
+
+async fn rule_hide(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<RuleReq>,
+) -> Response {
+    match req.target() {
+        Ok(t) => set_hidden(&state, &id, t, true).await,
+        Err(e) => error(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn rule_unhide(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<RuleReq>,
+) -> Response {
+    match req.target() {
+        Ok(t) => set_hidden(&state, &id, t, false).await,
+        Err(e) => error(StatusCode::BAD_REQUEST, e),
+    }
 }
 
 // --- Do not disturb -----------------------------------------------------------
@@ -430,5 +676,138 @@ async fn mute_set(
     match result {
         Ok(muted) => Json(json!({ "muted": muted, "supported": true })).into_response(),
         Err(e) => error(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::adb::{AdbClient, DeviceRegistry};
+    use crate::apps::AppCatalog;
+    use crate::config::Config;
+
+    async fn serve() -> (String, Arc<AppState>) {
+        let dir = std::env::temp_dir().join(format!("adbhub-nm-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = Config {
+            cache_dir: dir.clone(),
+            ..Config::default()
+        };
+        let registry = DeviceRegistry::new(
+            AdbClient::new("127.0.0.1:1"),
+            BTreeMap::new(),
+            cfg.devices.clone(),
+            Vec::new(),
+        );
+        let state = Arc::new(AppState {
+            apps: AppCatalog::new(dir.clone(), None),
+            push: crate::push::Push::load(&dir).unwrap(),
+            scan: None,
+            qr_sessions: Default::default(),
+            streams: Default::default(),
+            keep_awake: crate::keepawake::KeepAwake::load(&dir),
+            unmute: crate::unmute::Unmute::load(&dir),
+            hidden: crate::hidden::HiddenStore::in_memory(),
+            registry,
+            config: cfg,
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = super::super::router(state.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        (format!("http://{addr}"), state)
+    }
+
+    #[tokio::test]
+    async fn the_hide_api_stores_keys_and_rules() {
+        let (base, state) = serve().await;
+        let http = reqwest::Client::new();
+        let key = "0|com.x.mail|12|a/b|10123";
+        let enc = "0%7Ccom.x.mail%7C12%7Ca%2Fb%7C10123";
+        let res = http
+            .post(format!("{base}/api/devices/p11/notifications/{enc}/hide"))
+            .send()
+            .await
+            .unwrap();
+        assert!(res.status().is_success(), "{}", res.status());
+        assert!(state.hidden.rules("p11").notifications.contains(key));
+        let rule = |app: Option<&str>, channel: Option<&str>| serde_json::json!({ "app": app, "channel": channel });
+        let post = |path: &str, body: serde_json::Value| {
+            http.post(format!("{base}/api/devices/p11/notifications/{path}"))
+                .json(&body)
+                .send()
+        };
+        assert!(
+            post("rules/hide", rule(Some("g.ms"), None))
+                .await
+                .unwrap()
+                .status()
+                .is_success()
+        );
+        assert!(
+            post("rules/hide", rule(None, Some("a.b:promo")))
+                .await
+                .unwrap()
+                .status()
+                .is_success()
+        );
+        // Bad rules are refused.
+        for bad in [
+            rule(Some("not a package!"), None),
+            rule(None, Some("nocolon")),
+            rule(None, None),
+            rule(Some("a.b"), Some("a.b:c")),
+        ] {
+            let r = post("rules/hide", bad).await.unwrap();
+            assert_eq!(r.status(), 400);
+        }
+        let v: serde_json::Value = http
+            .get(format!("{base}/api/devices/p11/notifications/rules"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(v["apps"], serde_json::json!(["g.ms"]));
+        assert_eq!(v["channels"], serde_json::json!(["a.b:promo"]));
+        assert_eq!(v["notifications"], serde_json::json!([key]));
+        assert!(
+            v["system_packages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p == "android")
+        );
+        // Unhide takes each one out again.
+        let res = http
+            .post(format!("{base}/api/devices/p11/notifications/{enc}/unhide"))
+            .send()
+            .await
+            .unwrap();
+        assert!(res.status().is_success());
+        assert!(
+            post("rules/unhide", rule(Some("g.ms"), None))
+                .await
+                .unwrap()
+                .status()
+                .is_success()
+        );
+        assert!(
+            post("rules/unhide", rule(None, Some("a.b:promo")))
+                .await
+                .unwrap()
+                .status()
+                .is_success()
+        );
+        assert!(state.hidden.rules("p11").is_empty());
+    }
+
+    #[test]
+    fn the_view_event_carries_the_rules_and_system_packages() {
+        let cfg = Config::default();
+        assert!(system_packages(&cfg.notifications).contains(&"android".to_owned()));
     }
 }

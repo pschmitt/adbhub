@@ -1,6 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import { policy, useLite } from "../connection";
-import { appIconUrl, packageLabel, timeAgo } from "../notifications";
+import { appIconUrl, loadFilters, packageLabel, timeAgo } from "../notifications";
 import "./NotificationSummary.css";
 
 interface Latest {
@@ -45,7 +45,8 @@ export function NotificationSummary({ devices, visible, onOpen }: Props) {
     if (!visible || !onlineKey) return;
     let live = true;
     const load = () =>
-      fetch("/api/notifications/summary")
+      // The counts follow the notification manager's filters (hidden ones never count).
+      fetch(`/api/notifications/summary?hide_silent=${loadFilters().hideSilent}&hide_system=${loadFilters().hideSystem}`)
         .then((r) => (r.ok ? (r.json() as Promise<DeviceSummary[]>) : Promise.reject(new Error(String(r.status)))))
         .then((d) => {
           if (live) {

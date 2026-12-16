@@ -8,7 +8,8 @@ use std::time::Duration;
 use clap_complete::engine::CompletionCandidate;
 
 use crate::adb::DeviceView;
-use crate::cli::{HubClient, NodeName};
+use crate::cli::{HubClient, NodeName, NotifFilter, NotifRules};
+use crate::notifications::{HiddenBy, Item, channel_name, channel_rule, split_channel_rule};
 use crate::scan::api::Overview;
 
 const TIMEOUT: Duration = Duration::from_millis(300);
@@ -148,6 +149,188 @@ pub fn scan_target(current: &OsStr) -> Vec<CompletionCandidate> {
     }
 }
 
+/// Notification keys to hide (`unhide`: to show again) starting with `prefix`,
+/// described by app and title.
+pub fn notification_key_candidates(
+    items: &[Item],
+    rules: &NotifRules,
+    prefix: &str,
+    unhide: bool,
+) -> Vec<CompletionCandidate> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for i in items {
+        let wanted = if unhide {
+            i.hidden_by == Some(HiddenBy::Notification)
+        } else {
+            !i.hidden
+        };
+        if wanted && i.key.starts_with(prefix) && seen.insert(i.key.clone()) {
+            let help = format!(
+                "{} · {}",
+                crate::apps::friendly_label_from_package(&i.pkg),
+                i.title
+            );
+            out.push(CompletionCandidate::new(i.key.clone()).help(Some(help.into())));
+        }
+    }
+    if unhide {
+        for k in &rules.notifications {
+            if k.starts_with(prefix) && seen.insert(k.clone()) {
+                out.push(CompletionCandidate::new(k.clone()).help(Some("hidden".into())));
+            }
+        }
+    }
+    out
+}
+
+/// Packages to hide as a whole (`unhide`: the hidden apps) starting with `prefix`.
+pub fn notification_app_candidates(
+    items: &[Item],
+    rules: &NotifRules,
+    prefix: &str,
+    unhide: bool,
+) -> Vec<CompletionCandidate> {
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    if unhide {
+        for p in &rules.apps {
+            counts.entry(p.clone()).or_default();
+        }
+    } else {
+        for i in items.iter().filter(|i| i.hidden_by != Some(HiddenBy::App)) {
+            *counts.entry(i.pkg.clone()).or_default() += 1;
+        }
+    }
+    counts
+        .into_iter()
+        .filter(|(p, _)| p.starts_with(prefix))
+        .map(|(p, n)| {
+            let label = crate::apps::friendly_label_from_package(&p);
+            let help = if unhide {
+                label
+            } else {
+                format!("{label} · {n} now")
+            };
+            CompletionCandidate::new(p).help(Some(help.into()))
+        })
+        .collect()
+}
+
+/// `package:channel` to hide (`unhide`: the hidden channels) starting with `prefix`.
+pub fn notification_channel_candidates(
+    items: &[Item],
+    rules: &NotifRules,
+    prefix: &str,
+    unhide: bool,
+) -> Vec<CompletionCandidate> {
+    let mut found: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    if unhide {
+        found.extend(rules.channels.iter().cloned());
+    } else {
+        for i in items.iter().filter(|i| i.hidden_by.is_none()) {
+            if let Some(c) = &i.channel {
+                found.insert(channel_rule(&i.pkg, c));
+            }
+        }
+    }
+    found
+        .into_iter()
+        .filter(|r| r.starts_with(prefix))
+        .map(|r| {
+            let help = split_channel_rule(&r)
+                .map(|(p, c)| {
+                    format!(
+                        "{} · {}",
+                        crate::apps::friendly_label_from_package(p),
+                        channel_name(c).unwrap_or_else(|| c.to_owned())
+                    )
+                })
+                .unwrap_or_default();
+            CompletionCandidate::new(r).help(Some(help.into()))
+        })
+        .collect()
+}
+
+/// What a notification completer needs: the device's notifications (hidden
+/// ones too) and its hide rules, for the DEVICE on the command line.
+fn notification_data(sub: &str) -> Option<(Vec<Item>, NotifRules)> {
+    let args: Vec<String> = std::env::args().collect();
+    let device = device_from_args(&args, sub);
+    ask(move |c| async move {
+        let devices = c.devices().await?;
+        let query = match device {
+            Some(q) => q,
+            None => crate::matching::default_query(
+                &devices,
+                std::env::var("ANDROID_SERIAL").ok().as_deref(),
+            )?,
+        };
+        let picked = crate::matching::resolve(&devices, &[], &query, false)?;
+        let id = devices[picked.index].id.clone();
+        let items = c
+            .notifications(
+                &id,
+                NotifFilter {
+                    show_hidden: true,
+                    ..NotifFilter::default()
+                },
+            )
+            .await
+            .unwrap_or_default();
+        let rules = c.notification_rules(&id).await?;
+        Ok((items, rules))
+    })
+}
+
+/// The notification completers: `notification hide|unhide`'s KEY, `--app`, `--channel`.
+macro_rules! notification_completer {
+    ($name:ident, $cands:ident, $sub:literal, $unhide:literal) => {
+        pub fn $name(current: &OsStr) -> Vec<CompletionCandidate> {
+            let prefix = current.to_string_lossy().into_owned();
+            match notification_data($sub) {
+                Some((items, rules)) => $cands(&items, &rules, &prefix, $unhide),
+                None => Vec::new(),
+            }
+        }
+    };
+}
+notification_completer!(
+    notification_key_hide,
+    notification_key_candidates,
+    "hide",
+    false
+);
+notification_completer!(
+    notification_key_unhide,
+    notification_key_candidates,
+    "unhide",
+    true
+);
+notification_completer!(
+    notification_app_hide,
+    notification_app_candidates,
+    "hide",
+    false
+);
+notification_completer!(
+    notification_app_unhide,
+    notification_app_candidates,
+    "unhide",
+    true
+);
+notification_completer!(
+    notification_channel_hide,
+    notification_channel_candidates,
+    "hide",
+    false
+);
+notification_completer!(
+    notification_channel_unhide,
+    notification_channel_candidates,
+    "unhide",
+    true
+);
+
 /// Package names and labels of `catalog` (`(label, package)`) starting with
 /// `prefix`; each is described by the other.
 pub fn app_candidates(catalog: &[(String, String)], prefix: &str) -> Vec<CompletionCandidate> {
@@ -166,8 +349,9 @@ pub fn app_candidates(catalog: &[(String, String)], prefix: &str) -> Vec<Complet
 
 /// Flags of `logcat` (and the global ones) that take a value, so it is not
 /// mistaken for the DEVICE argument.
-const VALUE_FLAGS: [&str; 22] = [
+const VALUE_FLAGS: [&str; 23] = [
     "--app",
+    "--channel",
     "-a",
     "--level",
     "-l",
@@ -718,5 +902,209 @@ mod tests {
         ]);
         assert!(audio);
         assert_eq!(rest, ["--max-size", "800"]);
+    }
+
+    fn item(key: &str, pkg: &str, channel: Option<&str>, by: Option<HiddenBy>) -> Item {
+        Item {
+            key: key.into(),
+            pkg: pkg.into(),
+            title: format!("title of {key}"),
+            text: String::new(),
+            post_time: 1,
+            ongoing: false,
+            clearable: true,
+            importance: Some(3),
+            channel: channel.map(Into::into),
+            silent: false,
+            system: false,
+            hidden: by.is_some(),
+            hidden_by: by,
+        }
+    }
+
+    fn values(c: Vec<CompletionCandidate>) -> Vec<String> {
+        c.iter()
+            .map(|c| c.get_value().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn notification_completers_offer_the_right_things() {
+        let items = vec![
+            item("0|a.b|1|null|10", "a.b", Some("chat"), None),
+            item(
+                "0|a.b|2|null|10",
+                "a.b",
+                Some("promo"),
+                Some(HiddenBy::Notification),
+            ),
+            item("0|g.ms|3|null|10", "g.ms", None, Some(HiddenBy::App)),
+        ];
+        let rules = NotifRules {
+            notifications: vec!["0|a.b|2|null|10".into(), "0|gone|9|null|1".into()],
+            apps: vec!["g.ms".into()],
+            channels: vec!["a.b:ads".into()],
+            ..NotifRules::default()
+        };
+        // Hide: only what is visible; unhide: only what is hidden (and gone-but-ruled keys).
+        assert_eq!(
+            values(notification_key_candidates(&items, &rules, "", false)),
+            ["0|a.b|1|null|10"]
+        );
+        assert_eq!(
+            values(notification_key_candidates(&items, &rules, "0|a", true)),
+            ["0|a.b|2|null|10"]
+        );
+        // A hidden key the device does not list any more still shows (the rule is there).
+        assert_eq!(
+            values(notification_key_candidates(&items, &rules, "0|g", true)),
+            ["0|gone|9|null|1"]
+        );
+        let help = notification_key_candidates(&items, &rules, "", false)[0]
+            .get_help()
+            .map(|h| h.to_string())
+            .unwrap_or_default();
+        assert!(help.contains("title of"), "{help}");
+        // Apps: the ones not hidden yet / the hidden ones.
+        assert_eq!(
+            values(notification_app_candidates(&items, &rules, "", false)),
+            ["a.b"]
+        );
+        assert_eq!(
+            values(notification_app_candidates(&items, &rules, "g", true)),
+            ["g.ms"]
+        );
+        assert!(notification_app_candidates(&items, &rules, "x", true).is_empty());
+        // Channels: package:channel of visible notifications / the hidden rules.
+        assert_eq!(
+            values(notification_channel_candidates(&items, &rules, "", false)),
+            ["a.b:chat"]
+        );
+        assert_eq!(
+            values(notification_channel_candidates(
+                &items, &rules, "a.b:", true
+            )),
+            ["a.b:ads"]
+        );
+    }
+
+    #[test]
+    fn the_notification_commands_complete_their_flags() {
+        use clap::CommandFactory;
+        let complete = |words: &[&str]| -> Vec<String> {
+            let mut cmd = crate::Cli::command();
+            let args: Vec<std::ffi::OsString> = words.iter().map(Into::into).collect();
+            let idx = args.len() - 1;
+            values(clap_complete::engine::complete(&mut cmd, args, idx, None).unwrap())
+        };
+        let got = complete(&["adbhub", "notifications", "--"]);
+        for want in [
+            "--all",
+            "--hidden",
+            "--no-silent",
+            "--no-system",
+            "--keys",
+            "--json",
+        ] {
+            assert!(got.iter().any(|s| s == want), "{want} in {got:?}");
+        }
+        let got = complete(&["adbhub", "notification", ""]);
+        for want in ["hide", "unhide", "rules"] {
+            assert!(got.iter().any(|s| s == want), "{want} in {got:?}");
+        }
+        for sub in ["hide", "unhide"] {
+            let got = complete(&["adbhub", "notification", sub, "p11", "--"]);
+            for want in ["--app", "--channel"] {
+                assert!(got.iter().any(|s| s == want), "{want} in {got:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_notification_commands_parse() {
+        use clap::Parser;
+        let parse = |args: &[&str]| crate::Cli::try_parse_from(args);
+        match parse(&[
+            "adbhub",
+            "notifications",
+            "p11",
+            "--all",
+            "--no-silent",
+            "--no-system",
+        ])
+        .unwrap()
+        .command
+        {
+            crate::Commands::Notifications {
+                device,
+                all,
+                hidden,
+                no_silent,
+                no_system,
+                ..
+            } => {
+                assert_eq!(device.as_deref(), Some("p11"));
+                assert!(all && !hidden && no_silent && no_system);
+            }
+            _ => panic!("not the notifications command"),
+        }
+        assert!(parse(&["adbhub", "notifications", "--all", "--hidden"]).is_err());
+        assert!(parse(&["adbhub", "notification", "hide", "p11", "k1"]).is_ok());
+        assert!(parse(&["adbhub", "notification", "hide", "p11", "--app", "g.ms"]).is_ok());
+        assert!(
+            parse(&[
+                "adbhub",
+                "notification",
+                "unhide",
+                "p11",
+                "--channel",
+                "a.b:ads"
+            ])
+            .is_ok()
+        );
+        // Exactly one of KEY, --app, --channel.
+        assert!(parse(&["adbhub", "notification", "hide", "p11"]).is_err());
+        assert!(
+            parse(&[
+                "adbhub",
+                "notification",
+                "hide",
+                "p11",
+                "k1",
+                "--app",
+                "a.b"
+            ])
+            .is_err()
+        );
+        assert!(parse(&["adbhub", "notification", "rules", "p11", "--json"]).is_ok());
+    }
+
+    #[test]
+    fn notification_completers_find_the_device_on_the_command_line() {
+        let a = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            device_from_args(
+                &a(&["adbhub", "notification", "hide", "p11", "--app", ""]),
+                "hide"
+            )
+            .as_deref(),
+            Some("p11")
+        );
+        assert_eq!(
+            device_from_args(
+                &a(&[
+                    "adbhub",
+                    "notification",
+                    "unhide",
+                    "--channel",
+                    "x:y",
+                    "p11",
+                    ""
+                ]),
+                "unhide"
+            )
+            .as_deref(),
+            Some("p11")
+        );
     }
 }

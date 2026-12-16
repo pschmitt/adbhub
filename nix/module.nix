@@ -350,6 +350,12 @@ let
         inherit (cfg.scan) enable subnets ports;
       }
       // lib.optionalAttrs (cfg.scan.interval != null) { inherit (cfg.scan) interval; };
+      notifications = {
+        extra_system_packages = cfg.notifications.extraSystemPackages;
+      }
+      // lib.optionalAttrs (cfg.notifications.systemPackages != null) {
+        system_packages = cfg.notifications.systemPackages;
+      };
     }
     // lib.optionalAttrs (cfg.proxyListen != null) { proxy_listen = cfg.proxyListen; }
     // lib.optionalAttrs (cfg.authorizedKeysFile != null) {
@@ -622,6 +628,31 @@ in
           new (not known, not dismissed) are surfaced: a badge, a toast and a Web Push for
           browsers that opted in.
         '';
+      };
+    };
+
+    notifications = {
+      systemPackages = mkOption {
+        type = types.nullOr (types.listOf types.str);
+        default = null;
+        example = [
+          "android"
+          "com.android.systemui"
+        ];
+        description = ''
+          The packages "Hide system notifications" hides in the notification manager (web UI,
+          TUI, `adbhub notifications --no-system`). Null: the built-in list of OS status and
+          housekeeping packages (`android`, `com.android.systemui`, the permission controllers,
+          settings and its suggestions, `com.android.shell`, `com.android.traceur`); see
+          docs/notifications.md.
+        '';
+      };
+
+      extraSystemPackages = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [ "com.google.android.gms" ];
+        description = "Packages added to the system package list (the built-in one or `systemPackages`).";
       };
     };
 

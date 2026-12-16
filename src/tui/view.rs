@@ -32,6 +32,8 @@ pub enum Action {
     OpenShell,
     /// Open the network scan view.
     OpenScan,
+    /// Open the notification view of the selected device.
+    OpenNotifications,
     /// Show the device log in the right pane and focus it.
     OpenLogcat,
     /// Press a device key (home, back, volume, ...).
@@ -58,7 +60,8 @@ impl Action {
             | Action::None
             | Action::Quit
             | Action::Refresh
-            | Action::OpenScan => false,
+            | Action::OpenScan
+            | Action::OpenNotifications => false,
             _ => true,
         }
     }
@@ -107,6 +110,7 @@ pub fn menu_items(d: &DeviceView) -> Vec<MenuItem> {
         out.push(item('e', "Open screen", Action::OpenScreen, true));
         out.push(item('s', "Shell", Action::OpenShell, false));
         out.push(item('l', "Logcat", Action::OpenLogcat, false));
+        out.push(item('N', "Notifications", Action::OpenNotifications, false));
         out.push(item('i', "Device info", Action::None, false));
     }
     out.push(item('c', "Connect", Action::Connect, d.online));
@@ -203,6 +207,8 @@ pub struct Model {
     pub scan: Option<crate::tui::scan::ScanView>,
     /// New (not known, not dismissed) devices the scans found: the marker on `n`.
     pub scan_new: usize,
+    /// The notification view, when open.
+    pub notifs: Option<crate::tui::notifs::NotifView>,
     /// The key list popup (`?`).
     pub help: bool,
     /// The action menu (`a`): the selected row.
@@ -337,6 +343,7 @@ impl Model {
             KeyCode::Char('v') => Action::Scrcpy,
             KeyCode::Char('c') => Action::Connect,
             KeyCode::Char('n') => Action::OpenScan,
+            KeyCode::Char('N') => Action::OpenNotifications,
             KeyCode::Char('P') => Action::Screenshot,
             KeyCode::Char('a') if n > 0 => {
                 self.menu = Some(0);
@@ -729,6 +736,7 @@ fn footer_keys<'a>(m: &Model, th: &Theme, scan_label: &'a str, w: usize) -> Line
                 ("v", "scrcpy", 6),
                 ("c", "connect", 5),
                 ("n", scan_label, 3),
+                ("N", "notifications", 8),
                 ("P", "screenshot", 7),
                 ("tab", "tabs", 4),
                 ("/", "filter", 3),
@@ -749,6 +757,10 @@ pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme, ui: &mut Ui) {
     }
     if let Some(scan) = &m.scan {
         crate::tui::scan::draw(f, scan, m.notice.as_ref(), th);
+        return;
+    }
+    if let Some(notifs) = &m.notifs {
+        crate::tui::notifs::draw(f, notifs, m.notice.as_ref(), th);
         return;
     }
     let plan = Plan::new(area, m);
@@ -829,6 +841,7 @@ fn draw_help(f: &mut Frame<'_>, th: &Theme) {
         ("v", "scrcpy window"),
         ("c", "connect"),
         ("n", "add device"),
+        ("N", "notifications (hide, filter)"),
         ("P", "screenshot"),
         ("tab i", "next tab, info"),
         ("/", "filter"),

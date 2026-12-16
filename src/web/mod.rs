@@ -217,6 +217,8 @@ pub struct AppState {
     pub keep_awake: Arc<crate::keepawake::KeepAwake>,
     /// Unmutes the device for streams with audio and puts the mute back.
     pub unmute: Arc<crate::unmute::Unmute>,
+    /// What each device's notification view hides.
+    pub hidden: crate::hidden::HiddenStore,
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -1952,6 +1954,7 @@ mod confirm_tests {
             streams: Default::default(),
             keep_awake: crate::keepawake::KeepAwake::load(&dir),
             unmute: crate::unmute::Unmute::load(&dir),
+            hidden: crate::hidden::HiddenStore::in_memory(),
             registry,
             config: cfg,
         });

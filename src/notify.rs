@@ -45,6 +45,7 @@ struct Event {
     clearable: bool,
     #[serde(default)]
     has_intent: bool,
+    channel: Option<String>,
     #[serde(default)]
     actions: Vec<ActionInfo>,
     title: Option<String>,
@@ -161,6 +162,11 @@ async fn stream_once(state: &AppState, id: &str, ready_on: &mut Option<String>) 
                     || ev.pkg == helper::HELPER_PKG
                     || (entry.0.is_empty() && entry.1.is_empty())
                     || !push.wants(id, &ev.pkg).await
+                    // Hidden from the view: not pushed either.
+                    || state
+                        .hidden
+                        .reason(id, &ev.key, &ev.pkg, ev.channel.as_deref())
+                        .is_some()
                 {
                     continue;
                 }

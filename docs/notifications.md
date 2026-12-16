@@ -17,6 +17,94 @@ in `<cache_dir>/push-subscriptions.json`. Ongoing notifications (media,
 downloads), group summaries and updates that change neither title nor text are
 not forwarded.
 
+## The notification manager
+
+The device's Notifications tab (web), `N` in the TUI and `adbhub notifications`
+list what the device shows right now, live in the web UI.
+
+### Hiding from the view
+
+"Hide" is not "dismiss" and not "mute": it changes adbhub's view only, the
+notification stays on the phone (Mute and Dismiss change the phone). It exists
+for what you do not want to look at: a notification, a whole app (say Google
+Play services) or a channel of an app.
+
+- The hub keeps the rules per device in `<cache_dir>/hidden-notifications.json`,
+  so the web UI, the TUI and the CLI agree and they survive reloads.
+- A **notification** is hidden by the key Android gives it (package, id, tag,
+  user). An update of the notification keeps the key and stays hidden; a new
+  notification is visible. Hidden keys are forgotten once the notification is
+  gone from the device (when it is removed, and at each snapshot), so the file
+  does not grow.
+- An **app** (`PACKAGE`) or **channel** (`PACKAGE:CHANNEL`, the channel's id) is
+  a rule: it stays until you remove it and hides every notification that comes
+  later. The reason is shown as "Hidden", "App hidden" or "Channel hidden".
+  The channel's id is all the helper reports, so it is shown as a name made from
+  it (`usb_debugging` is "Usb debugging").
+- Hidden notifications are not forwarded by Web Push either, and the dashboard's
+  counts leave them out.
+- Web: the eye icon on a notification, its menu ("Hide this notification", "Hide all
+  from <app>", "Hide channel ..."), and the app header's menu. An Undo snackbar
+  follows. Filter menu: **Show hidden** (dimmed, with Unhide), **Hide silent
+  notifications**, **Hide system notifications**, and the list of hidden apps and
+  channels to unhide. The choices are kept per browser (default: hidden not shown,
+  silent and system shown). The dashboard's notification counts follow them.
+- CLI: `adbhub notification hide DEVICE KEY` (a unique part of the key works),
+  `--app PACKAGE`, `--channel PACKAGE:CHANNEL`; `unhide` the same; `rules` lists
+  what is hidden. `adbhub notifications DEVICE` lists the visible ones;
+  `--all` adds the hidden ones (marked), `--hidden` shows only them, `--no-silent`
+  and `--no-system` apply the other filters. Completion offers keys, packages and
+  channels of the device (only the hidden ones for `unhide`).
+- API: `GET /api/devices/{id}/notifications?show_hidden=&hide_silent=&hide_system=`,
+  `POST .../notifications/{key}/hide|unhide`, `GET .../notifications/rules`,
+  `POST .../notifications/rules/hide|unhide` with `{"app": PKG}` or
+  `{"channel": "PKG:CHANNEL"}`. The live stream sends a `view` event with the
+  hidden keys, apps, channels and the system packages.
+
+### Silent notifications
+
+A notification is silent when Android ranks its importance as low or minimum
+(2 or 1): the "Silent" section of the shade. The helper reports the ranking's
+importance for each notification (`importance`); one without it counts as not
+silent.
+
+### System notifications
+
+"Hide system notifications" hides the notifications of a curated list of OS
+packages, not of every preinstalled app (that would hide Messages and Phone):
+`android` (USB debugging, charging, Vector and similar status), `com.android.systemui`,
+`com.android.permissioncontroller`, `com.google.android.permissioncontroller`,
+`com.android.settings`, `com.google.android.settings.intelligence`,
+`com.android.shell` and `com.android.traceur`. Downloads, Bluetooth pairing, Wi-Fi
+sign-in, phone and messaging apps stay visible. The hub's configuration changes it:
+
+```toml
+[notifications]
+system_packages = ["android", "com.android.systemui"]  # replaces the built-in list
+extra_system_packages = ["com.google.android.gms"]     # added to it
+```
+
+NixOS: `services.adbhub.notifications.systemPackages` and `.extraSystemPackages`.
+
+### Dismissing, swiping and Undo
+
+Dismissing in the web UI (the button, a swipe, "Dismiss all") takes the
+notification out of the list at once and shows a snackbar ("Dismissed ...",
+"Dismissed 3 notifications from <app>") with **Undo**. Only when the snackbar
+times out (5 seconds), another message replaces it or the page closes does the
+dismissal reach the phone; a later dismissal joins the batch. Undo never touches
+the phone. Pending dismissals are sent with a keep-alive request when the page
+is hidden or unloaded. "Dismiss all" dismisses the clearable notifications that
+are listed (hidden and ongoing ones stay). In the TUI, `d` does the same and `u`
+undoes it; the CLI has no deferral.
+
+Android will not clear ongoing notifications (media, USB debugging, a running
+service) or ones that are flagged non-clearable. A swipe on one springs back and
+a snackbar says it cannot be dismissed, with **Hide instead**.
+
+A notification without a title is listed with its subtext, the first line of its
+text, its channel's name or the app's name.
+
 ## How it works
 
 The helper app (`helper/`, package `dev.pschmitt.adbhub.helper`) contains a

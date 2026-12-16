@@ -35,6 +35,9 @@ adbhub screen <device> on|off                 # wake the screen or turn it off
 adbhub volume <device> [N|N%|+N|-N|mute|unmute]  # show or change the media volume
 adbhub screenshot [device] [-o FILE|-] [-s|--screencap] [--copy] [--open]  # smart screenshot
 adbhub logcat <device> [FILTERS]              # the device log, filtered and colored (see logcat.md)
+adbhub notifications [device] [--all|--hidden] [--no-silent] [--no-system] [--keys] [--json]  # the notification manager's list (see notifications.md)
+adbhub notification hide|unhide <device> <key> | --app PKG | --channel PKG:CHANNEL  # hide from adbhub's view (not dismiss, not mute)
+adbhub notification rules <device> [--json]   # what is hidden: apps, channels, notifications
 adbhub vibrations <device> [--json]           # print when the device vibrates (see vibration.md)
 adbhub desktop-entries [--dir DIR]            # one scrcpy launcher per configured device
 ```
@@ -110,6 +113,10 @@ In the list:
   host:port to connect to (`enter`) or, after `tab`, a pairing code to pair with,
   `d` dismisses, `u` restores, `a` shows dismissed results, `o` shows connected devices (hidden by default), `?` lists the states, `y`
   copies the `devices.<id>.connect` Nix snippet (OSC 52), `r` reloads, `esc` goes back
+- `N`: the [notification](notifications.md#the-notification-manager) view of the device: `h` hide (or show again),
+  `a` hide the app, `c` hide the channel, `d` dismiss (`u` undoes it for 5 seconds), `H` `S` `Y`
+  toggle show hidden, hide silent and hide system, `m` lists the hidden apps, channels and notifications to show
+  them again. Needs the hub (not a node's socket).
 - `P`: a [screenshot](screenshot.md) of the selected device, saved to
   `$XDG_PICTURES_DIR/adbhub/` (else `~/Pictures/adbhub/`); the notice shows the path
   and the method used

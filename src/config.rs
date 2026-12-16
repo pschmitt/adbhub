@@ -37,6 +37,8 @@ pub struct Config {
     pub web: WebConfig,
     /// Network scan for ADB devices (`adbhub scan`).
     pub scan: ScanConfig,
+    /// The notification manager's views (see `docs/notifications.md`).
+    pub notifications: NotificationsConfig,
     /// Default bind address of the per-device ADB TCP proxies (a device's own
     /// `proxy.listen` wins). Unset: `0.0.0.0`. `127.0.0.1` is recommended when
     /// cluster nodes reach devices through the cluster channel.
@@ -56,6 +58,18 @@ impl Default for WebConfig {
     fn default() -> Self {
         Self { enable: true }
     }
+}
+
+/// The notification manager (see `docs/notifications.md`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotificationsConfig {
+    /// The packages "Hide system notifications" hides. Unset: the built-in
+    /// list of OS status and housekeeping packages
+    /// (`notifications::DEFAULT_SYSTEM_PACKAGES`).
+    pub system_packages: Option<Vec<String>>,
+    /// Packages added to the list above (or to the built-in one).
+    pub extra_system_packages: Vec<String>,
 }
 
 /// The network scan (see `docs/scan.md`).
@@ -250,6 +264,7 @@ impl Default for Config {
             cluster: ClusterConfig::default(),
             web: WebConfig::default(),
             scan: ScanConfig::default(),
+            notifications: NotificationsConfig::default(),
             proxy_listen: None,
             devices: BTreeMap::new(),
         }
