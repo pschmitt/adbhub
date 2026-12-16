@@ -17,10 +17,25 @@ The same device actions are reachable from the web UI, the TUI and the CLI.
 | Device info | Device info | `i` | `adbhub devices` |
 | Copy the device id | Copy device id | `y` (OSC 52) | (the id is the argument) |
 | Reconnect | Reconnect / Connect | `c` | `adbhub connect` |
+| Disconnect (online, network transport) | Disconnect | `d` | `adbhub disconnect DEVICE` |
+
+**Disconnect** runs `adb disconnect` for the network serial the device is on, on the
+adb server that holds it (the hub's or a cluster node's); the web UI and the TUI call
+`POST /api/devices/{id}/disconnect`, so `adbhub disconnect` needs the hub (not a node
+socket). It is not offered for a USB device or a tunnel. It asks nothing and reports
+the result. A device with `connect` targets is connected again by the hub's background
+reconnect (`connect_interval`), so disconnecting it only lasts until the next pass.
+
+**Connect commands.** A configured device command that connects the device (marked
+`auto_on_offline_select`, or `role = "connect"` in `[devices.<id>.commands.<cmd>]`;
+Nix: `role = "connect";`) is hidden in the web UI while the device is online, and
+**Disconnect <name>** takes its place in the **⋯** menu ("Connect p11" becomes
+"Disconnect p11": a label starting with "Connect" swaps the word, any other label
+gets "Disconnect" prepended). When the device is online over USB there is nothing to
+disconnect, so the command is simply hidden. Offline, it is the command as before.
 
 Not offered: a separate **Lock** (Screen off locks a device whose lock screen locks
-at once, as the power button does; there is no lock key event), and **Disconnect**
-(the hub reconnects on its own).
+at once, as the power button does; there is no lock key event).
 
 ## Key names (`adbhub key`)
 
@@ -41,6 +56,17 @@ microphone key (`KEYCODE_MUTE`, 91).
 
 ## Web
 
+- **The stream never starts by itself.** Loading or reloading the page (the update
+  reload too), opening a device URL and selecting a device in the sidebar show the
+  Screen tab as a still picture (a `screencap` thumbnail, which does not wake the
+  phone) with a **Start stream** button; `Enter` or `Space` starts it too. Starting a
+  stream wakes the device and keeps it awake, so only an explicit action does it, once
+  per device and page life: that button, *Open screen* (context menu, palette,
+  dashboard card), opening an app from the Apps tab, or the palette's display-mode
+  toggle. From then on the usual reconnect behaviour applies (a hidden tab drops the
+  stream after two minutes and reconnects when shown). A reload goes back to the
+  picture. The installed single-app page (a remote app PWA) still starts at once; it
+  is what that page is for.
 - **Menu**: right-click (or long press on touch, or the `ContextMenu` key / `Shift+F10`
   on a focused item) on a device in the sidebar or a card of the dashboard; the **⋯**
   button appears on hover and focus (always on touch screens). The menu is at the

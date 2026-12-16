@@ -40,6 +40,8 @@ pub enum Action {
     Unlock,
     /// Put the device id in the terminal's clipboard.
     CopyId,
+    /// Drop the device's network adb connection.
+    Disconnect,
 }
 
 impl Action {
@@ -48,9 +50,12 @@ impl Action {
     pub fn needs_connect_confirmation(self) -> bool {
         match self {
             Action::Press(key) => key.wakes,
-            Action::CopyId | Action::None | Action::Quit | Action::Refresh | Action::OpenScan => {
-                false
-            }
+            Action::CopyId
+            | Action::Disconnect
+            | Action::None
+            | Action::Quit
+            | Action::Refresh
+            | Action::OpenScan => false,
             _ => true,
         }
     }
@@ -101,6 +106,9 @@ pub fn menu_items(d: &DeviceView) -> Vec<MenuItem> {
         out.push(item('i', "Device info", Action::None, false));
     }
     out.push(item('c', "Connect", Action::Connect, d.online));
+    if d.online && d.transport.as_deref() == Some("tcp") {
+        out.push(item('d', "Disconnect", Action::Disconnect, false));
+    }
     out.push(item('y', "Copy device id", Action::CopyId, false));
     out
 }
@@ -1585,6 +1593,15 @@ mod tests {
         }
         assert!(!l.contains(&"Select (d-pad centre)"));
         assert!(!l.contains(&"Unlock"), "no PIN, no unlock");
+        assert!(
+            !l.contains(&"Disconnect"),
+            "only a network connection disconnects"
+        );
+        let mut wifi = phone.clone();
+        wifi.transport = Some("tcp".to_owned());
+        assert!(labels(&wifi).contains(&"Disconnect"));
+        wifi.online = false;
+        assert!(!labels(&wifi).contains(&"Disconnect"));
         let mut unlockable = phone.clone();
         unlockable.can_unlock = true;
         assert!(labels(&unlockable).contains(&"Unlock"));

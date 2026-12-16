@@ -333,6 +333,17 @@ pub struct CommandConfig {
     pub exec: String,
     /// Automatically execute when the user selects this device while it is offline.
     pub auto_on_offline_select: bool,
+    /// What the command is for; `"connect"` marks the device's connect command (the
+    /// UI offers "Disconnect" in its place while the device is online). A command with
+    /// `auto_on_offline_select` counts as a connect command too.
+    pub role: Option<String>,
+}
+
+impl CommandConfig {
+    /// Whether this is the device's connect command.
+    pub fn is_connect(&self) -> bool {
+        self.auto_on_offline_select || self.role.as_deref() == Some("connect")
+    }
 }
 
 impl Default for DeviceConfig {
@@ -425,6 +436,28 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_connect_command_is_marked_by_role_or_auto_select() {
+        let raw = r#"
+            [devices.p11]
+            match_str = "p11"
+            [devices.p11.commands.a]
+            label = "Connect p11"
+            exec = "true"
+            role = "connect"
+            [devices.p11.commands.b]
+            exec = "true"
+            auto_on_offline_select = true
+            [devices.p11.commands.c]
+            exec = "true"
+        "#;
+        let cfg: Config = toml::from_str(raw).unwrap();
+        let cmds = &cfg.devices["p11"].commands;
+        assert!(cmds["a"].is_connect());
+        assert!(cmds["b"].is_connect());
+        assert!(!cmds["c"].is_connect());
+    }
 
     #[test]
     fn parses_minimal_toml() {

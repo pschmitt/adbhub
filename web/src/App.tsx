@@ -11,7 +11,7 @@ import { AppInfoDialog } from "./components/AppInfo";
 import { CommandPalette, PaletteEntry } from "./components/CommandPalette";
 import { ConfirmDialog, ContextMenu, useContextTrigger, type MenuState } from "./components/ContextMenu";
 import { Dashboard } from "./components/Dashboard";
-import { deviceActions, type DeviceKey } from "./deviceActions";
+import { canDisconnect, deviceActions, disconnectLabel, type DeviceKey } from "./deviceActions";
 import { DEFAULT_PATH, FileExplorer, FilesPage, FxIcon } from "./components/FileExplorer";
 import { Logcat } from "./components/Logcat";
 import { Notifications } from "./components/Notifications";
@@ -38,6 +38,7 @@ import { SettingsPanel } from "./components/SettingsPanel";
 import { ShellPane } from "./components/ShellPane";
 import { ScreenshotDialog, type ShotMode } from "./components/Screenshot";
 import { toast, withToast } from "./toast";
+import { StreamStart } from "./components/StreamStart";
 import { usePortalRoot } from "./portal";
 import { promptInstall, useInstallable } from "./install";
 
@@ -45,6 +46,8 @@ interface DeviceCommandView {
   id: string;
   label: string;
   auto_on_offline_select: boolean;
+  /** The device's connect command: replaced by Disconnect while it is online. */
+  connect?: boolean;
 }
 
 interface DeviceView {
@@ -369,6 +372,16 @@ const MENU_ICONS: Record<string, JSX.Element> = {
       <path d="m7 17 4-4" />
     </>
   ),
+  unplug: (
+    <>
+      <path d="M18.8 13.2l1.4-1.4a4 4 0 0 0-5.6-5.6l-1.4 1.4" />
+      <path d="M5.2 10.8l-1.4 1.4a4 4 0 0 0 5.6 5.6l1.4-1.4" />
+      <path d="M8 3v2" />
+      <path d="M3 8h2" />
+      <path d="M16 19v2" />
+      <path d="M19 16h2" />
+    </>
+  ),
   plug: (
     <>
       <path d="M9 2v5" />
@@ -527,6 +540,20 @@ function reconnectDevice(id: string, label: string) {
       return { ok: false, text: `${label}: ${why || "no connect target answered"}` };
     },
     "screen",
+  );
+}
+
+/** Drop a device's network adb connection, with a toast for the outcome. */
+function disconnectDevice(id: string, label: string) {
+  return withToast(
+    `Disconnecting ${label}…`,
+    async () => {
+      const res = await fetch(`/api/devices/${encodeURIComponent(id)}/disconnect`, { method: "POST" });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(data.error || `Disconnect failed (HTTP ${res.status})`);
+      return data;
+    },
+    () => ({ ok: true, text: `${label} is disconnected` }),
   );
 }
 
@@ -1199,9 +1226,20 @@ export function App() {
 
   const installable = useInstallable();
 
+  // The hub never starts a stream by itself (that wakes the phone and keeps it
+  // awake): only an explicit action does, once per device and page life, so a
+  // reload (the update reload too) is back to the still picture.
+  const [started, setStarted] = useState<ReadonlySet<string>>(new Set());
+  const startStream = (id: string) => setStarted((s) => (s.has(id) ? s : new Set(s).add(id)));
+  const openRemoteApp = (pkg: string) => {
+    if (selectedId) startStream(selectedId);
+    setActiveRemoteApp(pkg);
+  };
+
   const openFromDashboard = (id: string, t: Tab) => {
     selectDevice(id);
     setTab(t);
+    if (t === "screen") startStream(id);
   };
 
   // The device actions menu (right-click, long press, ⋯) and the question
@@ -1260,6 +1298,7 @@ export function App() {
       copyId: () => copyText(d.id, "the device id"),
       info: () => setInfoFor(d.id),
       reconnect: () => void reconnectDevice(d.id, d.label),
+      disconnect: () => void disconnectDevice(d.id, d.label),
     });
 
   const summary = liteSummary(conn);
@@ -1366,6 +1405,7 @@ export function App() {
         a("autounlock", "Auto-unlock", "key", toggleAutoUnlock, autoUnlock ? "On" : "Off");
       }
       a("screen-mode", "Display mode: physical / virtual", "monitor", () => {
+        startStream(dev.id);
         setTab("screen");
         setActiveRemoteApp(null);
         setScreenVirtual((v) => !v);
@@ -1448,7 +1488,7 @@ export function App() {
           ),
           run: () => {
             setTab("apps");
-            setActiveRemoteApp(app.package);
+            openRemoteApp(app.package);
           },
         });
       }
@@ -1767,19 +1807,36 @@ export function App() {
                           </span>
                         </button>
                       )}
-                      {selected.commands?.map((cmd) => (
-                        <button
-                          key={cmd.id}
-                          class="menu-item"
-                          disabled={cmdStatus?.running}
-                          onClick={() => {
-                            void runDeviceCommand(selected.id, cmd);
-                            setMenuOpen(false);
-                          }}
-                        >
-                          <span class="menu-item-icon"><MenuIcon name="play" />{cmd.label}</span>
-                        </button>
-                      ))}
+                      {selected.commands?.map((cmd) =>
+                        cmd.connect && selected.online ? (
+                          // Connected: the connect command makes way for Disconnect
+                          // (nothing to offer over USB).
+                          canDisconnect(selected) && (
+                            <button
+                              key={cmd.id}
+                              class="menu-item"
+                              onClick={() => {
+                                void disconnectDevice(selected.id, selected.label);
+                                setMenuOpen(false);
+                              }}
+                            >
+                              <span class="menu-item-icon"><MenuIcon name="unplug" />{disconnectLabel(cmd.label)}</span>
+                            </button>
+                          )
+                        ) : (
+                          <button
+                            key={cmd.id}
+                            class="menu-item"
+                            disabled={cmdStatus?.running}
+                            onClick={() => {
+                              void runDeviceCommand(selected.id, cmd);
+                              setMenuOpen(false);
+                            }}
+                          >
+                            <span class="menu-item-icon"><MenuIcon name="play" />{cmd.label}</span>
+                          </button>
+                        ),
+                      )}
                       {selected.online && (
                         <button
                           class="menu-item"
@@ -1814,6 +1871,17 @@ export function App() {
                           <span class="menu-item-icon"><MenuIcon name="refresh" />Reconnect</span>
                         </button>
                       )}
+                      {canDisconnect(selected) && !selected.commands?.some((c) => c.connect) && (
+                        <button
+                          class="menu-item"
+                          onClick={() => {
+                            void disconnectDevice(selected.id, selected.label);
+                            setMenuOpen(false);
+                          }}
+                        >
+                          <span class="menu-item-icon"><MenuIcon name="unplug" />Disconnect</span>
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1831,6 +1899,13 @@ export function App() {
                       : "Connect the device over USB or run a connect action from the ⋯ menu."}
                   </span>
                 </div>
+              ) : (tab === "screen" || activeRemoteApp) && !started.has(selected.id) ? (
+                <StreamStart
+                  key={selected.id}
+                  deviceId={selected.id}
+                  label={selected.label}
+                  onStart={() => startStream(selected.id)}
+                />
               ) : activeRemoteApp ? (
                 <ScrcpyViewer
                   key={`${selected.id}:${selected.transport}:${activeRemoteApp}:${displayPreset}`}
@@ -2017,7 +2092,7 @@ export function App() {
                             app={app}
                             openAtRef={tileMenu(app.package)}
                             onAction={setAdminRequest}
-                            onOpen={() => setActiveRemoteApp(app.package)}
+                            onOpen={() => openRemoteApp(app.package)}
                             onInfo={() => setInfoApp({ package: app.package, label: app.label })}
                             pwaHref={`/app/${encodeURIComponent(selected.id)}/${encodeURIComponent(app.package)}/`}
                           />
@@ -2025,7 +2100,7 @@ export function App() {
                         <button
                           class="app-open-hit"
                           title={`Open ${app.label} in virtual display`}
-                          onClick={selectMode ? undefined : () => setActiveRemoteApp(app.package)}
+                          onClick={selectMode ? undefined : () => openRemoteApp(app.package)}
                         >
                           <img
                             class="app-icon"
@@ -2063,7 +2138,7 @@ export function App() {
                       app={infoApp}
                       onClose={() => setInfoApp(null)}
                       onOpen={() => {
-                        setActiveRemoteApp(infoApp.package);
+                        openRemoteApp(infoApp.package);
                         setInfoApp(null);
                       }}
                       onOpenOnDevice={() => setAdminRequest({ action: "app_info", packages: [infoApp.package] })}

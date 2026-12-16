@@ -9,6 +9,18 @@ export interface ActionDevice {
   form_factor?: string;
   can_unlock?: boolean;
   connect_targets: string[];
+  /** `usb`, `tcp` or `tunnel` while online. */
+  transport?: string | null;
+}
+
+/** Whether the device is on a network connection `adb disconnect` can drop. */
+export function canDisconnect(d: { online: boolean; transport?: string | null }): boolean {
+  return d.online && d.transport === "tcp";
+}
+
+/** The label a connect command gets while the device is connected: "Connect p11" -> "Disconnect p11". */
+export function disconnectLabel(label: string): string {
+  return /^connect\b/i.test(label) ? label.replace(/^connect/i, "Disconnect") : `Disconnect ${label}`;
 }
 
 export type ActionTab = "screen" | "shell" | "logcat" | "files" | "apps";
@@ -33,6 +45,7 @@ export interface DeviceActionHandlers {
   copyId: () => void;
   info: () => void;
   reconnect: () => void;
+  disconnect: () => void;
 }
 
 /**
@@ -75,6 +88,7 @@ const P = {
   apps: "M3 3h7v7H3z M14 3h7v7h-7z M14 14h7v7h-7z M3 14h7v7H3z",
   info: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M12 11v5 M12 8h.01",
   copy: "M9 9h11v11H9z M5 15H4V4h11v1",
+  unplug: "M18.8 13.2l1.4-1.4a4 4 0 0 0-5.6-5.6l-1.4 1.4 M5.2 10.8l-1.4 1.4a4 4 0 0 0 5.6 5.6l1.4-1.4 M8 3v2 M3 8h2 M16 19v2 M19 16h2",
   refresh: "M3 12a9 9 0 0 1 15-6.7L21 8 M21 3v5h-5 M21 12a9 9 0 0 1-15 6.7L3 16 M3 21v-5h5",
 };
 
@@ -127,6 +141,9 @@ export function deviceActions(
   add({ id: "copy-id", label: "Copy device id", icon: <Ic d={P.copy} />, keywords: "copy clipboard name", run: h.copyId, offline: true });
   if (d.connect_targets.length > 0) {
     add({ id: "reconnect", label: live ? "Reconnect" : "Connect", icon: <Ic d={P.refresh} />, keywords: "connect adb wifi reconnect", run: h.reconnect, offline: true });
+  }
+  if (canDisconnect(d)) {
+    add({ id: "disconnect", label: "Disconnect", icon: <Ic d={P.unplug} />, keywords: "disconnect adb wifi network drop", run: h.disconnect });
   }
   return out;
 }

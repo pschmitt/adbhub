@@ -422,6 +422,17 @@ impl HubClient {
         Ok(())
     }
 
+    /// `adb disconnect` the network connection of `device` on the adb server
+    /// that holds it (`POST /api/devices/{id}/disconnect`); the reply message.
+    pub async fn disconnect(&self, device: &str) -> Result<String> {
+        self.require_http()?;
+        let path = format!("/api/devices/{}/disconnect", query_escape(device));
+        let v: serde_json::Value = self
+            .http_json(reqwest::Method::POST, &path, None::<&()>)
+            .await?;
+        Ok(v["message"].as_str().unwrap_or_default().to_owned())
+    }
+
     /// The cached scan results (this node's own on a node socket).
     pub async fn scan_overview(&self) -> Result<Overview> {
         if let Some(socket) = &self.socket {

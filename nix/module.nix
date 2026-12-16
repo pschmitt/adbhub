@@ -172,6 +172,15 @@ let
                     default = false;
                     description = "Automatically execute when the user selects this device while offline.";
                   };
+                  role = mkOption {
+                    type = types.nullOr (types.enum [ "connect" ]);
+                    default = null;
+                    description = ''
+                      What the command is for. `connect` marks the device's connect command
+                      (implied by `autoOnOfflineSelect`): while the device is online the web UI
+                      hides it and offers "Disconnect" in its place.
+                    '';
+                  };
                 };
               }
             )
@@ -292,7 +301,8 @@ let
           commands = lib.mapAttrs (_: c: {
             inherit (c) label exec;
             auto_on_offline_select = c.autoOnOfflineSelect;
-          }) d.commands;
+          }
+          // lib.optionalAttrs (c.role != null) { inherit (c) role; }) d.commands;
         }
         // lib.optionalAttrs (d.proxy.enable && d.proxy.port != null) {
           proxy = {

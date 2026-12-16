@@ -230,6 +230,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/devices", get(list_devices))
         .route("/api/cluster", get(cluster_status))
         .route("/api/devices/{id}/reconnect", post(reconnect_device))
+        .route("/api/devices/{id}/disconnect", post(disconnect_device))
         .route("/api/devices/{id}/transport", post(select_device_transport))
         .route(
             "/api/devices/{id}/commands/{cmd_id}",
@@ -473,6 +474,44 @@ async fn reconnect_device(State(state): State<Arc<AppState>>, Path(id): Path<Str
     }
     let _ = state.registry.refresh_once().await;
     Json(json!({ "device": id, "results": results })).into_response()
+}
+
+/// `adb disconnect` of the network serial the device is on, on the adb server
+/// that holds it (the hub's or a cluster node's). A USB device has nothing to
+/// disconnect.
+async fn disconnect_device(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    let dev = match state.registry.resolve(&id).await {
+        Ok(d) => d,
+        Err(err) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    if dev.transport_kind() != "tcp" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "the device is not on a network connection" })),
+        )
+            .into_response();
+    }
+    let adb = match target_server(&state, dev.server.as_deref()) {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    match adb.disconnect(&dev.serial).await {
+        Ok(msg) => {
+            let _ = state.registry.refresh_once().await;
+            Json(json!({ "ok": true, "message": msg.trim() })).into_response()
+        }
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 #[derive(Deserialize)]

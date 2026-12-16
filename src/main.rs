@@ -162,6 +162,11 @@ enum Commands {
         #[arg(short, long)]
         yes: bool,
     },
+    /// Drop a device's network (Wi-Fi/TCP) adb connection on the adb server that holds it.
+    Disconnect {
+        #[arg(add = ArgValueCompleter::new(complete::device))]
+        device: Option<String>,
+    },
     /// Mirror a device with scrcpy (focus its window, or run a reconnecting session).
     Scrcpy {
         #[arg(add = ArgValueCompleter::new(complete::device))]
@@ -565,6 +570,20 @@ async fn run() -> Result<()> {
             let device = pick(&session.client, device, cli.strict, &tools).await?;
             let serial = session.connect(&device).await?;
             println!("{}", out.paint(style::Paint::Green, &serial));
+            Ok(())
+        }
+        Commands::Disconnect { device } => {
+            let client = HubClient::new(&url, &cli.token_file);
+            let device = pick(&client, device, cli.strict, &tools).await?;
+            let msg = client.disconnect(&device).await?;
+            println!(
+                "{}",
+                if msg.is_empty() {
+                    format!("disconnected {device}")
+                } else {
+                    msg
+                }
+            );
             Ok(())
         }
         Commands::Scrcpy {

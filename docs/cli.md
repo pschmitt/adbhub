@@ -24,6 +24,7 @@ adbhub declaroid diff <device>                # show declaroid drift for a devic
 adbhub declaroid apply <device> [--enforce]   # apply declaroid config to a device
 adbhub tui                                    # interactive ratatui dashboard
 adbhub connect <device>                       # put the device on this host's adb server, print its serial
+adbhub disconnect <device>                    # drop the device's network (Wi-Fi/TCP) adb connection on the server that holds it
 adbhub scrcpy <device> [--notify] [--audio] [-- ARGS]  # focus/run a reconnecting scrcpy window (audio off by default)
 adbhub shell <device> [-- CMD...]             # adb shell, exit code passed through
 adbhub scan [--node N] [--subnet CIDR] [--port N] [--cached] [--show-connected] [--json]  # find devices on the network

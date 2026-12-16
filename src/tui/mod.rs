@@ -495,6 +495,13 @@ impl App {
                     Err(err) => self.m.notify(Level::Err, format!("{err:#}")),
                 }
             }
+            Action::Disconnect => match self.client.disconnect(&name).await {
+                Ok(_) => {
+                    self.m.notify(Level::Ok, format!("disconnected {label}"));
+                    refresh(&self.client, &self.tools, &mut self.m).await;
+                }
+                Err(err) => self.m.notify(Level::Err, format!("{err:#}")),
+            },
             Action::CopyId => {
                 embed::copy_to_terminal(&name);
                 self.m.notify(Level::Ok, format!("copied {name}"));

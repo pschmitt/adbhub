@@ -443,6 +443,10 @@ pub struct DeviceCommandView {
     pub id: String,
     pub label: String,
     pub auto_on_offline_select: bool,
+    /// The device's connect command (`role = "connect"` or `auto_on_offline_select`):
+    /// the UI swaps it for a Disconnect action while the device is online.
+    #[serde(default)]
+    pub connect: bool,
 }
 
 /// Unified view of a managed or discovered device, exposed over the API.
@@ -856,6 +860,7 @@ impl DeviceRegistry {
                         c.label.clone()
                     },
                     auto_on_offline_select: c.auto_on_offline_select,
+                    connect: c.is_connect(),
                 })
                 .collect();
 

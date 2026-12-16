@@ -520,6 +520,7 @@ mod tests {
         for want in [
             "devices",
             "connect",
+            "disconnect",
             "scrcpy",
             "shell",
             "tui",
