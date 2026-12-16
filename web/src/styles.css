@@ -220,6 +220,12 @@ input:focus-visible {
   flex: 1;
 }
 
+/* The Add device dialog is wide: its connection tabs keep their natural size. */
+.connect-tabs {
+  width: fit-content;
+  max-width: 100%;
+}
+
 .modal-form {
   display: flex;
   flex-direction: column;

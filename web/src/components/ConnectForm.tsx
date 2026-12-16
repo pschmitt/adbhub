@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { renderQrSvg } from "../qr";
 
@@ -10,6 +11,44 @@ interface Props {
 }
 
 export type Mode = "connect" | "code" | "qr";
+
+const TAB_ICONS: Record<Mode, ComponentChildren> = {
+  // Wi-Fi: adb connect over the network.
+  connect: <path d="M5 12.55a11 11 0 0 1 14 0M8.5 16a6 6 0 0 1 7 0M12 20h.01" />,
+  // A dial pad: the six-digit pairing code.
+  code: (
+    <>
+      <rect x="3" y="5" width="18" height="14" rx="2.5" />
+      <path d="M7 10h.01M10.5 10h.01M14 10h.01M17 10h.01M7 14h10" />
+    </>
+  ),
+  qr: (
+    <>
+      <rect x="3" y="3" width="7" height="7" rx="1" />
+      <rect x="14" y="3" width="7" height="7" rx="1" />
+      <rect x="3" y="14" width="7" height="7" rx="1" />
+      <path d="M14 14h3v3M21 14v.01M17 21h4v-4M14 21v-3" />
+    </>
+  ),
+};
+
+function TabIcon({ mode }: { mode: Mode }) {
+  return (
+    <svg
+      width={15}
+      height={15}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width={2}
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      {TAB_ICONS[mode]}
+    </svg>
+  );
+}
 
 interface QrSession {
   id: string;
@@ -116,7 +155,7 @@ export function ConnectForm({ initialMode, initialTarget, server }: Props) {
 
   return (
     <div class="connect-form">
-      <div class="segmented modal-tabs" role="tablist" aria-label="Connection method">
+      <div class="segmented connect-tabs" role="tablist" aria-label="Connection method">
         <button
           role="tab"
           aria-selected={mode === "connect"}
@@ -126,6 +165,7 @@ export function ConnectForm({ initialMode, initialTarget, server }: Props) {
             setResult(null);
           }}
         >
+          <TabIcon mode="connect" />
           Connect
         </button>
         <button
@@ -137,6 +177,7 @@ export function ConnectForm({ initialMode, initialTarget, server }: Props) {
             setResult(null);
           }}
         >
+          <TabIcon mode="code" />
           Pair code
         </button>
         <button
@@ -148,6 +189,7 @@ export function ConnectForm({ initialMode, initialTarget, server }: Props) {
             setResult(null);
           }}
         >
+          <TabIcon mode="qr" />
           QR code
         </button>
       </div>
