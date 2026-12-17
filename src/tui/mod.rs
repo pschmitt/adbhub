@@ -273,6 +273,12 @@ enum AppsMsg {
     Staged(Result<Vec<crate::apk::api::UploadInfo>, String>),
     Installed(Result<Vec<crate::apk::api::InstallResultInfo>, String>),
     Notice(Level, String),
+    /// An action worked: show its effect now, the reload reconciles it.
+    Applied {
+        device: String,
+        action: crate::apps::admin::AppAction,
+        package: String,
+    },
     Reload,
     /// The hub's refresh count of a device's app list.
     Generation {
@@ -1133,11 +1139,27 @@ impl App {
                     catalog,
                     facts,
                 } => {
+                    let mut back = None;
                     if let Some(v) = self.m.apps.as_mut().filter(|v| v.device == device) {
                         match catalog {
-                            Ok(c) => v.set(c, facts),
+                            Ok(c) => {
+                                v.set(c, facts);
+                                back = v.still_installed();
+                            }
                             Err(e) => v.error = Some(e),
                         }
+                    }
+                    if let Some(text) = back {
+                        self.m.notify(Level::Err, text);
+                    }
+                }
+                AppsMsg::Applied {
+                    device,
+                    action,
+                    package,
+                } => {
+                    if let Some(v) = self.m.apps.as_mut().filter(|v| v.device == device) {
+                        v.apply(action, &package);
                     }
                 }
                 AppsMsg::Uploading { index, size } => {
@@ -1277,12 +1299,18 @@ impl App {
                         | crate::apps::admin::AppAction::AppInfo
                 );
                 self.m.notify(Level::Info, format!("{package}: working"));
+                let tx = self.apps_tx.clone();
                 self.apps_request(reload, move |c| async move {
                     let results = c
                         .app_action(&device, action.as_str(), std::slice::from_ref(&package))
                         .await?;
                     let r = results.first().context("the hub answered nothing")?;
                     anyhow::ensure!(r.ok, "{package}: {}", r.output.trim());
+                    let _ = tx.send(AppsMsg::Applied {
+                        device: device.clone(),
+                        action,
+                        package: package.clone(),
+                    });
                     Ok(format!("{package}: {}", action.done_text()))
                 });
             }

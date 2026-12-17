@@ -2,6 +2,7 @@ pub mod admin;
 pub mod install;
 pub mod installed;
 pub mod inventory;
+pub mod jobs;
 pub mod list;
 pub mod refresh;
 pub mod secure;
@@ -77,6 +78,8 @@ pub struct AppCatalog {
     /// device -> serializes refreshes of its list.
     locks:
         std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+    /// Admin actions running (or recently finished) in the background.
+    pub jobs: jobs::AppJobs,
 }
 
 impl AppCatalog {
@@ -89,6 +92,7 @@ impl AppCatalog {
             events: tokio::sync::broadcast::channel(64).0,
             generations: Default::default(),
             locks: Default::default(),
+            jobs: jobs::AppJobs::new(),
         }
     }
 

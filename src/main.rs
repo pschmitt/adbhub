@@ -176,6 +176,18 @@ enum Commands {
         /// Do not ask before something is deleted or disabled.
         #[arg(short, long)]
         yes: bool,
+        /// Do not wait: print the id of the hub job that runs the action.
+        #[arg(long)]
+        no_wait: bool,
+    },
+    /// List the running and recent app actions of the hub (kept for ten minutes).
+    Jobs {
+        /// Only the jobs of this device.
+        #[arg(add = ArgValueCompleter::new(complete::device))]
+        device: Option<String>,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Read APK files and split bundles without a device.
     Apk {
@@ -813,10 +825,46 @@ async fn run() -> Result<()> {
             package,
             action,
             yes,
+            no_wait,
         } => {
             let client = HubClient::new(&url, &cli.token_file);
             let id = pick(&client, Some(device), cli.strict, &tools).await?;
-            app_command(&client, &id, &package, action, yes).await
+            app_command(&client, &id, &package, action, yes, no_wait).await
+        }
+        Commands::Jobs { device, json } => {
+            let client = HubClient::new(&url, &cli.token_file);
+            let device = match device {
+                Some(d) => Some(pick(&client, Some(d), cli.strict, &tools).await?),
+                None => None,
+            };
+            let jobs = client.app_jobs(device.as_deref()).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&jobs)?);
+            } else if jobs.is_empty() {
+                println!("no app actions running or recent");
+            } else {
+                for j in &jobs {
+                    let state = if j.done {
+                        "done".to_owned()
+                    } else {
+                        format!("running {}/{}", j.finished_count(), j.items.len())
+                    };
+                    println!(
+                        "{}  {}  {}  {state}  {}/{} ok  {}",
+                        j.id,
+                        j.device,
+                        j.action.as_str(),
+                        j.ok_count(),
+                        j.items.len(),
+                        j.items
+                            .iter()
+                            .map(|i| i.package.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    );
+                }
+            }
+            Ok(())
         }
         Commands::Apk { action } => match action {
             ApkCommand::Inspect { files, json, icon } => {
@@ -1449,6 +1497,7 @@ async fn app_command(
     package: &str,
     verb: AppVerb,
     yes: bool,
+    no_wait: bool,
 ) -> Result<()> {
     use std::io::IsTerminal;
     anyhow::ensure!(
@@ -1471,12 +1520,25 @@ async fn app_command(
             "cancelled"
         );
     }
+    if no_wait {
+        let job = client
+            .app_job_start(id, verb.action().as_str(), &[package.to_owned()])
+            .await?;
+        println!("{}", job.id);
+        return Ok(());
+    }
+    eprintln!("{package} on {id}: working...");
     let results = client
         .app_action(id, verb.action().as_str(), &[package.to_owned()])
         .await?;
     let r = results.first().context("the hub answered nothing")?;
     anyhow::ensure!(r.ok, "{}", r.output.trim());
-    style::success(&format!("{package} on {id}: {}", verb.action().done_text()));
+    let text = if r.output.starts_with("already") {
+        r.output.trim()
+    } else {
+        verb.action().done_text()
+    };
+    style::success(&format!("{package} on {id}: {text}"));
     Ok(())
 }
 async fn lastshot_command(

@@ -463,13 +463,14 @@ impl HubClient {
         serde_json::from_slice(&bytes).context("decoding the app inventory")
     }
 
-    /// Runs an admin action (`force_stop`, `uninstall`, ...) on apps.
-    pub async fn app_action(
+    /// Starts an admin action (`force_stop`, `uninstall`, ...) as a hub job
+    /// and returns at once. The hub runs it whether or not this client waits.
+    pub async fn app_job_start(
         &self,
         device: &str,
         action: &str,
         packages: &[String],
-    ) -> Result<Vec<crate::apps::admin::AppActionResult>> {
+    ) -> Result<crate::apps::jobs::JobView> {
         self.require_http()?;
         let url = format!("{}/api/devices/{device}/apps/actions", self.base);
         let resp = self
@@ -482,7 +483,97 @@ impl HubClient {
         let status = resp.status();
         let bytes = resp.bytes().await?;
         anyhow::ensure!(status.is_success(), "{}", error_text(&bytes));
-        serde_json::from_slice(&bytes).context("decoding the app action response")
+        serde_json::from_slice(&bytes).context("decoding the app job")
+    }
+
+    /// One job, or an error once the hub forgot it.
+    pub async fn app_job(&self, job: &str) -> Result<crate::apps::jobs::JobView> {
+        self.require_http()?;
+        let url = format!("{}/api/apps/jobs/{job}", self.base);
+        let resp = self
+            .http
+            .get(&url)
+            .send()
+            .await
+            .with_context(|| format!("GET {url}"))?;
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        anyhow::ensure!(status.is_success(), "{}", error_text(&bytes));
+        serde_json::from_slice(&bytes).context("decoding the app job")
+    }
+
+    /// Running and recent jobs, of one device or of all.
+    pub async fn app_jobs(&self, device: Option<&str>) -> Result<Vec<crate::apps::jobs::JobView>> {
+        self.require_http()?;
+        let url = match device {
+            Some(d) => format!("{}/api/devices/{d}/apps/jobs", self.base),
+            None => format!("{}/api/apps/jobs", self.base),
+        };
+        let resp = self
+            .http
+            .get(&url)
+            .send()
+            .await
+            .with_context(|| format!("GET {url}"))?;
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        anyhow::ensure!(status.is_success(), "{}", error_text(&bytes));
+        serde_json::from_slice(&bytes).context("decoding the app jobs")
+    }
+
+    /// Runs an admin action and waits for its end, telling `progress` about
+    /// every finished item.
+    pub async fn app_action_with(
+        &self,
+        device: &str,
+        action: &str,
+        packages: &[String],
+        mut progress: impl FnMut(&crate::apps::jobs::JobItem),
+    ) -> Result<Vec<crate::apps::admin::AppActionResult>> {
+        use crate::apps::jobs::ItemState;
+        let mut job = self.app_job_start(device, action, packages).await?;
+        let mut told = std::collections::BTreeSet::new();
+        let mut misses = 0;
+        loop {
+            for item in job.items.iter().filter(|i| i.state == ItemState::Done) {
+                if told.insert(item.package.clone()) {
+                    progress(item);
+                }
+            }
+            if job.done {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            match self.app_job(&job.id).await {
+                Ok(j) => {
+                    misses = 0;
+                    job = j;
+                }
+                Err(err) => {
+                    misses += 1;
+                    anyhow::ensure!(misses < 10, "lost the job {}: {err:#}", job.id);
+                }
+            }
+        }
+        Ok(job
+            .items
+            .into_iter()
+            .map(|i| crate::apps::admin::AppActionResult {
+                package: i.package,
+                ok: i.ok,
+                output: i.output,
+            })
+            .collect())
+    }
+
+    /// Runs an admin action on apps and waits for the results.
+    pub async fn app_action(
+        &self,
+        device: &str,
+        action: &str,
+        packages: &[String],
+    ) -> Result<Vec<crate::apps::admin::AppActionResult>> {
+        self.app_action_with(device, action, packages, |_| {}).await
     }
 
     /// GET /api/devices/{id}/declaroid/plan: the parsed read-only plan, with the

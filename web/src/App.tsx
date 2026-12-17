@@ -3,6 +3,7 @@ import { createPortal } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
   AppAdminDialog,
+  AppJobToasts,
   installPwa,
   AppTileMenu,
   BulkBar,
@@ -42,6 +43,7 @@ import { ScreenshotDialog, type ShotMode } from "./components/Screenshot";
 import { toast, withToast } from "./toast";
 import { APPS_CHANGED, dropTarget } from "./apkDrop";
 import { affects, appIconUrl, appToastsOn, bumpIcons, setAppToasts, toastsFor, type AppsEvent } from "./appsLive";
+import { type AppJob, initJobs, takeFinished, upsertJob, useJobs } from "./appJobs";
 import { StreamStart } from "./components/StreamStart";
 import { loadAutoStream, saveAutoStream } from "./autoStream";
 import { usePortalRoot } from "./portal";
@@ -994,6 +996,13 @@ export function App() {
   const [selectMode, setSelectMode] = useState(false);
   const [selectedApps, setSelectedApps] = useState<Set<string>>(new Set());
   const [adminRequest, setAdminRequest] = useState<AdminRequest | null>(null);
+  // The job whose details the dialog shows (reopened from its toast).
+  const [adminJob, setAdminJob] = useState<string | null>(null);
+  const appJobs = useJobs();
+  // Tiles leaving (uninstalled), greyed (disabled) or pulsing (data cleared).
+  const [leaving, setLeaving] = useState<Record<string, { app: RemoteApp; index: number }>>({});
+  const [disabledApps, setDisabledApps] = useState<Set<string>>(new Set());
+  const [pulsing, setPulsing] = useState<Set<string>>(new Set());
   const [activeRemoteApp, setActiveRemoteApp] = useState<string | null>(
     initialRoute?.app ?? null,
   );
@@ -1092,6 +1101,10 @@ export function App() {
             const label = devicesRef.current.find((d) => d.id === ev.device)?.label ?? ev.device ?? "";
             for (const text of toastsFor(ev, label)) toast(text, "info");
           }
+        } else if (msg.type === "jobs") {
+          initJobs(msg.jobs as AppJob[]);
+        } else if (msg.type === "job") {
+          upsertJob(msg.job as AppJob);
         } else if (msg.type === "scan") {
           // A background scan found devices nobody has seen yet.
           setScanNew(msg.new as number);
@@ -1156,6 +1169,8 @@ export function App() {
   const [audioRole, setAudioRole] = useState<AudioRole | null>(null);
   const takeAudio = () => viewerActionsRef.current?.takeAudio();
   const selectedIdRef = useRef(selectedId);
+  const appsStateRef = useRef(appsState);
+  appsStateRef.current = appsState;
   selectedIdRef.current = selectedId;
   const openShot = (mode: ShotMode = "auto") => {
     if (selected?.online) setShotReq({ id: selected.id, label: selected.label, mode });
@@ -1187,26 +1202,88 @@ export function App() {
   }, []);
   const apps = appsState && appsState.device === selectedId ? appsState.apps : [];
 
-  const loadAppsRef = useRef<(deviceId: string, refresh?: boolean) => Promise<void>>(async () => {});
+  const loadAppsRef = useRef<(deviceId: string, refresh?: boolean) => Promise<RemoteApp[] | null>>(
+    async () => null,
+  );
   const devicesRef = useRef<DeviceView[]>([]);
   devicesRef.current = devices;
 
-  const loadApps = async (deviceId: string, refresh = false) => {
-    setAppsLoading(true);
+  /** Fetches the list. `quiet`: no busy state, the grid is only updated in place. */
+  const loadApps = async (deviceId: string, refresh = false, quiet = false): Promise<RemoteApp[] | null> => {
+    if (!quiet) setAppsLoading(true);
     try {
       const res = await fetch(
         `/api/devices/${encodeURIComponent(deviceId)}/apps?refresh=${refresh}`,
       );
       // A slower answer for a device that is no longer selected is dropped.
       if (res.ok && selectedIdRef.current === deviceId) {
-        setAppsState({ device: deviceId, apps: await res.json() });
+        const list = (await res.json()) as RemoteApp[];
+        setAppsState({ device: deviceId, apps: list });
+        return list;
       }
+      return null;
+    } catch {
+      return null;
     } finally {
-      setAppsLoading(false);
+      if (!quiet) setAppsLoading(false);
     }
   };
 
   loadAppsRef.current = loadApps;
+  /**
+   * The effect of a finished job on the Apps grid, at once: removed apps
+   * leave with an animation, disabled ones grey out, cleared ones pulse. A
+   * quiet refresh then reconciles; an app that is still there is put back.
+   */
+  const playJob = (job: AppJob) => {
+    const okPkgs = job.items.filter((i) => i.ok).map((i) => i.package);
+    if (okPkgs.length === 0 || job.device !== selectedIdRef.current) return;
+    const device = job.device;
+    const current = appsStateRef.current?.device === device ? appsStateRef.current.apps : [];
+    const reconcile = async (removed: string[]) => {
+      const list = await loadApps(device, true, true);
+      const back = list?.filter((a) => removed.includes(a.package)) ?? [];
+      if (back.length > 0) {
+        toast(`Still installed: ${back.map((a) => a.label).join(", ")}`, "err");
+      }
+    };
+    if (job.action === "uninstall" || job.action === "uninstall_user") {
+      const gone = current
+        .map((app, index) => ({ app, index }))
+        .filter(({ app }) => okPkgs.includes(app.package));
+      setLeaving((l) => ({ ...l, ...Object.fromEntries(gone.map((g) => [g.app.package, g])) }));
+      setAppsState((st) =>
+        st && st.device === device ? { ...st, apps: st.apps.filter((a) => !okPkgs.includes(a.package)) } : st,
+      );
+      setSelectedApps((sel) => new Set([...sel].filter((p) => !okPkgs.includes(p))));
+      window.setTimeout(() => {
+        setLeaving((l) => {
+          const next = { ...l };
+          for (const p of okPkgs) delete next[p];
+          return next;
+        });
+        void reconcile(okPkgs);
+      }, 220);
+    } else if (job.action === "disable") {
+      setDisabledApps((s) => new Set([...s, ...okPkgs]));
+      window.setTimeout(() => void loadApps(device, true, true), 600);
+    } else if (job.action === "enable") {
+      setDisabledApps((s) => new Set([...s].filter((p) => !okPkgs.includes(p))));
+      void loadApps(device, true, true);
+    } else if (job.action === "clear_data" || job.action === "clear_cache") {
+      setPulsing((s) => new Set([...s, ...okPkgs]));
+      window.setTimeout(
+        () => setPulsing((s) => new Set([...s].filter((p) => !okPkgs.includes(p)))),
+        700,
+      );
+    }
+  };
+
+  // A job ended: show its effect, unless its dialog is open (it plays on close).
+  useEffect(() => {
+    if (!selected) return;
+    for (const job of takeFinished(selected.id, adminJob)) playJob(job);
+  }, [appJobs, adminJob, selected?.id]);
 
   // Keep the URL in step with device, tab and opened app, so a reload lands
   // on the same view. Opening an app pushes a history entry (Back closes it).
@@ -1628,6 +1705,36 @@ export function App() {
       (a.label.toLowerCase().includes(appFilter.toLowerCase()) ||
         a.package.toLowerCase().includes(appFilter.toLowerCase())),
   );
+
+  // Tiles that left the list a moment ago stay for their exit animation.
+  const displayApps = [...filteredApps];
+  for (const { app, index } of Object.values(leaving).sort((a, b) => a.index - b.index)) {
+    if (!displayApps.some((a) => a.package === app.package)) {
+      displayApps.splice(Math.min(index, displayApps.length), 0, app);
+    }
+  }
+  // Actions still running on the selected device, per app.
+  const busyBy = new Map<string, Set<string>>();
+  for (const j of appJobs) {
+    if (j.done || j.device !== selected?.id) continue;
+    for (const i of j.items) {
+      if (i.state === "done") continue;
+      if (!busyBy.has(i.package)) busyBy.set(i.package, new Set());
+      busyBy.get(i.package)!.add(j.action);
+    }
+  }
+  const tileClass = (pkg: string) =>
+    [
+      "app-tile",
+      selectMode && "selectable",
+      selectMode && selectedApps.has(pkg) && "selected",
+      pkg in leaving && "leaving",
+      busyBy.has(pkg) && "busy",
+      disabledApps.has(pkg) && "fx-disabled",
+      pulsing.has(pkg) && "pulse",
+    ]
+      .filter(Boolean)
+      .join(" ");
 
   // Phone navigation: the bottom tab bar and the top bar's device switcher.
   const tabOpt = (id: Tab) => TABS.find((t) => t.id === id)!;
@@ -2237,14 +2344,10 @@ export function App() {
                     </span>
                   </div>
                   <div class="apps-grid">
-                    {filteredApps.map((app) => (
+                    {displayApps.map((app) => (
                       <div
                         key={app.package}
-                        class={
-                          selectMode
-                            ? `app-tile selectable${selectedApps.has(app.package) ? " selected" : ""}`
-                            : "app-tile"
-                        }
+                        class={tileClass(app.package)}
                         onContextMenu={(e: MouseEvent) => {
                           if (selectMode) return;
                           e.preventDefault();
@@ -2282,7 +2385,11 @@ export function App() {
                           <AppTileMenu
                             app={app}
                             openAtRef={tileMenu(app.package)}
-                            onAction={setAdminRequest}
+                            busy={busyBy.get(app.package)}
+                            onAction={(req) => {
+                              setAdminJob(null);
+                              setAdminRequest(req);
+                            }}
                             onOpen={() => openRemoteApp(app.package)}
                             onInfo={() => setInfoApp({ package: app.package, label: app.label })}
                             pwaHref={`/app/${encodeURIComponent(selected.id)}/${encodeURIComponent(app.package)}/`}
@@ -2318,9 +2425,10 @@ export function App() {
                     <BulkBar
                       count={selectedApps.size}
                       onClear={() => setSelectedApps(new Set())}
-                      onAction={(action) =>
-                        setAdminRequest({ action, packages: [...selectedApps] })
-                      }
+                      onAction={(action) => {
+                        setAdminJob(null);
+                        setAdminRequest({ action, packages: [...selectedApps] });
+                      }}
                     />
                   )}
                   {infoApp && (
@@ -2338,12 +2446,23 @@ export function App() {
                   <AppAdminDialog
                     deviceId={selected.id}
                     deviceLabel={selected.label}
+                    deviceImage={selected.image_url ?? undefined}
                     apps={apps}
                     request={adminRequest}
-                    onClose={() => setAdminRequest(null)}
-                    onDone={(req) => {
-                      if (req.packages.length > 1) setSelectedApps(new Set());
-                      void loadApps(selected.id, true);
+                    jobId={adminJob}
+                    onJob={setAdminJob}
+                    onClose={() => {
+                      setAdminRequest(null);
+                      setAdminJob(null);
+                                    }}
+                  />
+                  <AppJobToasts
+                    deviceLabel={(id) => devices.find((d) => d.id === id)?.label ?? id}
+                    appLabel={(pkg) => apps.find((a) => a.package === pkg)?.label ?? pkg}
+                    shownJob={adminRequest ? adminJob : null}
+                    onOpen={(job) => {
+                      setAdminJob(job.id);
+                      setAdminRequest({ action: job.action as AdminRequest["action"], packages: job.items.map((i) => i.package) });
                     }}
                   />
                 </div>

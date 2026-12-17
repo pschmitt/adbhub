@@ -154,6 +154,8 @@ pub struct AppsView {
     /// When the hub was asked last, and whether an answer is awaited.
     pub generation_asked: Option<std::time::Instant>,
     pub generation_pending: bool,
+    /// Packages uninstalled and dropped locally, until a reload confirms them.
+    pub removed: Vec<String>,
 }
 
 /// How often the hub is asked whether the list changed.
@@ -204,6 +206,38 @@ impl AppsView {
             self.selected = i;
         }
         self.clamp();
+    }
+
+    /// Show the effect of a successful action at once; the reload that
+    /// follows reconciles it.
+    pub fn apply(&mut self, action: AppAction, package: &str) {
+        match action {
+            AppAction::Uninstall | AppAction::UninstallUser => {
+                self.catalog.retain(|a| a.package != package);
+                self.facts.retain(|f| f.package != package);
+                if action == AppAction::Uninstall {
+                    self.removed.push(package.to_owned());
+                }
+            }
+            AppAction::Disable | AppAction::Enable => {
+                for f in self.facts.iter_mut().filter(|f| f.package == package) {
+                    f.enabled = action == AppAction::Enable;
+                }
+            }
+            _ => return,
+        }
+        self.rebuild();
+        self.clamp();
+    }
+
+    /// After a reload: a message when an uninstalled app is still listed
+    /// (the uninstall did not hold), else none. Clears the pending checks.
+    pub fn still_installed(&mut self) -> Option<String> {
+        let back: Vec<String> = std::mem::take(&mut self.removed)
+            .into_iter()
+            .filter(|p| self.rows.iter().any(|r| &r.package == p))
+            .collect();
+        (!back.is_empty()).then(|| format!("still installed: {}", back.join(", ")))
     }
 
     /// Joins the catalog and the inventory again (after a toggle).
@@ -1058,6 +1092,31 @@ mod tests {
             v.visible()
                 .iter()
                 .any(|r| r.package == "com.old.app" && !r.enabled)
+        );
+    }
+
+    #[test]
+    fn actions_apply_at_once_and_the_reload_reconciles() {
+        let mut v = view();
+        v.apply(AppAction::Uninstall, "org.alpha.app");
+        assert_eq!(v.visible().len(), 3);
+        assert!(v.visible().iter().all(|r| r.package != "org.alpha.app"));
+        v.apply(AppAction::Disable, "org.zed.app");
+        assert!(
+            v.visible()
+                .iter()
+                .any(|r| r.package == "org.zed.app" && !r.enabled)
+        );
+        // A reload that still lists it: the uninstall did not hold.
+        let (catalog, facts) = (v.catalog.clone(), v.facts.clone());
+        v.set(catalog, Ok(facts));
+        assert_eq!(v.still_installed(), None);
+        let mut w = view();
+        w.apply(AppAction::Uninstall, "org.alpha.app");
+        w.removed = vec!["org.zed.app".into()];
+        assert!(
+            w.still_installed()
+                .is_some_and(|t| t.contains("org.zed.app"))
         );
     }
 

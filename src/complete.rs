@@ -1051,6 +1051,22 @@ mod tests {
     }
 
     #[test]
+    fn jobs_and_the_no_wait_flag_complete() {
+        use clap::CommandFactory;
+        let complete = |args: &[&str], at: usize| {
+            let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+            values(
+                clap_complete::engine::complete(&mut crate::Cli::command(), args, at, None)
+                    .unwrap(),
+            )
+        };
+        assert_eq!(complete(&["adbhub", "jo"], 1), ["jobs"]);
+        assert!(complete(&["adbhub", "jobs", "--"], 2).contains(&"--json".to_owned()));
+        let got = complete(&["adbhub", "app", "p11", "a.b", "uninstall", "--"], 5);
+        assert!(got.contains(&"--no-wait".to_owned()), "{got:?}");
+    }
+
+    #[test]
     fn lastshot_completes_its_flags_and_parses() {
         use clap::{CommandFactory, Parser};
         let mut cmd = crate::Cli::command();

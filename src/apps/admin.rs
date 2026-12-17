@@ -73,14 +73,6 @@ impl AppAction {
         }
     }
 
-    /// Whether the action changes the installed app list.
-    pub fn changes_catalog(self) -> bool {
-        matches!(
-            self,
-            Self::Uninstall | Self::UninstallUser | Self::Disable | Self::Enable
-        )
-    }
-
     /// The device shell command; `package` must already be validated.
     pub fn command(self, package: &str) -> String {
         match self {

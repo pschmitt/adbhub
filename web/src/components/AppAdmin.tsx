@@ -1,6 +1,15 @@
 import { createPortal } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
 import "./AppAdmin.css";
+import {
+  type AppJob,
+  dismissJob,
+  isDismissed,
+  jobOk,
+  jobProgress,
+  submitJob,
+  useJobs,
+} from "../appJobs";
 import { portalRoot } from "../portal";
 
 export type AdminAction =
@@ -49,15 +58,41 @@ const TITLES: Record<AdminAction, string> = {
   app_info: "App info",
 };
 
-const WARNINGS: Partial<Record<AdminAction, string>> = {
-  clear_data: "This permanently deletes all data of the apps (accounts, settings, files).",
-  uninstall: "The apps are removed completely. System apps cannot be uninstalled without root and are skipped.",
-  uninstall_user:
-    "The apps are removed for the current user only. This can be undone with `cmd package install-existing <package>`.",
-  disable: "Disabled apps disappear from the launcher and cannot run until enabled again.",
+/** Warning copy per destructive action: [one app, several apps]. */
+const WARNINGS: Partial<Record<AdminAction, [string, string]>> = {
+  clear_data: [
+    "This permanently deletes all data of the app (accounts, settings, files).",
+    "This permanently deletes all data of the apps (accounts, settings, files).",
+  ],
+  uninstall: ["The app is removed completely.", "The apps are removed completely."],
+  uninstall_user: [
+    "The app is removed for the current user only. This can be undone with cmd package install-existing.",
+    "The apps are removed for the current user only. This can be undone with cmd package install-existing.",
+  ],
+  disable: [
+    "A disabled app disappears from the launcher and cannot run until enabled again.",
+    "Disabled apps disappear from the launcher and cannot run until enabled again.",
+  ],
 };
 
 const isDestructive = (a: AdminAction) => a in WARNINGS;
+
+/** "Uninstalling", "Uninstalled": the running and the done form of an action. */
+const VERBS: Partial<Record<AdminAction, [string, string]>> = {
+  force_stop: ["Stopping", "Stopped"],
+  clear_cache: ["Clearing cache of", "Cache cleared"],
+  clear_data: ["Clearing data of", "Data cleared"],
+  uninstall: ["Uninstalling", "Uninstalled"],
+  uninstall_user: ["Removing", "Removed for user"],
+  disable: ["Disabling", "Disabled"],
+  enable: ["Enabling", "Enabled"],
+  launch: ["Starting", "Started"],
+  app_info: ["Opening", "Opened"],
+};
+
+/** A plain uninstall skips system apps (the hub refuses them without root). */
+const skipsSystem = (action: AdminAction, app?: AdminApp) =>
+  action === "uninstall" && !!app && app.uninstallable === false;
 
 /** Actions that work on several apps at once, in the bulk bar. */
 export const BULK_ACTIONS: AdminAction[] = [
@@ -78,6 +113,8 @@ interface MenuProps {
   /** Show the app info in the web UI. */
   onInfo: () => void;
   pwaHref: string;
+  /** Actions already running on this app: their entries are off. */
+  busy?: ReadonlySet<string>;
   /** Set to a function that opens the menu at a point (right-click, long press). */
   openAtRef?: { current: ((x: number, y: number, from: Element) => void) | null };
 }
@@ -140,7 +177,8 @@ export async function installPwa(href: string) {
   window.open(`${href}?install=1`, "_blank", "noopener");
 }
 
-export function AppTileMenu({ app, onAction, onOpen, onInfo, pwaHref, openAtRef }: MenuProps) {
+export function AppTileMenu({ app, onAction, onOpen, onInfo, pwaHref, busy, openAtRef }: MenuProps) {
+  const off = (a: AdminAction) => !!busy?.has(a);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<Element | null>(null);
@@ -221,16 +259,16 @@ export function AppTileMenu({ app, onAction, onOpen, onInfo, pwaHref, openAtRef 
             <span class="menu-item-icon"><Icon name="pwa" />Install as app / PWA</span>
           </button>
           <div class="menu-sep" />
-          <button class="menu-item" onClick={() => act("launch")}><span class="menu-item-icon"><Icon name="launch" />Start on device</span></button>
-          <button class="menu-item" onClick={() => act("force_stop")}><span class="menu-item-icon"><Icon name="stop" />Force stop</span></button>
-          <button class="menu-item" onClick={() => act("clear_cache")}><span class="menu-item-icon"><Icon name="cache" />Clear cache</span></button>
-          <button class="menu-item danger" onClick={() => act("clear_data")}><span class="menu-item-icon"><Icon name="data" />Clear data…</span></button>
+          <button class="menu-item" disabled={off("launch")} onClick={() => act("launch")}><span class="menu-item-icon"><Icon name="launch" />Start on device</span></button>
+          <button class="menu-item" disabled={off("force_stop")} onClick={() => act("force_stop")}><span class="menu-item-icon"><Icon name="stop" />Force stop</span></button>
+          <button class="menu-item" disabled={off("clear_cache")} onClick={() => act("clear_cache")}><span class="menu-item-icon"><Icon name="cache" />Clear cache</span></button>
+          <button class="menu-item danger" disabled={off("clear_data")} onClick={() => act("clear_data")}><span class="menu-item-icon"><Icon name="data" />Clear data…</span></button>
           <div class="menu-sep" />
-          <button class="menu-item" onClick={() => act("enable")}><span class="menu-item-icon"><Icon name="enable" />Enable</span></button>
-          <button class="menu-item danger" onClick={() => act("disable")}><span class="menu-item-icon"><Icon name="disable" />Disable…</span></button>
+          <button class="menu-item" disabled={off("enable")} onClick={() => act("enable")}><span class="menu-item-icon"><Icon name="enable" />Enable</span></button>
+          <button class="menu-item danger" disabled={off("disable")} onClick={() => act("disable")}><span class="menu-item-icon"><Icon name="disable" />Disable…</span></button>
           <button
             class="menu-item danger"
-            disabled={app.uninstallable === false}
+            disabled={app.uninstallable === false || off("uninstall")}
             title={app.uninstallable === false ? NOT_UNINSTALLABLE : undefined}
             onClick={() => act("uninstall")}
           ><span class="menu-item-icon"><Icon name="uninstall" />Uninstall…</span></button>
@@ -238,6 +276,7 @@ export function AppTileMenu({ app, onAction, onOpen, onInfo, pwaHref, openAtRef 
             <button
               class="menu-item danger"
               title="Removes the app for the current user only; reversible with cmd package install-existing"
+              disabled={off("uninstall_user")}
               onClick={() => act("uninstall_user")}
             ><span class="menu-item-icon"><Icon name="userRemove" />Remove for user (reversible)…</span></button>
           )}
@@ -279,134 +318,372 @@ export function BulkBar({ count, onAction, onClear }: BarProps) {
   );
 }
 
+const ICON_URL = (device: string, pkg: string) =>
+  `/api/devices/${encodeURIComponent(device)}/apps/${encodeURIComponent(pkg)}/icon.png?v=3`;
+
+/** App icon with a letter on a tinted square when the icon is missing. */
+function RowIcon({ device, pkg, label }: { device: string; pkg: string; label: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return <span class="admin-row-icon fallback" aria-hidden="true">{(label || pkg).charAt(0).toUpperCase()}</span>;
+  }
+  return <img class="admin-row-icon" src={ICON_URL(device, pkg)} alt="" loading="lazy" onError={() => setFailed(true)} />;
+}
+
+type RowState = "idle" | "pending" | "running" | "ok" | "err" | "skip";
+
+function RowStatus({ state }: { state: RowState }) {
+  if (state === "running") return <span class="admin-status spinner" aria-label="Working" />;
+  if (state === "pending") return <span class="admin-status waiting" aria-label="Waiting" />;
+  if (state === "ok")
+    return (
+      <svg class="admin-status ok" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-label="Done"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+    );
+  if (state === "err")
+    return (
+      <svg class="admin-status err" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-label="Failed"><path d="M6 6l12 12M18 6L6 18" /></svg>
+    );
+  return null;
+}
+
 interface DialogProps {
   deviceId: string;
   deviceLabel: string;
+  /** Image of the device, when it has one. */
+  deviceImage?: string;
   apps: AdminApp[];
   request: AdminRequest | null;
-  onClose: () => void;
-  /** Called after an action ran, to refetch the list and drop the selection. */
-  onDone: (req: AdminRequest, results: AdminResult[]) => void;
+  /** Show this running or finished job instead of asking first. */
+  jobId?: string | null;
+  /** The dialog started (or follows) this job. */
+  onJob?: (jobId: string) => void;
+  /** Called when the dialog is gone (after its exit animation). The job, if
+   *  any, keeps running on the hub. */
+  onClose: (jobId: string | null) => void;
 }
 
-/**
- * Confirmation (destructive actions only), execution and per-app results.
- * A single successful non-destructive action only shows a toast.
- */
-export function AppAdminDialog({ deviceId, deviceLabel, apps, request, onClose, onDone }: DialogProps) {
-  const [results, setResults] = useState<AdminResult[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [toast, setToast] = useState<{ ok: boolean; text: string } | null>(null);
-  const started = useRef<AdminRequest | null>(null);
+const EXIT_MS = 140;
+const SUCCESS_MS = 900;
 
-  const label = (pkg: string) => apps.find((a) => a.package === pkg)?.label ?? pkg;
+/**
+ * Confirmation (destructive actions only) and the progress of the job the
+ * hub runs. Closing the dialog does not stop the job: a toast follows it.
+ */
+export function AppAdminDialog({ deviceId, deviceLabel, deviceImage, apps, request, jobId: jobIdProp, onJob, onClose }: DialogProps) {
+  const jobs = useJobs();
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [closing, setClosing] = useState(false);
+  const [versions, setVersions] = useState<Record<string, string>>({});
+  const started = useRef<AdminRequest | null>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  // Kept while the dialog animates out, after the parent dropped the request.
+  const lastRequest = useRef<AdminRequest | null>(null);
+  if (request) lastRequest.current = request;
+  const shown = request ?? (closing ? lastRequest.current : null);
+  const job: AppJob | null = jobId ? (jobs.find((j) => j.id === jobId) ?? null) : null;
+
+  const find = (pkg: string) => apps.find((a) => a.package === pkg);
+  const label = (pkg: string) => find(pkg)?.label ?? pkg;
+
+  /** Animate out, then tell the parent. The job is left alone. */
+  const dismiss = () => {
+    if (closing) return;
+    setClosing(true);
+    window.setTimeout(() => {
+      setClosing(false);
+      onClose(jobId);
+    }, EXIT_MS);
+  };
 
   const run = async (req: AdminRequest) => {
-    setBusy(true);
+    setSubmitting(true);
     setError(null);
     try {
-      const res = await fetch(`/api/devices/${encodeURIComponent(deviceId)}/apps/actions`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(req),
-      });
-      const body = await res.json();
-      if (!res.ok) throw new Error(body?.error ?? `HTTP ${res.status}`);
-      const list = body as AdminResult[];
-      onDone(req, list);
-      if (req.packages.length === 1 && !isDestructive(req.action)) {
-        const r = list[0];
-        setToast({
-          ok: r.ok,
-          text: r.ok ? `${TITLES[req.action]}: ${label(r.package)}` : `${label(r.package)}: ${r.output || "failed"}`,
-        });
-        onClose();
-      } else {
-        setResults(list);
-      }
+      const j = await submitJob(deviceId, req.action, req.packages);
+      setJobId(j.id);
+      onJob?.(j.id);
+      // One quiet action: the toast reports it, no dialog.
+      if (!isDestructive(req.action) && req.packages.length === 1) onClose(j.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setSubmitting(false);
     }
   };
 
   useEffect(() => {
-    setResults(null);
+    setJobId(jobIdProp ?? null);
     setError(null);
-    if (request && !isDestructive(request.action) && started.current !== request) {
+    if (!jobIdProp && request && !isDestructive(request.action) && started.current !== request) {
       started.current = request;
       void run(request);
     }
-  }, [request]);
+  }, [request, jobIdProp]);
 
+  // Versions are a nicety: fetched in the background, never awaited.
   useEffect(() => {
-    if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), toast.ok ? 3000 : 8000);
-    return () => window.clearTimeout(t);
-  }, [toast]);
+    if (!request || request.action === "app_info") return;
+    let live = true;
+    fetch(`/api/devices/${encodeURIComponent(deviceId)}/apps/inventory`)
+      .then((r) => (r.ok ? r.json() : []))
+      .then((facts: { package: string; version_name?: string | null }[]) => {
+        if (!live) return;
+        const map: Record<string, string> = {};
+        for (const f of facts) if (f.version_name) map[f.package] = f.version_name;
+        setVersions(map);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [request, deviceId]);
 
-  const toastEl = toast && (
-    <div class={toast.ok ? "modal-msg ok admin-toast" : "modal-msg err admin-toast"}>{toast.text}</div>
-  );
+  // All succeeded: a short success state, then the dialog closes by itself.
+  const done = !!job?.done;
+  const allOk = done && job.items.length > 0 && jobOk(job);
+  useEffect(() => {
+    if (!allOk) return;
+    const t = window.setTimeout(dismiss, SUCCESS_MS);
+    return () => window.clearTimeout(t);
+  }, [allOk]);
+
+  const quiet = !!shown && !isDestructive(shown.action) && shown.packages.length === 1;
+  const confirming = !!shown && !job && !submitting && !quiet;
+  const skipped = (pkg: string) => !job && !!shown && skipsSystem(shown.action, find(pkg));
+  const runnable = shown ? shown.packages.filter((p) => !skipped(p)) : [];
+
+  // Focus: Cancel for destructive actions, Close once there is a failure.
+  useEffect(() => {
+    if (!shown || closing) return;
+    if (done) closeRef.current?.focus();
+    else if (confirming) (isDestructive(shown.action) ? cancelRef : confirmRef).current?.focus();
+  }, [shown?.action, done, confirming]);
+
+  // Enter confirms (or closes a result), Escape cancels or hides.
+  useEffect(() => {
+    if (!shown || closing || quiet) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !submitting) {
+        e.preventDefault();
+        e.stopPropagation();
+        dismiss();
+      } else if (e.key === "Enter" && !e.isComposing && !submitting) {
+        if (done) {
+          e.preventDefault();
+          dismiss();
+        } else if (confirming && runnable.length > 0) {
+          e.preventDefault();
+          void run({ action: shown.action, packages: runnable });
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  });
 
   // Non-destructive single actions run without a dialog.
-  if (!request || (!isDestructive(request.action) && !results && !error && request.packages.length === 1)) {
-    return <>{toastEl}</>;
-  }
+  if (!shown || (quiet && !error)) return null;
 
-  const title = TITLES[request.action];
-  const names = request.packages.map(label);
-  const okCount = results?.filter((r) => r.ok).length ?? 0;
+  const action = shown.action;
+  const title = TITLES[action];
+  const icon = BULK_ICONS[action];
+  const danger = isDestructive(action);
+  const rows = job ? job.items.map((i) => i.package) : shown.packages;
+  const total = job ? rows.length : runnable.length > 0 ? runnable.length : shown.packages.length;
+  const itemOf = (pkg: string) => job?.items.find((i) => i.package === pkg);
+  const stateOf = (pkg: string): RowState => {
+    if (skipped(pkg)) return "skip";
+    const it = itemOf(pkg);
+    if (it) {
+      if (it.state === "done") return it.ok ? "ok" : "err";
+      return it.state === "running" ? "running" : "pending";
+    }
+    return submitting ? "running" : "idle";
+  };
+  const okCount = job?.items.filter((i) => i.ok).length ?? 0;
+  const [running, doneVerb] = VERBS[action] ?? [title, title];
+  const first = label(rows.find((p) => !skipped(p)) ?? rows[0]);
+  const what = total === 1 ? first : `${total} apps`;
+  const heading = job
+    ? done
+      ? allOk
+        ? `${doneVerb}: ${what}`
+        : `${title}: ${okCount} of ${job.items.length} succeeded`
+      : `${running} ${what}... ${jobProgress(job)}/${job.items.length}`
+    : submitting
+      ? `${running} ${what}...`
+      : `${title} ${what}?`;
+  const warning = WARNINGS[action]?.[total === 1 ? 0 : 1];
+  const hasSkipped = rows.some(skipped);
 
   return (
-    <>
-      {toastEl}
-      <div class="modal-backdrop" onClick={(e) => e.target === e.currentTarget && !busy && onClose()}>
-        <div class="modal-card">
-          <div class="modal-header">
-            <h2>{results ? `${title}: ${okCount}/${results.length} succeeded` : `${title} ${names.length === 1 ? names[0] : `${names.length} apps`}?`}</h2>
-          </div>
-          {!results && (
-            <>
-              <div class="modal-msg">
-                {title} on <strong>{deviceLabel}</strong>:
-              </div>
-              <ul class="admin-list">
-                {names.map((n, i) => (
-                  <li key={request.packages[i]}>
-                    {n} <span class="out">{request.packages[i]}</span>
-                  </li>
-                ))}
-              </ul>
-              {WARNINGS[request.action] && <div class="modal-msg err">{WARNINGS[request.action]}</div>}
-              {error && <div class="modal-msg err">{error}</div>}
-              <div class="modal-actions">
-                <button class="btn" onClick={onClose} disabled={busy}>Cancel</button>
-                <button class="btn danger" disabled={busy} onClick={() => void run(request)}>
-                  {busy ? "Working..." : title}
-                </button>
-              </div>
-            </>
-          )}
-          {results && (
-            <>
-              <ul class="admin-list">
-                {results.map((r) => (
-                  <li key={r.package} class={r.ok ? "ok" : "err"}>
-                    {r.ok ? "OK" : "Failed"}: {label(r.package)}
-                    {!r.ok && r.output && <span class="out">{r.output}</span>}
-                  </li>
-                ))}
-              </ul>
-              <div class="modal-actions">
-                <button class="btn primary" onClick={onClose}>Close</button>
-              </div>
-            </>
-          )}
+    <div
+      class={closing ? "modal-backdrop closing" : "modal-backdrop"}
+      onClick={(e) => e.target === e.currentTarget && !submitting && dismiss()}
+    >
+      <div class="modal-card admin-card" role="dialog" aria-modal="true" aria-label={heading}>
+        <div class="modal-header">
+          <h2 class={allOk ? "admin-title ok" : "admin-title"}>
+            {icon && <span class={danger ? "admin-title-icon danger" : "admin-title-icon"}><Icon name={icon} /></span>}
+            {heading}
+          </h2>
         </div>
+        <div class="admin-device" title={deviceLabel}>
+          {deviceImage ? (
+            <img src={deviceImage} alt="" />
+          ) : (
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2.5" /><path d="M12 18h.01" /></svg>
+          )}
+          <span>{deviceLabel}</span>
+        </div>
+        <ul class={rows.length > 3 ? "admin-apps scroll" : "admin-apps"}>
+          {rows.map((pkg, i) => {
+            const st = stateOf(pkg);
+            const it = itemOf(pkg);
+            return (
+              <li key={pkg} class={`admin-row ${st}`} style={{ "--i": i }}>
+                <RowIcon device={deviceId} pkg={pkg} label={label(pkg)} />
+                <div class="admin-row-text">
+                  <span class="admin-row-name">{label(pkg)}</span>
+                  <span class="admin-row-pkg">
+                    {pkg}
+                    {versions[pkg] && <span class="admin-row-ver"> · {versions[pkg]}</span>}
+                  </span>
+                  {st === "skip" && <span class="admin-row-note">skipped: system app</span>}
+                  {st === "ok" && it?.already && <span class="admin-row-note">{it.output}</span>}
+                  {st === "err" && it && <span class="admin-row-note err">{shortReason(it.output)}</span>}
+                </div>
+                <RowStatus state={st} />
+              </li>
+            );
+          })}
+        </ul>
+        {!job && warning && (
+          <div class={danger ? "admin-callout warn" : "admin-callout"}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2 20h20L12 3zM12 10v4M12 17h.01" /></svg>
+            <span>
+              {warning}
+              {hasSkipped && " System apps are skipped: they cannot be uninstalled without root."}
+            </span>
+          </div>
+        )}
+        {job && !done && (
+          <div class="admin-hint">Runs on the hub: you can hide this, a toast follows it.</div>
+        )}
+        {error && <div class="modal-msg err">{error}</div>}
+        {!job && (
+          <div class="modal-actions">
+            <button ref={cancelRef} class="btn" onClick={dismiss} disabled={submitting}>Cancel</button>
+            <button
+              ref={confirmRef}
+              class={danger ? "btn solid-danger" : "btn primary"}
+              disabled={submitting || runnable.length === 0}
+              onClick={() => void run({ action, packages: runnable })}
+            >
+              {submitting ? <span class="admin-status spinner small" /> : icon && <Icon name={icon} />}
+              {submitting ? "Starting..." : title}
+            </button>
+          </div>
+        )}
+        {job && !done && (
+          <div class="modal-actions">
+            <button class="btn" onClick={dismiss}>Hide</button>
+          </div>
+        )}
+        {job && done && !allOk && (
+          <div class="modal-actions">
+            <button ref={closeRef} class="btn primary" onClick={dismiss}>Close</button>
+          </div>
+        )}
       </div>
-    </>
+    </div>
+  );
+}
+
+/** First line of a command's output, trimmed for a row. */
+function shortReason(output: string): string {
+  const line = output.split("\n").map((l) => l.trim()).find(Boolean) ?? "failed";
+  return line.length > 90 ? `${line.slice(0, 89)}...` : line;
+}
+
+interface SnackProps {
+  deviceLabel: (device: string) => string;
+  appLabel: (pkg: string) => string;
+  /** The job the open dialog shows: no toast for it. */
+  shownJob: string | null;
+  onOpen: (job: AppJob) => void;
+}
+
+/** Progress and outcome of the jobs whose dialog is closed. */
+export function AppJobToasts({ deviceLabel, appLabel, shownJob, onOpen }: SnackProps) {
+  const jobs = useJobs();
+  const [open, setOpen] = useState<string | null>(null);
+  const visible = jobs.filter((j) => j.id !== shownJob && (!j.done || !isDismissed(j.id)));
+
+  // A fully successful job's toast goes by itself.
+  const okIds = visible.filter((j) => j.done && jobOk(j)).map((j) => j.id).join(",");
+  useEffect(() => {
+    if (!okIds) return;
+    const timers = okIds.split(",").map((id) => window.setTimeout(() => dismissJob(id), 3500));
+    return () => timers.forEach((t) => window.clearTimeout(t));
+  }, [okIds]);
+
+  if (visible.length === 0) return null;
+  return createPortal(
+    <div class="job-toasts" role="status" aria-live="polite">
+      {visible.map((j) => {
+        const n = j.items.length;
+        const [running, doneVerb] = VERBS[j.action as AdminAction] ?? [TITLES[j.action as AdminAction], TITLES[j.action as AdminAction]];
+        const what = n === 1 ? appLabel(j.items[0].package) : `${n} apps`;
+        const where = deviceLabel(j.device);
+        const failed = j.items.filter((i) => i.state === "done" && !i.ok);
+        const ok = j.done && failed.length === 0;
+        return (
+          <div key={j.id} class={`job-toast ${j.done ? (ok ? "ok" : "err") : "running"}`}>
+            <div class="job-toast-row">
+              {!j.done && <span class="admin-status spinner small" />}
+              {ok && (
+                <svg class="admin-status ok" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+              )}
+              {j.done && !ok && (
+                <svg class="admin-status err" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
+              )}
+              <span class="job-toast-text">
+                {!j.done
+                  ? `${running} ${what} on ${where}... ${jobProgress(j)}/${n}`
+                  : ok
+                    ? `${doneVerb}: ${what} on ${where}`
+                    : `${TITLES[j.action as AdminAction]}: ${n - failed.length} of ${n} succeeded on ${where}`}
+              </span>
+              {failed.length > 0 && (
+                <button class="job-toast-btn" onClick={() => setOpen(open === j.id ? null : j.id)}>
+                  {open === j.id ? "Hide" : "Failures"}
+                </button>
+              )}
+              <button class="job-toast-btn" onClick={() => onOpen(j)}>Details</button>
+              {j.done && (
+                <button class="job-toast-btn" aria-label="Dismiss" onClick={() => dismissJob(j.id)}>
+                  <Icon name="deselect" />
+                </button>
+              )}
+            </div>
+            {open === j.id && failed.length > 0 && (
+              <ul class="job-toast-fails">
+                {failed.map((i) => (
+                  <li key={i.package}>
+                    <strong>{appLabel(i.package)}</strong>: {shortReason(i.output)}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        );
+      })}
+    </div>,
+    portalRoot(),
   );
 }

@@ -285,6 +285,9 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/devices/{id}/apps/actions",
             post(apps_admin::app_actions),
         )
+        .route("/api/devices/{id}/apps/jobs", get(apps_admin::app_jobs))
+        .route("/api/apps/jobs", get(apps_admin::app_jobs_all))
+        .route("/api/apps/jobs/{job}", get(apps_admin::app_job))
         .route(
             "/api/devices/{id}/apps/inventory",
             get(apps_admin::app_inventory),
@@ -1508,6 +1511,14 @@ async fn handle_ws_events(mut socket: WebSocket, state: Arc<AppState>) {
         return;
     }
 
+    // Admin action jobs: the recent ones first, then every change.
+    let mut job_rx = state.apps.jobs.subscribe();
+    if let Ok(text) =
+        serde_json::to_string(&json!({ "type": "jobs", "jobs": state.apps.jobs.list(None) }))
+        && socket.send(Message::Text(text.into())).await.is_err()
+    {
+        return;
+    }
     let mut rx = state.registry.subscribe();
     let mut scan_rx = state.scan.as_ref().map(|s| s.subscribe());
     let mut apps_rx = state.apps.subscribe();
@@ -1529,6 +1540,19 @@ async fn handle_ws_events(mut socket: WebSocket, state: Arc<AppState>) {
                             break;
                         }
                     }
+                    Err(_) => break,
+                }
+            }
+            job = job_rx.recv() => {
+                match job {
+                    Ok(job) => {
+                        if let Ok(text) = serde_json::to_string(&json!({ "type": "job", "job": job }))
+                            && socket.send(Message::Text(text.into())).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(_) => break,
                 }
             }

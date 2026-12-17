@@ -20,7 +20,8 @@ The `adbhub` binary serves as both the daemon and the client CLI/TUI.
 adbhub serve [--config FILE] [--listen ADDR]  # run daemon, proxies, and web UI
 adbhub devices [--json]                       # list tracked devices and proxy state
 adbhub apps <device> [--refresh] [--all|--user|--system] [-f TEXT] [--json]  # apps with version and state (see below)
-adbhub app <device> <package> launch|stop|uninstall|remove-user|disable|enable|clear|clear-cache|info [-y]  # act on one app
+adbhub app <device> <package> launch|stop|uninstall|remove-user|disable|enable|clear|clear-cache|info [-y] [--no-wait]  # act on one app (a hub job: --no-wait prints its id)
+adbhub jobs [device] [--json]  # running and recent (ten minutes) app actions of the hub
 adbhub apk inspect FILE... [--json] [--icon FILE.png]  # read an APK or bundle locally
 adbhub declaroid diff <device>                    # drift, incl. the apps enforce would remove
 adbhub declaroid apply <device> [--enforce] [-y]  # apply; --enforce lists the removals and asks
