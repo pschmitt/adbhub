@@ -1292,10 +1292,12 @@ export function ScrcpyViewer({
             </span>
             <div class="stream-overlay-actions">
               <button class="btn primary stream-overlay-btn" onClick={confirmConnect}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 4 13 8-13 8z" /></svg>
                 Connect
               </button>
               {gate === "ask" && (
                 <button class="btn stream-overlay-btn" onClick={declineConnect}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
                   Cancel
                 </button>
               )}
@@ -1357,6 +1359,7 @@ export function ScrcpyViewer({
             <span class="stream-overlay-text">{status}</span>
             {closed && (
               <button class="btn primary stream-overlay-btn" onClick={retryNow}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8" /><path d="M21 3v5h-5" /></svg>
                 Reconnect
               </button>
             )}
@@ -1370,6 +1373,7 @@ export function ScrcpyViewer({
             {installed ? ". Swipe back to leave" : ""}
           </span>
           <button class="app-snackbar-action" onClick={reopenApp}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /></svg>
             Reopen
           </button>
         </div>
@@ -1398,10 +1402,12 @@ export function ScrcpyViewer({
             <div class="stream-overlay-actions">
               {canUnlock && (
                 <button class="btn primary stream-overlay-btn" disabled={unlocking} onClick={() => void triggerUnlock()}>
+                  {unlocking ? <span class="btn-spinner" aria-hidden="true" /> : <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 7.8-1.2" /></svg>}
                   {unlocking ? "Unlocking..." : "Unlock"}
                 </button>
               )}
               <button class="btn stream-overlay-btn" onClick={() => setLockDismissed(true)}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></svg>
                 Show screen
               </button>
             </div>
