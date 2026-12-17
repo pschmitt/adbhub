@@ -113,6 +113,7 @@ interface Issue {
 }
 
 const MAX_LOG_LINES = 3000;
+const EXIT_LINE_RE = /^\[exit -?\d+\]$/;
 const LEVEL_RE = /^\s*(?:\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?\s+)?(ERR(?:OR)?|WRN|WARN(?:ING)?)\b/i;
 
 /** Level of a text line from its (ANSI stripped) tag; structured events pass theirs explicitly. */
@@ -126,10 +127,15 @@ function detectLevel(plain: string): LogLine["level"] {
 function pickIssues(lines: LogLine[], fromId: number): Issue[] {
   const mine = lines.filter((l) => l.id >= fromId && l.level);
   const toIssue = (l: LogLine): Issue => ({ id: l.id, level: l.level!, text: stripAnsi(l.text).trim() });
-  const errs = mine.filter((l) => l.level === "err");
-  const wrns = mine.filter((l) => l.level === "wrn");
-  const pick = errs.length === 0 || errs.length + wrns.length <= 6 ? mine : errs;
-  return pick.map(toIssue);
+  // One cause often shows up on several streams (diff and modules) and again as
+  // the bare "[exit N]" line: count each distinct problem once.
+  const seen = new Set<string>();
+  const distinct = mine.map(toIssue).filter((i) => !seen.has(i.text) && seen.add(i.text));
+  const real = distinct.filter((i) => !EXIT_LINE_RE.test(i.text));
+  const issues = real.length > 0 ? real : distinct;
+  const errs = issues.filter((i) => i.level === "err");
+  const wrns = issues.filter((i) => i.level === "wrn");
+  return errs.length === 0 || errs.length + wrns.length <= 6 ? issues : errs;
 }
 
 /** Collapsed failure banner: first problem and a count, the full list on expand. */
@@ -384,6 +390,9 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
   const [stick, setStick] = useState(true);
   const [textMode, setTextMode] = useState(false);
   const [planned, setPlanned] = useState(false);
+  const [noConfig, setNoConfig] = useState<string | null>(null);
+  const noConfigRef = useRef(false);
+  const [planFailed, setPlanFailed] = useState(false);
   const [plannedAt, setPlannedAt] = useState<number | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const splitRef = useRef<HTMLDivElement | null>(null);
@@ -502,6 +511,14 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
           if (ev.status === "error") appendLog(`ERR ${ev.label ?? ev.package}: ${ev.message || "failed"}`, "err");
         }
         break;
+      case "error":
+        if (ev.code === "no_config_for_device") {
+          noConfigRef.current = true;
+          setNoConfig(String(ev.message ?? ""));
+        } else {
+          appendLog(`ERR ${ev.message ?? ev.code ?? "error"}`, "err");
+        }
+        break;
       case "log": {
         const tag = ev.level === "error" ? "ERR" : ev.level === "warn" ? "WRN" : "INF";
         appendLog(`${tag} ${ev.message ?? ""}`, ev.level === "error" ? "err" : ev.level === "warn" ? "wrn" : undefined);
@@ -604,6 +621,9 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
     setApps({});
     setModules({});
     setGrants({});
+    noConfigRef.current = false;
+    setNoConfig(null);
+    setPlanFailed(false);
     let good = false;
     try {
       // full=true: the plan always lists the apps that enforce would remove.
@@ -615,7 +635,11 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
       setPlanned(true);
       good = !signal.aborted && !oks.includes(false);
       if (good) setPlannedAt(Date.now());
-      if (!signal.aborted && oks.includes(false)) reportFailure("declaroid diff");
+      if (!signal.aborted && oks.includes(false)) {
+        setPlanFailed(true);
+        // No config for this device is an info state, not an error.
+        if (!noConfigRef.current) reportFailure("declaroid diff");
+      }
     } catch (err) {
       if (!signal.aborted) setError(String(err instanceof Error ? err.message : err));
     } finally {
@@ -721,7 +745,8 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
   const moduleDrift = moduleRows.filter((m) => m.state !== "installed").length;
   const hasRows = groups.total > 0 || moduleRows.length > 0;
   const enforceCount = groups.extra.length;
-  const enforceBlocked = busy || !online || textMode || enforceCount === 0;
+  const unmanaged = noConfig !== null;
+  const enforceBlocked = busy || !online || textMode || unmanaged || enforceCount === 0;
   const enforceWhy = textMode
     ? "The installed declaroid cannot preview what enforce removes; update declaroid"
     : enforceCount === 0
@@ -742,7 +767,7 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
             {phase === "planning" ? <span class="dp-spin" /> : <DpIcon name="refresh" />}
           </button>
           <div class="dp-split" ref={splitRef} onKeyDown={onMenuKey}>
-            <button class="btn primary dp-split-main" disabled={busy || !online} onClick={() => setConfirm("apply")}>
+            <button class="btn primary dp-split-main" disabled={busy || !online || unmanaged} onClick={() => setConfirm("apply")}>
               {phase === "applying" ? <span class="dp-spin" /> : <DpIcon name="play" />}
               Apply{pending > 0 ? ` (${pending})` : ""}
             </button>
@@ -753,7 +778,7 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
               aria-expanded={menuOpen}
               aria-label="More apply options"
               title="More apply options"
-              disabled={busy || !online}
+              disabled={busy || !online || unmanaged}
               onClick={() => setMenuOpen((o) => !o)}
             >
               <DpIcon name="caret" size={14} />
@@ -791,7 +816,18 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
         </div>
       </div>
 
-      <div class="dp-chips">
+      {unmanaged && (
+        <div class="dp-info" role="status">
+          <b>No declaroid config for {deviceLabel}</b>
+          <p>
+            Nothing in the declaroid config targets this device, so there is nothing to plan or apply. To manage it, add a{" "}
+            <code>devices/&lt;name&gt;.yaml</code> leaf whose <code>device:</code> matches it and list it under{" "}
+            <code>configs:</code> of the meta config.
+          </p>
+        </div>
+      )}
+
+      <div class={`dp-chips${unmanaged ? " dp-hide" : ""}`}>
         <span class="dp-chip dp-install">Install <b>{groups.install.length}</b></span>
         <span class="dp-chip dp-update">Update <b>{groups.update.length}</b></span>
         <span class="dp-chip dp-remove" title="Apps the config marks for removal">
@@ -823,8 +859,13 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
       {!online && <div class="dp-note">This device is offline.</div>}
 
       <div class="dp-body">
-        {!hasRows && !busy && planned && !textMode && <div class="dp-empty">Nothing to show: the device matches its config.</div>}
-        {!hasRows && !busy && !planned && online && <div class="dp-empty">No plan yet. Press Refresh plan.</div>}
+        {!hasRows && !busy && planned && !textMode && !unmanaged && !planFailed && (
+          <div class="dp-empty">Nothing to show: the device matches its config.</div>
+        )}
+        {!hasRows && !busy && planned && !textMode && !unmanaged && planFailed && (
+          <div class="dp-empty">The plan failed, so nothing is known about this device yet. See the errors above.</div>
+        )}
+        {!hasRows && !busy && !planned && online && !unmanaged && <div class="dp-empty">No plan yet. Press Refresh plan.</div>}
 
         {groups.total > 0 && (
           <details class="dp-section dp-apps" open>

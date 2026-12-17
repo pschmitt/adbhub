@@ -58,8 +58,14 @@ fn render_plan(plan: &Plan) -> String {
     out
 }
 
+const NO_CONFIG_TEXT: &str = "No declaroid config targets this device. Add a devices/<name>.yaml leaf whose `device:` matches it and list it under `configs:` of the meta config.";
+
 pub async fn diff_command(client: &HubClient, device: &str) -> Result<()> {
     let plan = client.declaroid_plan(device).await?;
+    if plan.no_config {
+        println!("{}", NO_CONFIG_TEXT);
+        return Ok(());
+    }
     if !plan.supported {
         // declaroid without --json: its own table, extras included.
         return client.declaroid_diff_text(device).await;
@@ -93,6 +99,7 @@ pub async fn apply_command(
         return client.declaroid_apply(device, &[]).await;
     }
     let plan = client.declaroid_plan(device).await?;
+    anyhow::ensure!(!plan.no_config, "{NO_CONFIG_TEXT}");
     anyhow::ensure!(
         plan.supported && plan.ok,
         "cannot preview what --enforce would remove (declaroid without --json, or the plan failed)"

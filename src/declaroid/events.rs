@@ -67,6 +67,13 @@ pub enum DeclaroidEvent {
         #[serde(default)]
         message: String,
     },
+    /// A machine-readable failure (`code`), e.g. `no_config_for_device`.
+    Error {
+        #[serde(default)]
+        code: String,
+        #[serde(default)]
+        message: String,
+    },
     Summary(serde_json::Map<String, serde_json::Value>),
     Done {
         #[serde(default)]
@@ -99,6 +106,10 @@ pub struct Plan {
     pub module_summary: Option<serde_json::Map<String, serde_json::Value>>,
     pub logs: Vec<String>,
     pub ok: bool,
+    /// declaroid found no config that targets this device: not a failure to
+    /// report, the device simply is not managed.
+    #[serde(default)]
+    pub no_config: bool,
 }
 
 impl Plan {
@@ -139,6 +150,12 @@ impl Plan {
             DeclaroidEvent::Log { level, message } => {
                 self.logs
                     .push(format!("{}: {message}", level.unwrap_or_default()));
+            }
+            DeclaroidEvent::Error { code, message } => {
+                if code == "no_config_for_device" {
+                    self.no_config = true;
+                }
+                self.logs.push(format!("error: {message}"));
             }
             _ => {}
         }
@@ -216,5 +233,24 @@ mod tests {
                 ("com.y".to_owned(), "com.y".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn no_config_error_event_sets_the_flag() {
+        let mut plan = Plan::default();
+        plan.absorb(
+            parse_event_line(
+                r#"{"event":"error","code":"no_config_for_device","message":"no config","device":"x"}"#,
+            )
+            .unwrap(),
+            false,
+        );
+        assert!(plan.no_config);
+        let mut other = Plan::default();
+        other.absorb(
+            parse_event_line(r#"{"event":"error","code":"boom","message":"m"}"#).unwrap(),
+            false,
+        );
+        assert!(!other.no_config);
     }
 }

@@ -634,3 +634,24 @@
     flex: none;
   }
 }
+
+.dp-info {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-size: 0.86rem;
+}
+
+.dp-info p {
+  margin: 6px 0 0;
+  color: var(--muted);
+}
+
+.dp-info code {
+  font-size: 0.82rem;
+}
+
+.dp-chips.dp-hide {
+  display: none;
+}

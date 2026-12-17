@@ -32,6 +32,12 @@ override.
   enforced by this path. The API has no "enforce everything" switch
   (`?enforce=true` is rejected). It needs a declaroid with `--enforce-only` and
   `--no-enforce`; older builds get a 409.
+- **No config for a device**: when declaroid reports the
+  `no_config_for_device` error event, the panel shows a calm "No declaroid
+  config for <device>" note with a hint (add a `devices/<name>.yaml` leaf whose
+  `device:` matches it), disables Apply and enforce and shows no error banner;
+  the CLI prints the same hint. The Declaroid tab stays visible for such
+  devices (the hub does not parse the meta config up front).
 - **Web UI**: the apply button is a split button. The main part is
   Apply; its menu has "Apply with enforce", which lists the exact packages in
   a confirmation dialog (and re-plans first when the plan is older than five

@@ -1491,6 +1491,7 @@ async fn declaroid_plan(
     plan.grants = mods.grants;
     plan.module_summary = mods.module_summary;
     plan.logs.extend(mods.logs);
+    plan.no_config |= mods.no_config;
     plan.ok = apps_ok.unwrap_or(false) && mods_ok.unwrap_or(false);
     Json(plan).into_response()
 }
