@@ -261,6 +261,11 @@ export function ScrcpyViewer({
   const floating = navStyle !== "bar";
   const dock = navStyle !== "float";
   const [locked, setLocked] = useState(false);
+  /** "Show screen" on the locked card: hidden until the device locks again. */
+  const [lockDismissed, setLockDismissed] = useState(false);
+  useEffect(() => {
+    if (!locked) setLockDismissed(false);
+  }, [locked]);
   const [canUnlock, setCanUnlock] = useState(false);
   const [unlocking, setUnlocking] = useState(false);
   const stayAwake = stayAwakeProp ?? loadStayAwake(tv);
@@ -1379,19 +1384,28 @@ export function ScrcpyViewer({
           ))}
         </div>
       )}
-      {!status && locked && (
-        <div class="status-pill" style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-          <span>Screen locked</span>
-          {canUnlock && (
-            <button
-              class="btn primary"
-              style={{ padding: "3px 10px", fontSize: "0.78rem" }}
-              disabled={unlocking}
-              onClick={() => void triggerUnlock()}
-            >
-              {unlocking ? "Unlocking..." : "Unlock"}
-            </button>
-          )}
+      {!status && locked && !lockDismissed && (
+        // As present as "Starting stream...": the stream behind it is the
+        // lock screen (or the last frame before it), easy to mistake for the
+        // live device under a small pill.
+        <div class="stream-overlay">
+          <div class="stream-overlay-card" role="status">
+            <svg class="stream-overlay-icon stream-lock-icon" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="4" y="11" width="16" height="10" rx="2" />
+              <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+            </svg>
+            <span class="stream-overlay-text">Screen locked</span>
+            <div class="stream-overlay-actions">
+              {canUnlock && (
+                <button class="btn primary stream-overlay-btn" disabled={unlocking} onClick={() => void triggerUnlock()}>
+                  {unlocking ? "Unlocking..." : "Unlock"}
+                </button>
+              )}
+              <button class="btn stream-overlay-btn" onClick={() => setLockDismissed(true)}>
+                Show screen
+              </button>
+            </div>
+          </div>
         </div>
       )}
       <div class="viewer-stage">

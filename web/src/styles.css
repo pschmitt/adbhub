@@ -1809,6 +1809,10 @@ a.menu-item {
   color: var(--warning, #fbbf24);
 }
 
+.stream-lock-icon {
+  color: var(--muted);
+}
+
 .stream-overlay-btn {
   padding: 10px 26px;
   font-size: 0.95rem;
