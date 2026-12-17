@@ -127,6 +127,12 @@ own identity, so icons work on unrooted devices. That needs
 `QUERY_ALL_PACKAGES`. The same APK carries the `Apps` class adbhub runs with
 `app_process` as a fallback (icons only on rooted devices).
 
+It also streams package changes (installed, removed, updated, enabled,
+disabled) on `adbhub-pkgs`, from a runtime-registered broadcast receiver; see
+[Remote apps](remote-apps.md#keeping-the-app-list-current). adbhub updates the
+helper on a device by comparing the installed APK's SHA-256 with the bundled
+one and reinstalling on a difference (`helper::ensure_installed`).
+
 ## Building the helper
 
 Android build tools exist for x86_64 only, so the APK is built there and

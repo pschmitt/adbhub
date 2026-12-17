@@ -61,6 +61,7 @@ public final class Listener extends NotificationListenerService {
   private LocalServerSocket server;
   private LocalServerSocket appsServer;
   private Thread acceptor;
+  private final PkgEvents pkgEvents = new PkgEvents(this);
 
   @Override
   public void onListenerConnected() {
@@ -113,6 +114,7 @@ public final class Listener extends NotificationListenerService {
     acceptor.start();
     serving = true;
     startAppsServer();
+    pkgEvents.start();
   }
 
   /**
@@ -170,6 +172,7 @@ public final class Listener extends NotificationListenerService {
   private synchronized void stopServer() {
     if (server == null) return;
     serving = false;
+    pkgEvents.stop();
     try {
       server.close();
     } catch (IOException ignored) {

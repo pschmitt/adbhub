@@ -162,17 +162,44 @@ The hub keeps the list of every device it has listed once up to date, so the
 Apps tab, the command palette, the TUI's app view and `adbhub apps` show what
 is on the device now (`src/appsync.rs`):
 
-- **Installed, removed, updated, enabled or disabled apps** are reported by a
-  package watcher on the device (`PkgWatch` in `helper/vibwatch/`, run with
-  `app_process` like the task watcher). It polls the package manager's change
-  log (`getChangedPackages`, Android 8+) every two seconds, which needs no
-  broadcast receiver and so no app context under the shell user. A burst
-  (an update shows as several changes of one package) is batched; then only
-  the affected entries are refreshed and their icons dropped: the other entries
-  and icons stay. The helper service can only list all apps, so an installed or
-  updated package costs one full read; a removed one costs none.
+- **Installed, removed, updated, enabled or disabled apps** are reported by
+  one of two mechanisms, never both at once:
+  - **The helper app (preferred).** Its service registers a broadcast receiver
+    at runtime (a manifest receiver does not get these implicit broadcasts
+    since Android 8) for package added, removed, replaced, changed, fully
+    removed, suspended and unsuspended, and streams each as a JSON line on its
+    abstract socket `adbhub-pkgs` (only adb may connect):
+    `{"event":"pkg","kind":"added|removed|replaced|changed|fully_removed|suspended|unsuspended","package":...,"replacing":bool,"uid":n,"user":n,"t":ms,"info":{"label","version_name","version_code","enabled","system","launchable"}}`.
+    `info` is what the package manager says now and is left out for a removed
+    package; `changed` also has `whole` (the package itself, not just one of
+    its components, was enabled or disabled). The hub logs it but still reads
+    the entry from the device's app list (icon, launcher activity and the
+    secure/system flags are not in the event). Needs the install-time
+    permission `QUERY_ALL_PACKAGES` on Android 11+, which a sideloaded helper
+    is granted automatically; the hub verifies it with `dumpsys package`,
+    logs a warning if it is missing and polls instead.
+  - **The polling watcher (fallback).** Used while the helper's channel is
+    not up (helper not installed yet, an older helper, the permission missing,
+    the connection lost). `PkgWatch` in `helper/vibwatch/`, run with
+    `app_process` like the task watcher, polls the package manager's change
+    log (`getChangedPackages`, Android 8+) every two seconds. It does not say
+    what happened to a package, only that something did.
+
+  The hub tries the helper's channel first (and again every 10 s, doubling to
+  5 minutes, while it is down); the poller starts if the helper is not ready
+  within 5 s or is lost, and stops as soon as the helper reports ready. When
+  the source changes, the packages are checked against the fingerprint, so
+  events missed in between are caught.
+
+  A burst is batched (1.5 s quiet, at most 10 s) and the last event of a
+  package decides: an update is removed and added with `replacing` set, so it
+  stays a change; an uninstall (removed without `replacing`, or fully removed)
+  with nothing after it is a removal. Then only the affected entries are
+  refreshed and their icons dropped: the other entries and icons stay. The
+  helper service can only list all apps, so an installed or updated package
+  costs one full read; a removed one costs none.
 - **When a device comes online**, and after a watcher that died is started
-  again (15 s, doubling to 30 minutes), the list is read again.
+  again, the list is read again.
 - **Every `apps.refresh_interval`** (15 minutes; `services.adbhub.apps.refreshInterval`;
   `off` disables it) a fingerprint of the device's package files and disabled
   packages is compared with the last one; the list is read again only if it

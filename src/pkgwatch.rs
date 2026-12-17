@@ -14,17 +14,28 @@
 //! asks the device what is there now. This module pushes the jar, parses the
 //! lines ([`parse_line`]) and batches bursts ([`Coalescer`]): an update shows
 //! as several changes of the same package within a moment.
+//!
+//! There is a second, preferred source: the helper app (a real installed app)
+//! registers a broadcast receiver and streams the exact events on its abstract
+//! socket `adbhub-pkgs` ([`spawn_helper`], [`parse_helper_line`]): added,
+//! removed (with the replacing flag), replaced, changed, fully removed,
+//! suspended, unsuspended, with the package's info where it is still there.
+//! `appsync` uses it while it is connected and falls back to the polling
+//! watcher otherwise; both end up in the same [`Coalescer`], so nothing is
+//! handled twice.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use tokio::io::AsyncReadExt;
+use serde::Deserialize;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::adb::AdbClient;
+use crate::helper;
 use crate::vibration::{REMOTE_JAR, ensure_jar};
 
 /// The class run with `app_process`.
@@ -80,19 +91,135 @@ pub const QUIET: Duration = Duration::from_millis(1500);
 /// update of many apps).
 pub const MAX_WAIT: Duration = Duration::from_secs(10);
 
+/// What the helper app reports about a package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Added,
+    Removed,
+    Replaced,
+    Changed,
+    FullyRemoved,
+    Suspended,
+    Unsuspended,
+}
+
+/// What a package's last event of a burst leaves to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// It is (or may be) there: read what it is now.
+    Present,
+    /// It was uninstalled and nothing came after.
+    Gone,
+}
+
+impl Kind {
+    /// What an event means for the package: an uninstall is a removal that is
+    /// not [`replacing`](PkgEvent::replacing) it (an update sends removed and
+    /// added with the flag set); everything else leaves it installed.
+    pub fn change(self, replacing: bool) -> Change {
+        match self {
+            Self::FullyRemoved => Change::Gone,
+            Self::Removed if !replacing => Change::Gone,
+            _ => Change::Present,
+        }
+    }
+}
+
+/// The package manager's view of a package, as the helper app sends it when
+/// the package is still installed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct PkgInfo {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub version_name: String,
+    #[serde(default)]
+    pub version_code: i64,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub system: bool,
+    #[serde(default)]
+    pub launchable: bool,
+}
+
+/// One package event from the helper app.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PkgEvent {
+    pub kind: Kind,
+    pub package: String,
+    #[serde(default)]
+    pub replacing: bool,
+    /// The Android user the package changed for.
+    #[serde(default)]
+    pub user: u32,
+    #[serde(default)]
+    pub info: Option<PkgInfo>,
+}
+
+/// A line of the helper's `adbhub-pkgs` stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HelperLine {
+    Ready,
+    Event(PkgEvent),
+}
+
+#[derive(Deserialize)]
+struct RawHelperLine {
+    event: String,
+    #[serde(flatten)]
+    rest: serde_json::Value,
+}
+
+/// Parses a helper line; `None` for anything else (including an event that
+/// names no valid package).
+pub fn parse_helper_line(line: &str) -> Option<HelperLine> {
+    let raw: RawHelperLine = serde_json::from_str(line.trim()).ok()?;
+    match raw.event.as_str() {
+        "ready" => Some(HelperLine::Ready),
+        "pkg" => {
+            let ev: PkgEvent = serde_json::from_value(raw.rest).ok()?;
+            is_package_name(&ev.package).then_some(HelperLine::Event(ev))
+        }
+        _ => None,
+    }
+}
+
+/// A batch that is due.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Batch {
+    /// Every package named, sorted, each once.
+    pub packages: Vec<String>,
+    /// Those of them whose last event was an uninstall.
+    pub gone: Vec<String>,
+}
+
 /// Gathers the packages named by a burst of changes, so that one batch is
 /// handled once: it is due when no change came for [`QUIET`], or [`MAX_WAIT`]
-/// after the first one.
+/// after the first one. The last event of a package decides: an update
+/// (removed + added, both replacing) is a change, an uninstall followed by an
+/// install too, an uninstall alone is a removal.
 #[derive(Debug, Default)]
 pub struct Coalescer {
-    packages: BTreeSet<String>,
+    packages: BTreeMap<String, Change>,
     first: Option<Instant>,
     last: Option<Instant>,
 }
 
 impl Coalescer {
+    /// A change of unknown kind (the polling watcher).
     pub fn push(&mut self, package: &str, now: Instant) {
-        self.packages.insert(package.to_owned());
+        self.push_change(package, Change::Present, now);
+    }
+
+    /// An exact event from the helper app.
+    pub fn push_event(&mut self, ev: &PkgEvent, now: Instant) {
+        self.push_change(&ev.package, ev.kind.change(ev.replacing), now);
+    }
+
+    fn push_change(&mut self, package: &str, change: Change, now: Instant) {
+        self.packages.insert(package.to_owned(), change);
         self.first.get_or_insert(now);
         self.last = Some(now);
     }
@@ -107,14 +234,23 @@ impl Coalescer {
         Some((self.last? + QUIET).min(self.first? + MAX_WAIT))
     }
 
-    /// The batch, once it is due (sorted, each package once).
-    pub fn take_due(&mut self, now: Instant) -> Option<Vec<String>> {
+    /// The batch, once it is due.
+    pub fn take_due(&mut self, now: Instant) -> Option<Batch> {
         if self.deadline()? > now {
             return None;
         }
         self.first = None;
         self.last = None;
-        Some(std::mem::take(&mut self.packages).into_iter().collect())
+        let all = std::mem::take(&mut self.packages);
+        let gone = all
+            .iter()
+            .filter(|(_, c)| **c == Change::Gone)
+            .map(|(p, _)| p.clone())
+            .collect();
+        Some(Batch {
+            packages: all.into_keys().collect(),
+            gone,
+        })
     }
 }
 
@@ -124,6 +260,8 @@ pub enum Update {
     /// Watching; changes follow.
     Ready,
     Changed(String),
+    /// An exact event from the helper app.
+    Pkg(PkgEvent),
     /// Packages cannot be watched (reason); the watcher ends.
     Unavailable(String),
 }
@@ -168,9 +306,35 @@ pub fn spawn(adb: AdbClient, serial: String) -> Watcher {
     Watcher { rx, task }
 }
 
+/// Calls `f` with each line of `stream` until it ends or `f` says stop.
+async fn read_lines<R: AsyncRead + Unpin>(mut stream: R, mut f: impl FnMut(String) -> bool) {
+    let mut buf = vec![0u8; 4096];
+    let mut line: Vec<u8> = Vec::new();
+    loop {
+        let n = match stream.read(&mut buf).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => n,
+        };
+        for &b in &buf[..n] {
+            if b != b'\n' {
+                // Helper lines carry a label and versions: allow more than the poller's.
+                if line.len() < 16 * 1024 {
+                    line.push(b);
+                }
+                continue;
+            }
+            let text = String::from_utf8_lossy(&line).into_owned();
+            line.clear();
+            if !f(text) {
+                return;
+            }
+        }
+    }
+}
+
 async fn watch(adb: &AdbClient, serial: &str, tx: &mpsc::UnboundedSender<Update>) -> Result<()> {
     ensure_jar(adb, serial).await?;
-    let mut shell = adb
+    let shell = adb
         .open_device_service(
             serial,
             &format!("shell:CLASSPATH={REMOTE_JAR} app_process / {CLASS}"),
@@ -178,42 +342,75 @@ async fn watch(adb: &AdbClient, serial: &str, tx: &mpsc::UnboundedSender<Update>
         .await
         .context("starting the package watcher")?;
     info!(%serial, "package watcher started");
-    let mut buf = vec![0u8; 1024];
-    let mut line: Vec<u8> = Vec::new();
     let mut said_why = false;
-    loop {
-        let n = match shell.read(&mut buf).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
+    read_lines(shell, |text| {
+        debug!(%serial, line = %text.trim(), "package watcher output");
+        let update = match parse_line(&text) {
+            Some(Line::Ready) => Update::Ready,
+            Some(Line::Changed(p)) => Update::Changed(p),
+            Some(Line::Unsupported(reason)) => {
+                said_why = true;
+                Update::Unavailable(reason)
+            }
+            None => return true,
         };
-        for &b in &buf[..n] {
-            if b != b'\n' {
-                if line.len() < 4096 {
-                    line.push(b);
-                }
-                continue;
-            }
-            let text = String::from_utf8_lossy(&line).into_owned();
-            line.clear();
-            debug!(%serial, line = %text.trim(), "package watcher output");
-            let update = match parse_line(&text) {
-                Some(Line::Ready) => Update::Ready,
-                Some(Line::Changed(p)) => Update::Changed(p),
-                Some(Line::Unsupported(reason)) => {
-                    said_why = true;
-                    Update::Unavailable(reason)
-                }
-                None => continue,
-            };
-            if tx.send(update).is_err() {
-                return Ok(());
-            }
-        }
-    }
+        tx.send(update).is_ok()
+    })
+    .await;
     info!(%serial, said_why, "package watcher stopped: the device closed the stream");
     if !said_why {
         let _ = tx.send(Update::Unavailable(EXITED.to_owned()));
     }
+    Ok(())
+}
+
+/// The reason given when the helper's stream ends.
+pub const HELPER_EXITED: &str = "the helper app's package event stream closed";
+
+/// Follows `serial` through the helper app's package events. Like [`spawn`]
+/// it never fails: no helper (not installed, an older one without the
+/// socket), or one that cannot see all packages, is an
+/// [`Update::Unavailable`], after which the channel closes.
+pub fn spawn_helper(adb: AdbClient, serial: String) -> Watcher {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let task = tokio::spawn(async move {
+        if let Err(err) = watch_helper(&adb, &serial, &tx).await {
+            debug!(%serial, "helper package events: {err:#}");
+            let _ = tx.send(Update::Unavailable(format!("{err:#}")));
+        }
+    });
+    Watcher { rx, task }
+}
+
+async fn watch_helper(
+    adb: &AdbClient,
+    serial: &str,
+    tx: &mpsc::UnboundedSender<Update>,
+) -> Result<()> {
+    if !helper::sees_all_packages(adb, serial).await? {
+        warn!(%serial, "the helper app lacks QUERY_ALL_PACKAGES; polling for package changes instead");
+        anyhow::bail!("the helper app is not granted QUERY_ALL_PACKAGES");
+    }
+    let stream = adb
+        .open_device_service(serial, helper::PKGS_SOCKET)
+        .await
+        .context("connecting to the helper's package events")?;
+    read_lines(stream, |text| {
+        let update = match parse_helper_line(&text) {
+            Some(HelperLine::Ready) => {
+                info!(%serial, "package events from the helper app");
+                Update::Ready
+            }
+            Some(HelperLine::Event(ev)) => {
+                debug!(%serial, package = %ev.package, kind = ?ev.kind, replacing = ev.replacing, "package event");
+                Update::Pkg(ev)
+            }
+            None => return true,
+        };
+        tx.send(update).is_ok()
+    })
+    .await;
+    let _ = tx.send(Update::Unavailable(HELPER_EXITED.to_owned()));
     Ok(())
 }
 
@@ -276,7 +473,10 @@ mod tests {
         assert_eq!(c.take_due(t0 + Duration::from_millis(2000)), None);
         assert_eq!(
             c.take_due(t0 + Duration::from_millis(2400)),
-            Some(vec!["org.a".to_owned(), "org.b".to_owned()])
+            Some(Batch {
+                packages: vec!["org.a".to_owned(), "org.b".to_owned()],
+                gone: vec![]
+            })
         );
         assert!(c.is_empty() && c.deadline().is_none());
         assert_eq!(c.take_due(t0 + Duration::from_secs(60)), None);
@@ -294,9 +494,93 @@ mod tests {
         }
         // The last change came at 14.5 s; the batch was due at 10 s already.
         assert_eq!(c.deadline(), Some(t0 + MAX_WAIT));
-        assert_eq!(c.take_due(t0 + MAX_WAIT).map(|b| b.len()), Some(30));
+        assert_eq!(
+            c.take_due(t0 + MAX_WAIT).map(|b| b.packages.len()),
+            Some(30)
+        );
         // A new burst starts afresh.
         c.push("org.z", t0 + Duration::from_secs(20));
         assert_eq!(c.deadline(), Some(t0 + Duration::from_secs(20) + QUIET));
+    }
+
+    fn ev(kind: Kind, package: &str, replacing: bool) -> PkgEvent {
+        PkgEvent {
+            kind,
+            package: package.to_owned(),
+            replacing,
+            user: 0,
+            info: None,
+        }
+    }
+
+    #[test]
+    fn helper_lines_parse() {
+        assert_eq!(
+            parse_helper_line("{\"event\":\"ready\"}"),
+            Some(HelperLine::Ready)
+        );
+        let line = r#"{"event":"pkg","kind":"replaced","package":"org.mozilla.firefox","replacing":false,"uid":10201,"user":0,"t":1797435472668,"info":{"label":"Firefox","version_name":"130.0","version_code":2015900000,"enabled":true,"system":false,"launchable":true}}"#;
+        let Some(HelperLine::Event(e)) = parse_helper_line(line) else {
+            panic!("not an event");
+        };
+        assert_eq!(e.kind, Kind::Replaced);
+        assert_eq!(e.package, "org.mozilla.firefox");
+        let info = e.info.expect("info");
+        assert_eq!(info.label, "Firefox");
+        assert_eq!(info.version_code, 2_015_900_000);
+        assert!(info.enabled && info.launchable && !info.system);
+        // Without info, flags default.
+        let Some(HelperLine::Event(e)) =
+            parse_helper_line(r#"{"event":"pkg","kind":"fully_removed","package":"org.x"}"#)
+        else {
+            panic!("not an event");
+        };
+        assert_eq!(
+            (e.kind, e.replacing, e.user, e.info),
+            (Kind::FullyRemoved, false, 0, None)
+        );
+    }
+
+    #[test]
+    fn other_helper_lines_are_ignored() {
+        for l in [
+            "",
+            "not json",
+            r#"{"event":"posted","key":"k"}"#,
+            r#"{"event":"pkg","kind":"exploded","package":"org.x"}"#,
+            r#"{"event":"pkg","kind":"added","package":"a;reboot"}"#,
+            r#"{"event":"pkg","kind":"added"}"#,
+        ] {
+            assert_eq!(parse_helper_line(l), None, "{l:?}");
+        }
+    }
+
+    #[test]
+    fn an_update_is_not_a_removal_but_an_uninstall_is() {
+        let t0 = Instant::now();
+        let mut c = Coalescer::default();
+        // Update of org.a: removed(replacing), added(replacing), replaced.
+        c.push_event(&ev(Kind::Removed, "org.a", true), t0);
+        c.push_event(&ev(Kind::Added, "org.a", true), t0);
+        c.push_event(&ev(Kind::Replaced, "org.a", false), t0);
+        // Uninstall of org.b.
+        c.push_event(&ev(Kind::Removed, "org.b", false), t0);
+        c.push_event(&ev(Kind::FullyRemoved, "org.b", false), t0);
+        // Reinstall of org.c: removed, fully removed, added.
+        c.push_event(&ev(Kind::Removed, "org.c", false), t0);
+        c.push_event(&ev(Kind::FullyRemoved, "org.c", false), t0);
+        c.push_event(&ev(Kind::Added, "org.c", false), t0);
+        // Disabled.
+        c.push_event(&ev(Kind::Changed, "org.d", false), t0);
+        assert_eq!(
+            c.take_due(t0 + QUIET),
+            Some(Batch {
+                packages: vec!["org.a", "org.b", "org.c", "org.d"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+                gone: vec!["org.b".to_owned()],
+            })
+        );
     }
 }

@@ -56,8 +56,9 @@ speaks the ADB host protocol directly to the host's `adb-server` on
 - **Task watcher (`src/taskwatch.rs`, same jar, class `TaskWatch`)**: reports task changes per display from the
   activity task manager; the hub tells remote-app viewers the moment their app leaves its virtual display
   (see [Remote apps](remote-apps.md#when-the-app-closes)).
-- **Package watcher (`src/pkgwatch.rs`, same jar, class `PkgWatch`) and `src/appsync.rs`**: report packages that
-  were installed, removed or updated; the hub refreshes those entries of the app catalog and tells the viewers
+- **Package events (`src/pkgwatch.rs`) and `src/appsync.rs`**: the helper app's broadcast receiver (socket
+  `adbhub-pkgs`, exact events) is preferred; the polling watcher (same jar, class `PkgWatch`) is the fallback.
+  They report packages that were installed, removed or updated; the hub refreshes those entries of the app catalog and tells the viewers
   (see [Remote apps](remote-apps.md#keeping-the-app-list-current)).
 - **App catalog (`src/apps/`)**: discovers launchable packages (using `cmd
   package` / `scrcpy --list-apps` or an optional helper APK) and caches app

@@ -30,7 +30,7 @@ let
 in
 stdenvNoCC.mkDerivation {
   pname = "adbhub-helper";
-  version = "3";
+  version = "4";
 
   src = lib.fileset.toSource {
     root = ../helper;

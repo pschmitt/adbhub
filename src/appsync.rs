@@ -5,15 +5,23 @@
 //!
 //! - when it comes online the list is read again (anything may have changed
 //!   while it was away);
-//! - a package watcher ([`crate::pkgwatch`], running on the device) names the
-//!   packages that were installed, removed, updated, enabled or disabled; a
-//!   burst of those is batched and only the affected entries are refreshed;
+//! - the packages that were installed, removed, updated, enabled or disabled
+//!   are reported by one of two sources ([`crate::pkgwatch`]): the helper app,
+//!   which receives the package broadcasts and sends the exact event over its
+//!   `adbhub-pkgs` socket (preferred), or, while the helper's channel is not
+//!   up (not installed, an older helper, no `QUERY_ALL_PACKAGES`), the polling
+//!   watcher on the device. Only one runs at a time: the poller stops as soon
+//!   as the helper's channel reports ready and starts when it is lost (and
+//!   the packages are checked against the fingerprint then, for events
+//!   missed in between). A burst of events is batched, the last event of a
+//!   package decides (an update is removed + added while replacing, not a
+//!   removal), and only the affected entries are refreshed;
 //! - every `apps.refresh_interval` (15 minutes) a cheap fingerprint of the
 //!   device's packages is compared with the last one and the list is read
 //!   again when it differs. That is the fallback for a device that cannot run
 //!   the watcher (Android 7 and older, a watcher that keeps dying), and it
-//!   covers changes the watcher cannot see;
-//! - a watcher that ended is started again after a growing pause, and the
+//!   covers changes the watchers cannot see;
+//! - a source that ended is started again after a growing pause, and the
 //!   list is checked against the fingerprint first, so nothing it missed
 //!   stays missed.
 //!
@@ -41,6 +49,13 @@ pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(15 * 60);
 /// [`RETRY_MAX`] and starts over once a watcher reports itself ready.
 const RETRY_MIN: Duration = Duration::from_secs(15);
 const RETRY_MAX: Duration = Duration::from_secs(30 * 60);
+/// The same for the helper app's channel, which is cheap to try (one adb
+/// connection) and preferred, so it is retried more often.
+const HELPER_RETRY_MIN: Duration = Duration::from_secs(10);
+const HELPER_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
+/// How long a helper channel that was just started may take to report ready
+/// before the polling watcher starts as well.
+const HELPER_GRACE: Duration = Duration::from_secs(5);
 
 /// What follows one device.
 pub trait Backend {
@@ -50,8 +65,10 @@ pub trait Backend {
     async fn refresh_packages(&self, packages: &[String]) -> Result<()>;
     /// A value that changes when the device's packages do.
     async fn fingerprint(&self) -> Result<String>;
-    /// Starts the package watcher.
+    /// Starts the polling package watcher.
     fn watch(&self) -> Watcher;
+    /// Starts following the helper app's package events.
+    fn watch_helper(&self) -> Watcher;
 }
 
 async fn until(t: Option<Instant>) {
@@ -68,65 +85,136 @@ async fn next_update(w: &mut Option<Watcher>) -> Option<Update> {
     }
 }
 
+/// A source of package changes, restarted after a growing pause.
+struct Source {
+    watcher: Option<Watcher>,
+    retry_at: Option<Instant>,
+    backoff: Duration,
+    min: Duration,
+    max: Duration,
+}
+
+impl Source {
+    fn new(min: Duration, max: Duration) -> Self {
+        Self {
+            watcher: None,
+            retry_at: None,
+            backoff: min,
+            min,
+            max,
+        }
+    }
+
+    /// It ended: start it again after the pause, which grows.
+    fn ended(&mut self) {
+        self.watcher = None;
+        self.retry_at = Some(Instant::now() + self.backoff);
+        self.backoff = (self.backoff * 2).min(self.max);
+    }
+
+    /// Not needed now.
+    fn stop(&mut self) {
+        self.watcher = None;
+        self.retry_at = None;
+    }
+}
+
 /// Follows one device until the task is dropped. `period`: the fingerprint
 /// check (`None`: never).
 pub async fn run_device<B: Backend>(b: &B, period: Option<Duration>) {
     // The fingerprint of the packages the list was last made from.
     let mut fp: Option<String> = None;
-    let mut watcher: Option<Watcher> = None;
-    let mut retry_at: Option<Instant> = Some(Instant::now());
-    let mut backoff = RETRY_MIN;
+    let mut helper = Source::new(HELPER_RETRY_MIN, HELPER_RETRY_MAX);
+    let mut poll = Source::new(RETRY_MIN, RETRY_MAX);
+    // Whether the helper's channel is up: then the poller is not running.
+    let mut helper_ready = false;
     let mut batch = Coalescer::default();
     let mut next_check = period.map(|p| Instant::now() + p);
-    let mut first = true;
+    // The device just came online: read the list at once.
+    full(b, &mut fp).await;
+    helper.retry_at = Some(Instant::now());
     loop {
         tokio::select! {
-            update = next_update(&mut watcher) => match update {
-                Some(Update::Ready) => backoff = RETRY_MIN,
+            update = next_update(&mut helper.watcher) => match update {
+                Some(Update::Ready) => {
+                    helper.backoff = helper.min;
+                    let was_polling = poll.watcher.is_some() || poll.retry_at.is_some();
+                    helper_ready = true;
+                    // One source at a time: no event arrives twice.
+                    poll.stop();
+                    poll.backoff = poll.min;
+                    if was_polling {
+                        // Changes between the two sources are not lost.
+                        check(b, &mut fp).await;
+                    }
+                }
+                Some(Update::Pkg(ev)) => batch.push_event(&ev, Instant::now()),
+                Some(Update::Changed(_)) => {}
+                Some(Update::Unavailable(why)) => {
+                    debug!("helper package events unavailable: {why}");
+                    helper_lost(&mut helper, &mut poll, &mut helper_ready);
+                }
+                None => helper_lost(&mut helper, &mut poll, &mut helper_ready),
+            },
+            update = next_update(&mut poll.watcher) => match update {
+                Some(Update::Ready) => poll.backoff = poll.min,
                 Some(Update::Changed(p)) => batch.push(&p, Instant::now()),
+                Some(Update::Pkg(_)) => {}
                 Some(Update::Unavailable(why)) => {
                     debug!("package watcher unavailable: {why}");
-                    watcher = None;
-                    retry_at = Some(Instant::now() + backoff);
-                    backoff = (backoff * 2).min(RETRY_MAX);
+                    poll.ended();
                 }
-                None => {
-                    watcher = None;
-                    retry_at = Some(Instant::now() + backoff);
-                    backoff = (backoff * 2).min(RETRY_MAX);
-                }
+                None => poll.ended(),
             },
             () = until(batch.deadline()) => {
-                if let Some(packages) = batch.take_due(Instant::now()) {
+                if let Some(due) = batch.take_due(Instant::now()) {
                     // The fingerprint first: a change during the refresh then
                     // shows up at the next check instead of being hidden.
                     let before = b.fingerprint().await.ok();
-                    match b.refresh_packages(&packages).await {
+                    debug!(packages = due.packages.len(), gone = due.gone.len(), "package changes");
+                    match b.refresh_packages(&due.packages).await {
                         Ok(()) => fp = before,
                         Err(err) => {
-                            warn!("refreshing {} package(s): {err:#}", packages.len());
+                            warn!("refreshing {} package(s): {err:#}", due.packages.len());
                             fp = None;
                         }
                     }
                 }
             }
-            () = until(retry_at) => {
-                retry_at = None;
-                // On the first start (the device just came online) the list is
-                // read at once; after a watcher ended, only if something differs.
-                if first {
-                    first = false;
-                    full(b, &mut fp).await;
-                } else {
-                    check(b, &mut fp).await;
+            () = until(helper.retry_at) => {
+                helper.retry_at = None;
+                helper.watcher = Some(b.watch_helper());
+                // The poller starts only if the helper does not report ready
+                // in time (or was lost, see `helper_lost`).
+                if !helper_ready && poll.watcher.is_none() && poll.retry_at.is_none() {
+                    poll.retry_at = Some(Instant::now() + HELPER_GRACE);
                 }
-                watcher = Some(b.watch());
+            }
+            () = until(poll.retry_at) => {
+                poll.retry_at = None;
+                if helper_ready {
+                    continue;
+                }
+                // Nothing the poller missed stays missed.
+                check(b, &mut fp).await;
+                poll.watcher = Some(b.watch());
             }
             () = until(next_check) => {
                 next_check = period.map(|p| Instant::now() + p);
                 check(b, &mut fp).await;
             }
         }
+    }
+}
+
+/// The helper's channel is gone: follow by polling until it is back.
+fn helper_lost(helper: &mut Source, poll: &mut Source, helper_ready: &mut bool) {
+    *helper_ready = false;
+    helper.ended();
+    if poll.watcher.is_none() {
+        // Soon, not after the poller's own pause: nothing else is watching.
+        let at = Instant::now();
+        poll.retry_at = Some(poll.retry_at.map_or(at, |r| r.min(at)));
     }
 }
 
@@ -189,6 +277,10 @@ impl Backend for Device {
 
     fn watch(&self) -> Watcher {
         pkgwatch::spawn(self.adb.clone(), self.serial.clone())
+    }
+
+    fn watch_helper(&self) -> Watcher {
+        pkgwatch::spawn_helper(self.adb.clone(), self.serial.clone())
     }
 }
 
@@ -260,7 +352,8 @@ mod tests {
     struct Fake {
         calls: Mutex<Vec<String>>,
         fingerprint: Mutex<String>,
-        senders: Mutex<Vec<mpsc::UnboundedSender<Update>>>,
+        helper: Mutex<Vec<mpsc::UnboundedSender<Update>>>,
+        poll: Mutex<Vec<mpsc::UnboundedSender<Update>>>,
     }
 
     impl Fake {
@@ -268,7 +361,8 @@ mod tests {
             Self {
                 calls: Mutex::new(Vec::new()),
                 fingerprint: Mutex::new("fp1".to_owned()),
-                senders: Mutex::new(Vec::new()),
+                helper: Mutex::new(Vec::new()),
+                poll: Mutex::new(Vec::new()),
             }
         }
 
@@ -276,13 +370,24 @@ mod tests {
             self.calls.lock().unwrap().clone()
         }
 
-        fn send(&self, watcher: usize, u: Update) {
-            self.senders.lock().unwrap()[watcher].send(u).unwrap();
+        /// To the helper channel started last (`false`: nobody listens).
+        fn helper_send(&self, u: Update) -> bool {
+            self.helper.lock().unwrap().last().unwrap().send(u).is_ok()
         }
 
-        /// The watcher ends (the stream closed).
-        fn end(&self, watcher: usize) {
-            let _ = self.senders.lock().unwrap().remove(watcher);
+        /// To the poller started last.
+        fn poll_send(&self, u: Update) -> bool {
+            self.poll.lock().unwrap().last().unwrap().send(u).is_ok()
+        }
+
+        /// The helper channel's stream closed.
+        fn helper_end(&self) {
+            let _ = self.helper.lock().unwrap().pop();
+        }
+
+        /// The poller's stream closed.
+        fn poll_end(&self) {
+            let _ = self.poll.lock().unwrap().pop();
         }
     }
 
@@ -307,9 +412,26 @@ mod tests {
         fn watch(&self) -> Watcher {
             let (tx, rx) = mpsc::unbounded_channel();
             self.calls.lock().unwrap().push("watch".into());
-            self.senders.lock().unwrap().push(tx);
+            self.poll.lock().unwrap().push(tx);
             Watcher::for_test(rx)
         }
+
+        fn watch_helper(&self) -> Watcher {
+            let (tx, rx) = mpsc::unbounded_channel();
+            self.calls.lock().unwrap().push("helper".into());
+            self.helper.lock().unwrap().push(tx);
+            Watcher::for_test(rx)
+        }
+    }
+
+    fn event(kind: pkgwatch::Kind, package: &str, replacing: bool) -> Update {
+        Update::Pkg(pkgwatch::PkgEvent {
+            kind,
+            package: package.to_owned(),
+            replacing,
+            user: 0,
+            info: None,
+        })
     }
 
     /// Lets the loop run until it waits for time or input.
@@ -327,57 +449,138 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn reads_the_list_when_the_device_comes_online_and_starts_the_watcher() {
+    async fn reads_the_list_when_the_device_comes_online_and_tries_the_helper_first() {
         let f = Fake::new();
         let run = run_device(&f, None);
         tokio::pin!(run);
         tokio::select! { () = &mut run => {}, () = settle() => {} }
-        assert_eq!(f.calls(), ["all", "watch"]);
+        assert_eq!(f.calls(), ["all", "helper"]);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_burst_of_changes_is_one_partial_refresh() {
+    async fn with_the_helper_connected_the_poller_never_runs() {
         let f = Fake::new();
         let run = run_device(&f, None);
         tokio::pin!(run);
         let drive = async {
             settle().await;
-            f.send(0, Update::Ready);
-            // An update: removed + added + replaced, the same package.
-            for _ in 0..3 {
-                f.send(0, Update::Changed("org.a".into()));
-                step(100).await;
-            }
-            f.send(0, Update::Changed("org.b".into()));
+            f.helper_send(Update::Ready);
+            step(60_000).await;
+            // An update (removed + added while replacing, replaced) and a
+            // neighbour: one partial refresh.
+            f.helper_send(event(pkgwatch::Kind::Removed, "org.a", true));
+            f.helper_send(event(pkgwatch::Kind::Added, "org.a", true));
+            f.helper_send(event(pkgwatch::Kind::Replaced, "org.a", false));
+            step(100).await;
+            f.helper_send(event(pkgwatch::Kind::Added, "org.b", false));
             step(1000).await;
-            // Still within the quiet time: nothing yet.
-            assert_eq!(f.calls(), ["all", "watch"]);
+            assert_eq!(f.calls(), ["all", "helper"]);
             step(1000).await;
         };
         tokio::select! { () = &mut run => {}, () = drive => {} }
-        assert_eq!(f.calls(), ["all", "watch", "packages org.a,org.b"]);
+        assert_eq!(f.calls(), ["all", "helper", "packages org.a,org.b"]);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_restarted_watcher_reads_the_list_only_if_packages_changed_meanwhile() {
+    async fn the_poller_starts_when_the_helper_is_not_ready_in_time() {
         let f = Fake::new();
         let run = run_device(&f, None);
         tokio::pin!(run);
         let drive = async {
             settle().await;
-            f.end(0);
+            step(4000).await;
+            assert_eq!(f.calls(), ["all", "helper"]);
+            step(2000).await;
+        };
+        tokio::select! { () = &mut run => {}, () = drive => {} }
+        assert_eq!(f.calls(), ["all", "helper", "watch"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unavailable_helper_means_polling_and_a_returning_one_stops_it() {
+        let f = Fake::new();
+        let run = run_device(&f, None);
+        tokio::pin!(run);
+        let drive = async {
             settle().await;
-            // Nothing changed while the watcher was away: it is restarted, no read.
+            // Not installed, or no QUERY_ALL_PACKAGES: the poller takes over at once.
+            f.helper_send(Update::Unavailable("no helper".into()));
+            step(100).await;
+            assert_eq!(f.calls(), ["all", "helper", "watch"]);
+            f.poll_send(Update::Ready);
+            f.poll_send(Update::Changed("org.a".into()));
+            step(2000).await;
+            assert_eq!(f.calls(), ["all", "helper", "watch", "packages org.a"]);
+            // The helper channel is tried again after its pause.
+            step(10_000).await;
+            assert_eq!(f.calls()[4], "helper");
+            // It comes up: the poller is stopped (nobody receives from it)...
+            f.helper_send(Update::Ready);
+            step(100).await;
+            assert!(!f.poll_send(Update::Changed("org.dup".into())));
+            // ... and the events come from the helper alone.
+            f.helper_send(event(pkgwatch::Kind::Changed, "org.b", false));
+            step(2000).await;
+        };
+        tokio::select! { () = &mut run => {}, () = drive => {} }
+        assert_eq!(
+            f.calls(),
+            [
+                "all",
+                "helper",
+                "watch",
+                "packages org.a",
+                "helper",
+                "packages org.b"
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn losing_the_helper_checks_what_was_missed_and_polls() {
+        let f = Fake::new();
+        let run = run_device(&f, None);
+        tokio::pin!(run);
+        let drive = async {
+            settle().await;
+            f.helper_send(Update::Ready);
+            settle().await;
+            // The channel drops, and a package changed meanwhile.
+            f.helper_end();
+            *f.fingerprint.lock().unwrap() = "fp2".into();
+            step(100).await;
+        };
+        tokio::select! { () = &mut run => {}, () = drive => {} }
+        assert_eq!(f.calls(), ["all", "helper", "all", "watch"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_restarted_poller_reads_the_list_only_if_packages_changed_meanwhile() {
+        let f = Fake::new();
+        let run = run_device(&f, None);
+        tokio::pin!(run);
+        let drive = async {
+            settle().await;
+            f.helper_send(Update::Unavailable("no helper".into()));
+            step(100).await;
+            assert_eq!(f.calls(), ["all", "helper", "watch"]);
+            f.poll_end();
+            settle().await;
+            // Nothing changed while the poller was away: it is restarted, no read.
             step(16_000).await;
-            assert_eq!(f.calls(), ["all", "watch", "watch"]);
+            let calls = f.calls();
+            assert_eq!(calls.iter().filter(|c| *c == "watch").count(), 2);
+            assert_eq!(calls.iter().filter(|c| *c == "all").count(), 1);
             // It dies again, and this time a package changed in the meantime.
-            f.end(0);
+            f.poll_end();
             settle().await;
             *f.fingerprint.lock().unwrap() = "fp2".into();
             step(31_000).await;
         };
         tokio::select! { () = &mut run => {}, () = drive => {} }
-        assert_eq!(f.calls(), ["all", "watch", "watch", "all", "watch"]);
+        let calls = f.calls();
+        assert_eq!(calls.iter().filter(|c| *c == "all").count(), 2);
+        assert_eq!(calls.last().map(String::as_str), Some("watch"));
     }
 
     #[tokio::test(start_paused = true)]
@@ -387,16 +590,17 @@ mod tests {
         tokio::pin!(run);
         let drive = async {
             settle().await;
+            f.helper_send(Update::Ready);
             // Nothing changed: the check costs one fingerprint, no read.
             step(900_000).await;
-            assert_eq!(f.calls(), ["all", "watch"]);
-            // Something changed that the watcher did not report.
+            assert_eq!(f.calls(), ["all", "helper"]);
+            // Something changed that nothing reported.
             *f.fingerprint.lock().unwrap() = "fp2".into();
             step(900_000).await;
             // And now it is up to date again.
             step(900_000).await;
         };
         tokio::select! { () = &mut run => {}, () = drive => {} }
-        assert_eq!(f.calls(), ["all", "watch", "all"]);
+        assert_eq!(f.calls(), ["all", "helper", "all"]);
     }
 }

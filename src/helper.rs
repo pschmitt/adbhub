@@ -19,6 +19,8 @@ pub const REMOTE_APK: &str = "/data/local/tmp/adbhub-helper.apk";
 const LISTENER: &str = "dev.pschmitt.adbhub.helper/dev.pschmitt.adbhub.helper.Listener";
 /// Abstract socket the listener streams events on.
 pub const NOTIFY_SOCKET: &str = "localabstract:adbhub-notify";
+/// Abstract socket the helper streams package change events on.
+pub const PKGS_SOCKET: &str = "localabstract:adbhub-pkgs";
 /// Abstract socket the listener serves the app list (with icons) on.
 pub const APPS_SOCKET: &str = "localabstract:adbhub-apps";
 
@@ -27,6 +29,32 @@ fn helper_sha256() -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// Whether the helper app sees every installed package, so that it gets the
+/// package broadcasts of all of them: from Android 11 (API 30) that takes the
+/// install-time permission `QUERY_ALL_PACKAGES`, which the manifest requests
+/// and a sideloaded app is granted automatically. Checked rather than assumed.
+pub async fn sees_all_packages(adb: &AdbClient, serial: &str) -> Result<bool> {
+    let sdk = adb.shell(serial, "getprop ro.build.version.sdk").await?;
+    if sdk.trim().parse::<u32>().is_ok_and(|n| n < 30) {
+        return Ok(true);
+    }
+    let out = adb
+        .shell(
+            serial,
+            &format!("dumpsys package {HELPER_PKG} 2>/dev/null | grep QUERY_ALL_PACKAGES"),
+        )
+        .await?;
+    Ok(query_all_packages_granted(&out))
+}
+
+/// Whether `dumpsys package` output says `QUERY_ALL_PACKAGES: granted=true`.
+pub fn query_all_packages_granted(out: &str) -> bool {
+    out.lines().any(|l| {
+        let l = l.trim();
+        l.starts_with("android.permission.QUERY_ALL_PACKAGES:") && l.contains("granted=true")
+    })
 }
 
 /// Installs (or updates) the helper app on `serial` and grants its
@@ -77,4 +105,22 @@ pub async fn ensure_installed(adb: &AdbClient, serial: &str) -> Result<()> {
         bail!("granting notification access failed: {}", out.trim());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn query_all_packages_is_read_from_dumpsys() {
+        let granted = "      android.permission.QUERY_ALL_PACKAGES\n    install permissions:\n      android.permission.QUERY_ALL_PACKAGES: granted=true\n";
+        assert!(query_all_packages_granted(granted));
+        let denied = "      android.permission.QUERY_ALL_PACKAGES: granted=false\n";
+        assert!(!query_all_packages_granted(denied));
+        // Only requested, never listed as granted; or nothing at all.
+        assert!(!query_all_packages_granted(
+            "      android.permission.QUERY_ALL_PACKAGES\n"
+        ));
+        assert!(!query_all_packages_granted(""));
+    }
 }
