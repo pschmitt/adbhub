@@ -410,11 +410,6 @@
   opacity: 0.85;
 }
 
-/* Room for the floating button's reach and the home indicator below the last card. */
-.stage-scroll.dash.has-fab {
-  padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
-}
-
 /* Screen first: the picture fills the card; a blurred copy of it fills the
    frame around a portrait screen. */
 .dash-backdrop {

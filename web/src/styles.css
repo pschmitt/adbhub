@@ -733,34 +733,6 @@ a.menu-item {
   background: rgba(255, 255, 255, 0.14);
 }
 
-/* A flat list of actions (the dashboard's): no hairline after the keys. */
-.float-nav-panel.plain > .btn:nth-child(n) {
-  margin: 0;
-}
-
-.float-nav-panel.plain > .btn:nth-child(n)::before {
-  content: none;
-}
-
-.float-nav-panel.plain .btn.icon-only {
-  position: relative;
-}
-
-.float-nav-panel .float-nav-badge {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  min-width: 16px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: var(--accent);
-  color: #fff;
-  font-size: 0.66rem;
-  font-weight: 700;
-  line-height: 16px;
-  text-align: center;
-}
-
 .float-nav-backdrop {
   position: fixed;
   inset: 0;

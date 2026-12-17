@@ -5,8 +5,6 @@ import { NotificationSummary } from "./NotificationSummary";
 import { dropTarget } from "../apkDrop";
 import { policy, thumbQuery, useLite } from "../connection";
 import { useContextTrigger } from "./ContextMenu";
-import { FloatingNav } from "./FloatingNav";
-import { isStandalone, promptInstall, useInstallable } from "../install";
 import "./Dashboard.css";
 
 /** The slice of a device the dashboard needs (see `DeviceView` in App.tsx). */
@@ -40,8 +38,6 @@ interface Props {
   onAdd: () => void;
   scanNew: number;
   onSearch: () => void;
-  /** Fetch the device list again (the floating button's Refresh). */
-  onRefresh: () => void;
   renderTransport: (kind: string) => JSX.Element;
 }
 
@@ -95,12 +91,6 @@ const ICONS = {
       <circle cx="5" cy="12" r="1.6" fill="currentColor" />
       <circle cx="12" cy="12" r="1.6" fill="currentColor" />
       <circle cx="19" cy="12" r="1.6" fill="currentColor" />
-    </>
-  ),
-  install: (
-    <>
-      <rect x="5" y="2" width="14" height="20" rx="2.5" />
-      <path d="M12 7v7M9 11l3 3 3-3M9 18h6" />
     </>
   ),
   refresh: <path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5" />,
@@ -521,21 +511,6 @@ function DeviceCard({
   );
 }
 
-/** Phone-sized layouts, where the sidebar is hidden (the 860px breakpoint of styles.css). */
-const NARROW = "(max-width: 860px)";
-
-/** The floating button shows on narrow screens and in the installed dashboard. */
-function useFabVisible(): boolean {
-  const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW).matches);
-  useEffect(() => {
-    const m = window.matchMedia(NARROW);
-    const on = () => setNarrow(m.matches);
-    m.addEventListener("change", on);
-    return () => m.removeEventListener("change", on);
-  }, []);
-  return narrow || isStandalone();
-}
-
 const BACKEND_TEXT = {
   connecting: "Connecting to adbhub…",
   online: "adbhub is online",
@@ -554,11 +529,8 @@ export function Dashboard({
   onAdd,
   scanNew,
   onSearch,
-  onRefresh,
   renderTransport,
 }: Props) {
-  const fab = useFabVisible();
-  const installable = useInstallable();
   const [visible, setVisible] = useState(!document.hidden);
   useEffect(() => {
     const on = () => setVisible(!document.hidden);
@@ -589,7 +561,7 @@ export function Dashboard({
         </div>
       </header>
       <section class="stage">
-        <div class={fab ? "stage-scroll dash has-fab" : "stage-scroll dash"}>
+        <div class="stage-scroll dash">
           <div class="dash-summary">
             <span class="dash-count">
               <strong>{online}</strong>
@@ -637,30 +609,6 @@ export function Dashboard({
           )}
         </div>
       </section>
-      {fab && (
-        <FloatingNav plain title="Dashboard actions (drag to move)">
-          <button class="btn icon-only" title="Add device: scan, connect or pair" aria-label="Add device" onClick={onAdd}>
-            <Icon name="plus" size={20} />
-            {scanNew > 0 && <span class="float-nav-badge">{scanNew}</span>}
-          </button>
-          <button class="btn icon-only" title="Search actions, apps and devices" aria-label="Search" onClick={onSearch}>
-            <Icon name="search" size={20} />
-          </button>
-          <button class="btn icon-only" title="Refresh the device list" aria-label="Refresh" onClick={onRefresh}>
-            <Icon name="refresh" size={20} />
-          </button>
-          {installable && (
-            <button
-              class="btn icon-only"
-              title="Install adbhub as an app"
-              aria-label="Install adbhub as an app"
-              onClick={() => void promptInstall()}
-            >
-              <Icon name="install" size={20} />
-            </button>
-          )}
-        </FloatingNav>
-      )}
     </>
   );
 }

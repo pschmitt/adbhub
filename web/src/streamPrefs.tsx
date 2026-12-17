@@ -138,7 +138,7 @@ export interface StreamSettingsContext {
   notify?: NotifyState;
   /** The hub page only: start the stream by itself on the Screen tab (this browser, this device). */
   autoStream?: { value: boolean; set: (on: boolean) => void };
-  /** A remote app's own page only: floating button or bottom bar. */
+  /** Floating button, bar or both (phones and installed apps default to the button). */
   layout?: { style: NavStyle; set: (s: NavStyle) => void };
 }
 
@@ -379,14 +379,15 @@ export function buildStreamSettings(ctx: StreamSettingsContext): Setting[] {
       id: "navStyle",
       group: "layout",
       icon: icon("monitor"),
-      title: "Navigation buttons",
-      hint: "Back and Home as a draggable floating button or a bottom bar.",
+      title: "Navigation",
+      hint: "Back and Home as a draggable floating button, a bar below the stream, or both.",
       control: {
         kind: "choice",
         value: layout.style,
         options: [
           { id: "float", label: "Floating" },
-          { id: "bar", label: "Bottom bar" },
+          { id: "bar", label: "Bar" },
+          { id: "both", label: "Both" },
         ],
         set: (v) => layout.set(v as NavStyle),
       },

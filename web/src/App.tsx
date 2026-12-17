@@ -1130,24 +1130,6 @@ export function App() {
       .catch(() => {});
   }, []);
 
-  // The dashboard's floating button: fetch the device list (and the scan badge) again.
-  const refreshDevices = () =>
-    void withToast(
-      "Refreshing devices…",
-      async () => {
-        const res = await fetch("/api/devices");
-        if (!res.ok) throw new Error(`Refresh failed (${res.status})`);
-        const list = (await res.json()) as DeviceView[];
-        setDevices(list);
-        const scan = await fetch("/api/scan")
-          .then((r) => (r.ok ? (r.json() as Promise<ScanOverview>) : null))
-          .catch(() => null);
-        if (scan) setScanNew(scan.new);
-        return list.length;
-      },
-      (n) => ({ ok: true, text: `${n} device${n === 1 ? "" : "s"}` }),
-    );
-
   const selected = devices.find((d) => d.id === selectedId) ?? null;
   const isTv = selected?.form_factor === "tv";
   const prefs = useStreamPrefs(selected?.id ?? null, isTv);
@@ -1158,6 +1140,7 @@ export function App() {
     vibrationProblem, vibrationOn, toggleVibration, audioInLite, volumeTick,
   } = prefs;
   const [showSettings, setShowSettings] = useState(false);
+  const navStyle = useNavStyle();
   // Another window may play the device's audio: this one can take it over.
   const [audioRole, setAudioRole] = useState<AudioRole | null>(null);
   const takeAudio = () => viewerActionsRef.current?.takeAudio();
@@ -1420,6 +1403,7 @@ export function App() {
       viewerActionsRef,
       streamSize,
       icon: (name) => <MenuIcon name={name} />,
+      layout: { style: navStyle, set: saveNavStyle },
       autoStream: selected
         ? { value: autoStreamOf(selected), set: (on) => setAutoStream(selected.id, on) }
         : undefined,
@@ -1786,7 +1770,6 @@ export function App() {
             onAdd={() => setShowAdd(true)}
             scanNew={scanNew}
             onSearch={() => setShowPalette(true)}
-            onRefresh={refreshDevices}
             renderTransport={(k) => <TransportIcon kind={k} />}
           />
         ) : selected ? (
@@ -2093,6 +2076,7 @@ export function App() {
                   actionsRef={viewerActionsRef}
                   onScreenshot={() => openShot("auto")}
                   onSize={setStreamSize}
+                  onOpenSettings={() => setShowSettings(true)}
                   onExitRemoteApp={() => setActiveRemoteApp(null)}
                 />
               ) : tab === "screen" ? (
@@ -2118,6 +2102,7 @@ export function App() {
                   actionsRef={viewerActionsRef}
                   onScreenshot={() => openShot("auto")}
                   onSize={setStreamSize}
+                  onOpenSettings={() => setShowSettings(true)}
                 />
               ) : tab === "shell" ? (
                 <ShellPane

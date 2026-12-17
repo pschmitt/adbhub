@@ -258,7 +258,8 @@ export function ScrcpyViewer({
   // Remote apps: bottom bar or a floating button for the navigation keys.
   // (The choice is made in the Stream settings dialog.)
   const navStyle = useNavStyle();
-  const floating = standalone && navStyle === "float";
+  const floating = navStyle !== "bar";
+  const dock = navStyle !== "float";
   const [locked, setLocked] = useState(false);
   const [canUnlock, setCanUnlock] = useState(false);
   const [unlocking, setUnlocking] = useState(false);
@@ -1244,6 +1245,12 @@ export function ScrcpyViewer({
     </>
   );
 
+  const fullscreenKey = (
+    <button class="btn icon-only" title="Fullscreen" aria-label="Fullscreen" onClick={toggleFullscreen}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
+    </button>
+  );
+
   // Stream settings: a remote app's page has no overflow menu, so the floating
   // button and the dock carry the gear. Everything else lives in the dialog.
   const quickSettings = (
@@ -1657,12 +1664,13 @@ export function ScrcpyViewer({
           portalRoot(),
         )}
       {floating && (
-        <FloatingNav>
+        <FloatingNav posKey={standalone ? undefined : "adbhub.floatPos.screen"}>
           {navKeys}
+          {!standalone && fullscreenKey}
           {quickSettings}
         </FloatingNav>
       )}
-      {!floating && (
+      {dock && (
       <div class="viewer-dock">
         {navKeys}
         {!standalone && (

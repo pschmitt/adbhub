@@ -1,7 +1,9 @@
 import { ComponentChildren } from "preact";
+import { isStandalone } from "../install";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 
-export type NavStyle = "bar" | "float";
+/** Navigation keys as a floating button, the bottom bar, or both. */
+export type NavStyle = "bar" | "float" | "both";
 
 const NAV_STYLE_KEY = "adbhub.navStyle";
 const POS_KEY = "adbhub.floatPos";
@@ -11,9 +13,22 @@ const TAB_W = 18;
 const TAB_H = 64;
 const MARGIN = 8;
 const DRAG_THRESHOLD = 8;
+/** Phone-sized layouts (the 860px breakpoint of styles.css). */
+const NARROW = "(max-width: 860px)";
+
+/** The stored choice; null until the user picked one. */
+export function storedNavStyle(): NavStyle | null {
+  const v = localStorage.getItem(NAV_STYLE_KEY);
+  return v === "bar" || v === "float" || v === "both" ? v : null;
+}
+
+/** The default: the floating button on phones and installed apps, the bar on a desktop. */
+export function defaultNavStyle(): NavStyle {
+  return window.matchMedia(NARROW).matches || isStandalone() ? "float" : "bar";
+}
 
 export function loadNavStyle(): NavStyle {
-  return localStorage.getItem(NAV_STYLE_KEY) === "bar" ? "bar" : "float";
+  return storedNavStyle() ?? defaultNavStyle();
 }
 
 const navListeners = new Set<() => void>();
@@ -29,7 +44,12 @@ export function useNavStyle(): NavStyle {
   useEffect(() => {
     const l = () => setStyle(loadNavStyle());
     navListeners.add(l);
-    return () => void navListeners.delete(l);
+    const m = window.matchMedia(NARROW);
+    m.addEventListener("change", l);
+    return () => {
+      navListeners.delete(l);
+      m.removeEventListener("change", l);
+    };
   }, []);
   return style;
 }
@@ -40,9 +60,9 @@ interface Pos {
   y: number;
 }
 
-function loadPos(): Pos {
+function loadPos(key: string): Pos {
   try {
-    const p = JSON.parse(localStorage.getItem(POS_KEY) ?? "");
+    const p = JSON.parse(localStorage.getItem(key) ?? "");
     if (typeof p?.x === "number" && typeof p?.y === "number") return p;
   } catch {
     // fall through to the default
@@ -61,15 +81,15 @@ function clamp(v: number, lo: number, hi: number) {
  */
 export function FloatingNav({
   children,
-  plain = false,
   title = "Navigation (drag to move)",
+  posKey = POS_KEY,
 }: {
   children: ComponentChildren;
-  /** A flat list of actions (the dashboard's) instead of the stream's keys plus settings. */
-  plain?: boolean;
   title?: string;
+  /** localStorage key of the remembered position: one per context. */
+  posKey?: string;
 }) {
-  const [pos, setPos] = useState<Pos>(loadPos);
+  const [pos, setPos] = useState<Pos>(() => loadPos(posKey));
   const [open, setOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [, setViewport] = useState(0);
@@ -94,7 +114,9 @@ export function FloatingNav({
   const vh = window.innerHeight;
   const onRight = pos.x >= 0.5;
   // Centre of the handle, vertically.
-  const cy = clamp(pos.y * vh, TAB_H / 2 + MARGIN, vh - TAB_H / 2 - MARGIN);
+  // The phone tab bar sits below the page: stay above it.
+  const tabBar = document.querySelector<HTMLElement>(".mobile-tabbar")?.offsetHeight ?? 0;
+  const cy = clamp(pos.y * vh, TAB_H / 2 + MARGIN, vh - tabBar - TAB_H / 2 - MARGIN);
   const docked = !dragging && (pos.x === 0 || pos.x === 1);
 
   // Keep the opened panel inside the viewport near the top or bottom.
@@ -106,8 +128,9 @@ export function FloatingNav({
     const h = panelRef.current?.offsetHeight ?? 0;
     const top = cy - h / 2;
     const bottom = cy + h / 2;
-    setShift(top < MARGIN ? MARGIN - top : bottom > vh - MARGIN ? vh - MARGIN - bottom : 0);
-  }, [open, cy, vh]);
+    const limit = vh - tabBar - MARGIN;
+    setShift(top < MARGIN ? MARGIN - top : bottom > limit ? limit - bottom : 0);
+  }, [open, cy, vh, tabBar]);
 
   const onPointerDown = (e: PointerEvent) => {
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -135,7 +158,7 @@ export function FloatingNav({
     }
     setPos((p) => {
       const snapped = { x: p.x < 0.5 ? 0 : 1, y: p.y };
-      localStorage.setItem(POS_KEY, JSON.stringify(snapped));
+      localStorage.setItem(posKey, JSON.stringify(snapped));
       return snapped;
     });
   };
@@ -159,7 +182,7 @@ export function FloatingNav({
       {open && (
         <div
           ref={panelRef}
-          class={`float-nav-panel ${onRight ? "from-right" : "from-left"}${plain ? " plain" : ""}`}
+          class={`float-nav-panel ${onRight ? "from-right" : "from-left"}`}
           style={{ top: `${cy + shift}px` }}
           onClick={() => setOpen(false)}
         >
