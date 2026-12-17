@@ -907,8 +907,12 @@ mod tests {
             assert!(subs.iter().any(|s| s == want), "{want} in {subs:?}");
         }
         let flags = complete(&["adbhub", "declaroid", "apply", "--"]);
-        for want in ["--enforce", "--yes"] {
+        for want in ["--enforce", "--yes", "--only", "--packages"] {
             assert!(flags.iter().any(|s| s == want), "{want} in {flags:?}");
+        }
+        let parts = complete(&["adbhub", "declaroid", "apply", "--only", ""]);
+        for want in ["install", "update", "remove", "enforce"] {
+            assert!(parts.iter().any(|s| s == want), "{want} in {parts:?}");
         }
     }
 

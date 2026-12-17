@@ -10,9 +10,10 @@ use tokio::sync::{OnceCell, mpsc};
 
 mod cmd;
 mod events;
+pub mod icons;
 mod split;
 
-pub use cmd::{apply_command, diff_command};
+pub use cmd::{ApplyArgs, apply_command, diff_command};
 pub use events::{DeclaroidEvent, Plan, parse_event_line};
 use split::LineSplitter;
 pub use split::{FINAL_PREFIX, PROGRESS_PREFIX};
@@ -26,10 +27,17 @@ pub enum DeclaroidAction {
     /// `enforce_only`: the exact packages the user confirmed for removal. Empty
     /// means remove nothing (`--no-enforce`, which also overrides a config's
     /// `enforce: true`); there is deliberately no "remove everything" variant.
+    /// `only` runs just those parts (see [`APPLY_PARTS`]) and `packages`
+    /// restricts them to a subset of the plan.
     Apply {
         enforce_only: Vec<String>,
+        only: Vec<String>,
+        packages: Vec<String>,
     },
 }
+
+/// The parts of an apply the hub lets a client run on their own.
+pub const APPLY_PARTS: [&str; 4] = ["install", "update", "remove", "enforce"];
 
 /// `declaroid --help`, read once per process.
 async fn help_text(bin: &str) -> &'static str {
@@ -55,10 +63,16 @@ pub async fn supports_json(bin: &str) -> bool {
     supports_flag(bin, "--json").await
 }
 
-/// Whether `apply` can enforce exactly a confirmed list (`--enforce-only`) and
-/// skip a config's own `enforce: true` (`--no-enforce`).
+/// Whether `apply` can enforce exactly a confirmed list (`--enforce-only`),
+/// skip a config's own `enforce: true` (`--no-enforce`) and run one part
+/// (`--only`, `--packages`).
 pub async fn supports_safe_enforce(bin: &str) -> bool {
-    supports_flag(bin, "--enforce-only").await && supports_flag(bin, "--no-enforce").await
+    for flag in ["--enforce-only", "--no-enforce", "--only", "--packages"] {
+        if !supports_flag(bin, flag).await {
+            return false;
+        }
+    }
+    true
 }
 
 /// Package ids that must never be an enforce candidate: adbhub's own helper app.
@@ -129,12 +143,22 @@ pub fn spawn_declaroid(
         DeclaroidAction::Modules => {
             cmd.arg("modules");
         }
-        DeclaroidAction::Apply { enforce_only } => {
+        DeclaroidAction::Apply {
+            enforce_only,
+            only,
+            packages,
+        } => {
             cmd.arg("apply").arg("--yes");
-            if enforce_only.is_empty() {
-                cmd.arg("--no-enforce");
-            } else {
+            if !only.is_empty() {
+                cmd.arg("--only").arg(only.join(","));
+            }
+            if !packages.is_empty() {
+                cmd.arg("--packages").arg(packages.join(","));
+            }
+            if !enforce_only.is_empty() {
                 cmd.arg("--enforce-only").arg(enforce_only.join(","));
+            } else if only.is_empty() {
+                cmd.arg("--no-enforce");
             }
         }
     }

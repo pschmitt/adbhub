@@ -619,6 +619,15 @@ fn what_of(key: Option<String>, app: Option<String>, channel: Option<String>) ->
     }
 }
 
+/// A part of `declaroid apply` that can run on its own.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ApplyPart {
+    Install,
+    Update,
+    Remove,
+    Enforce,
+}
+
 #[derive(Subcommand)]
 enum DeclaroidSubcommand {
     /// Show declaroid drift for a device.
@@ -634,6 +643,14 @@ enum DeclaroidSubcommand {
         /// first and needs a confirmation.
         #[arg(long)]
         enforce: bool,
+        /// Run just these parts: install, update, remove (the apps the config
+        /// marks for removal) and enforce (the apps outside the config, listed
+        /// and confirmed first).
+        #[arg(long, value_delimiter = ',', value_enum)]
+        only: Vec<ApplyPart>,
+        /// Restrict to these packages (a subset of the plan).
+        #[arg(long, value_delimiter = ',')]
+        packages: Vec<String>,
         /// Do not ask before `--enforce` removes apps.
         #[arg(short, long)]
         yes: bool,
@@ -881,10 +898,26 @@ async fn run() -> Result<()> {
                 DeclaroidSubcommand::Apply {
                     device,
                     enforce,
+                    only,
+                    packages,
                     yes,
                 } => {
                     let device = pick(&client, device, cli.strict, &tools).await?;
-                    declaroid::apply_command(&client, &device, enforce, yes).await
+                    let args = declaroid::ApplyArgs {
+                        enforce,
+                        only: only
+                            .into_iter()
+                            .map(|p| {
+                                clap::ValueEnum::to_possible_value(&p)
+                                    .unwrap()
+                                    .get_name()
+                                    .to_owned()
+                            })
+                            .collect(),
+                        packages,
+                        yes,
+                    };
+                    declaroid::apply_command(&client, &device, args).await
                 }
             }
         }

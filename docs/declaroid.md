@@ -32,6 +32,12 @@ override.
   enforced by this path. The API has no "enforce everything" switch
   (`?enforce=true` is rejected). It needs a declaroid with `--enforce-only` and
   `--no-enforce`; older builds get a 409.
+- **Parts of an apply**: the body of `POST .../declaroid/apply` also takes
+  `only` (any of `install`, `update`, `remove`, `enforce`) and `packages`, which
+  become declaroid's `--only` and `--packages`. The web UI's section buttons
+  ("Install (N)", "Remove (N)", ...) use them with the rows that are ticked;
+  `enforce` needs `enforce_only`, the confirmed packages. The CLI has the same:
+  `adbhub declaroid apply --only install --packages a.b,c.d`.
 - **No config for a device**: when declaroid reports the
   `no_config_for_device` error event, the panel shows a calm "No declaroid
   config for <device>" note with a hint (add a `devices/<name>.yaml` leaf whose

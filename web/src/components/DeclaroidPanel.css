@@ -47,17 +47,70 @@
   display: inline-flex;
 }
 
-.dp-split-main {
-  border-top-right-radius: 0;
-  border-bottom-right-radius: 0;
+/* One control: the border and radius live on the box, the halves have none. */
+.dp-split-box {
+  display: inline-flex;
+  align-items: stretch;
+  overflow: hidden;
+  border: 1px solid rgba(52, 211, 153, 0.4);
+  border-radius: var(--radius-sm);
+  background: var(--live-soft);
+  transition: opacity 0.12s ease;
+}
+
+.dp-split-box.dp-off {
+  opacity: 0.5;
+}
+
+.dp-half {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--live);
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 500;
+  padding: 6px 12px;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.dp-half:hover:not(:disabled) {
+  background: rgba(52, 211, 153, 0.22);
+}
+
+.dp-half:active:not(:disabled) {
+  background: rgba(52, 211, 153, 0.3);
+}
+
+.dp-half:disabled {
+  cursor: default;
+}
+
+.dp-half:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .dp-split-caret {
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
-  border-left: 1px solid rgba(255, 255, 255, 0.28);
-  padding-left: 8px;
-  padding-right: 8px;
+  position: relative;
+  width: 30px;
+  padding: 0;
+}
+
+.dp-split-caret::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 1px;
+  background: rgba(52, 211, 153, 0.4);
 }
 
 .dp-split-menu {
@@ -151,13 +204,13 @@
   }
 }
 
-.dp-danger-btn {
-  color: var(--danger);
+.btn.dp-danger-btn {
+  color: var(--danger, #dc2626);
   border-color: rgba(248, 113, 113, 0.4);
   background: rgba(248, 113, 113, 0.1);
 }
 
-.dp-danger-btn:hover:not(:disabled) {
+.btn.dp-danger-btn:hover:not(:disabled) {
   background: rgba(248, 113, 113, 0.2);
 }
 
@@ -626,12 +679,13 @@
     flex: 1;
   }
 
-  .dp-actions .dp-split {
+  .dp-actions .dp-split,
+  .dp-actions .dp-split-box {
     flex: 1;
   }
 
-  .dp-actions .dp-split .dp-split-caret {
-    flex: none;
+  .dp-actions .dp-split-main {
+    flex: 1;
   }
 }
 
@@ -654,4 +708,36 @@
 
 .dp-chips.dp-hide {
   display: none;
+}
+
+.dp-chip-enf {
+  color: #fbbf24;
+  font-weight: 600;
+  margin-left: 2px;
+}
+
+.dp-sec-btn {
+  margin-left: 8px;
+  padding: 2px 10px;
+  font-size: 0.78rem;
+}
+
+.dp-pick {
+  flex: none;
+  margin: 0 2px 0 0;
+}
+
+.dp-row.dp-done {
+  opacity: 0.45;
+  transition: opacity 0.4s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dp-row.dp-done {
+    transition: none;
+  }
+}
+
+.dp-count + .dp-sec-btn {
+  margin-left: auto;
 }

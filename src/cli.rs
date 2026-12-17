@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::adb::DeviceView;
@@ -28,6 +28,14 @@ pub fn default_url() -> String {
 #[derive(Debug, Clone, Deserialize)]
 pub struct NodeInfo {
     pub adb_addr: String,
+}
+
+/// Body of `POST .../declaroid/apply`.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ApplyRequest {
+    pub enforce_only: Vec<String>,
+    pub only: Vec<String>,
+    pub packages: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -604,17 +612,12 @@ impl HubClient {
         self.print_declaroid_stream(resp).await
     }
 
-    /// Applies the config. Apps not in the config are removed only when listed
-    /// in `enforce_only`; empty removes nothing.
-    pub async fn declaroid_apply(&self, device: &str, enforce_only: &[String]) -> Result<()> {
+    /// Applies the config (or the parts in `req`). Apps not in the config are
+    /// removed only when listed in `req.enforce_only`.
+    pub async fn declaroid_apply(&self, device: &str, req: &ApplyRequest) -> Result<()> {
         self.require_http()?;
         let url = format!("{}/api/devices/{device}/declaroid/apply", self.base);
-        let resp = self
-            .http
-            .post(&url)
-            .json(&serde_json::json!({ "enforce_only": enforce_only }))
-            .send()
-            .await?;
+        let resp = self.http.post(&url).json(req).send().await?;
         let status = resp.status();
         if !status.is_success() {
             let bytes = resp.bytes().await?;

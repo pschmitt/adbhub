@@ -315,6 +315,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/api/devices/{id}/declaroid/apply", post(declaroid_apply))
         .route("/api/devices/{id}/declaroid/plan", get(declaroid_plan))
+        .route(
+            "/api/devices/{id}/declaroid/icon/{file}",
+            get(declaroid_icon),
+        )
+        .route("/api/devices/{id}/declaroid/meta", get(declaroid_meta))
         .merge(settings::routes())
         .merge(notifications::routes())
         .merge(scan::routes())
@@ -1295,6 +1300,13 @@ struct DeclaroidApplyBody {
     /// Empty or absent: apply installs/updates only and removes nothing.
     #[serde(default)]
     enforce_only: Vec<String>,
+    /// Run just these parts (`install`, `update`, `remove`, `enforce`); absent:
+    /// the whole apply. `enforce` needs `enforce_only`.
+    #[serde(default)]
+    only: Vec<String>,
+    /// Restrict the run to these packages (a subset of the plan).
+    #[serde(default)]
+    packages: Vec<String>,
 }
 
 /// POST /api/devices/{id}/declaroid/apply: apply the config. Apps that are not
@@ -1314,20 +1326,30 @@ async fn declaroid_apply(
             "enforce=true is not supported: send the confirmed packages as enforce_only".into(),
         );
     }
-    let mut enforce_only = body.map(|b| b.0.enforce_only).unwrap_or_default();
-    enforce_only.sort();
-    enforce_only.dedup();
-    if let Some(p) = enforce_only
-        .iter()
-        .find(|p| !crate::declaroid::valid_package_id(p))
-    {
-        return bad(format!("invalid package id: {p}"));
+    let body = body.map(|b| b.0).unwrap_or_default();
+    let mut enforce_only = body.enforce_only;
+    let mut packages = body.packages;
+    let mut only = body.only;
+    for list in [&mut enforce_only, &mut packages] {
+        list.sort();
+        list.dedup();
+        if let Some(p) = list.iter().find(|p| !crate::declaroid::valid_package_id(p)) {
+            return bad(format!("invalid package id: {p}"));
+        }
+        if let Some(p) = list.iter().find(|p| crate::declaroid::is_protected_pkg(p)) {
+            return bad(format!("{p} is adbhub's own helper and is never touched"));
+        }
     }
-    if let Some(p) = enforce_only
+    only.sort();
+    only.dedup();
+    if let Some(k) = only
         .iter()
-        .find(|p| crate::declaroid::is_protected_pkg(p))
+        .find(|k| !crate::declaroid::APPLY_PARTS.contains(&k.as_str()))
     {
-        return bad(format!("{p} is adbhub's own helper and is never removed"));
+        return bad(format!("unknown part: {k}"));
+    }
+    if only.iter().any(|k| k == "enforce") && enforce_only.is_empty() {
+        return bad("the enforce part needs enforce_only: the packages to remove".into());
     }
     if !crate::declaroid::supports_safe_enforce(&state.config.declaroid_bin).await {
         return (
@@ -1339,10 +1361,77 @@ async fn declaroid_apply(
     run_declaroid_sse(
         state,
         id,
-        DeclaroidAction::Apply { enforce_only },
+        DeclaroidAction::Apply {
+            enforce_only,
+            only,
+            packages,
+        },
         q.json.unwrap_or(false),
     )
     .await
+}
+
+#[derive(Deserialize, Default)]
+struct DeclaroidIconQuery {
+    /// The store of the plan row (`gplay`, `fdroid`, ...): where to look when
+    /// the app is not in the APK bundle.
+    source: Option<String>,
+}
+
+/// GET /api/devices/{id}/declaroid/icon/{pkg}.png: the icon of an app that is
+/// in a plan but maybe not on the device: from the APK bundle, else the store.
+/// 404 when there is none (the UI keeps its letter placeholder).
+async fn declaroid_icon(
+    Path((_id, file)): Path<(String, String)>,
+    Query(q): Query<DeclaroidIconQuery>,
+) -> Response {
+    let pkg = file.strip_suffix(".png").unwrap_or(&file);
+    if !crate::declaroid::valid_package_id(pkg) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match crate::declaroid::icons::global()
+        .icon(pkg, q.source.as_deref().unwrap_or_default())
+        .await
+    {
+        Some(png) => (
+            [
+                (header::CONTENT_TYPE, "image/png"),
+                (header::CACHE_CONTROL, "private, max-age=86400"),
+            ],
+            png,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct DeclaroidMetaQuery {
+    /// Comma-separated package ids.
+    pkgs: Option<String>,
+}
+
+/// GET /api/devices/{id}/declaroid/meta?pkgs=a,b: the labels of apps that the
+/// APK bundle knows, `{pkg: {label, icon}}`. Only the bundle is read (no
+/// network); apps it does not hold are left out.
+async fn declaroid_meta(Path(_id): Path<String>, Query(q): Query<DeclaroidMetaQuery>) -> Response {
+    let mut out = serde_json::Map::new();
+    for pkg in q
+        .pkgs
+        .as_deref()
+        .unwrap_or_default()
+        .split(',')
+        .filter(|p| crate::declaroid::valid_package_id(p))
+        .take(300)
+    {
+        if let Some(app) = crate::declaroid::icons::global().bundle_app(pkg).await {
+            out.insert(
+                pkg.to_owned(),
+                json!({ "label": app.label, "icon": app.icon.is_some() }),
+            );
+        }
+    }
+    Json(serde_json::Value::Object(out)).into_response()
 }
 
 /// Serial, config path and (for a device on a cluster peer) the adb socket declaroid must use.

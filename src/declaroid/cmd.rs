@@ -7,7 +7,7 @@ use std::io::IsTerminal;
 use anyhow::Result;
 
 use super::{DeclaroidEvent, Plan};
-use crate::cli::HubClient;
+use crate::cli::{ApplyRequest, HubClient};
 use crate::connect::parse_yes;
 
 /// Text of one plan: the changes apply makes, then the enforce set.
@@ -89,14 +89,27 @@ async fn confirm(question: &str) -> Result<bool> {
     Ok(parse_yes(&line))
 }
 
-pub async fn apply_command(
-    client: &HubClient,
-    device: &str,
-    enforce: bool,
-    yes: bool,
-) -> Result<()> {
-    if !enforce {
-        return client.declaroid_apply(device, &[]).await;
+/// What `adbhub declaroid apply` was asked to do.
+#[derive(Debug, Clone, Default)]
+pub struct ApplyArgs {
+    /// Also remove the apps that are not in the config (listed first, confirmed).
+    pub enforce: bool,
+    /// Run just these parts (`install`, `update`, `remove`, `enforce`).
+    pub only: Vec<String>,
+    /// Restrict to these packages.
+    pub packages: Vec<String>,
+    pub yes: bool,
+}
+
+pub async fn apply_command(client: &HubClient, device: &str, args: ApplyArgs) -> Result<()> {
+    let wants_enforce = args.enforce || args.only.iter().any(|k| k == "enforce");
+    let mut req = ApplyRequest {
+        enforce_only: Vec::new(),
+        only: args.only.clone(),
+        packages: args.packages.clone(),
+    };
+    if !wants_enforce {
+        return client.declaroid_apply(device, &req).await;
     }
     let plan = client.declaroid_plan(device).await?;
     anyhow::ensure!(!plan.no_config, "{NO_CONFIG_TEXT}");
@@ -104,10 +117,16 @@ pub async fn apply_command(
         plan.supported && plan.ok,
         "cannot preview what --enforce would remove (declaroid without --json, or the plan failed)"
     );
-    let candidates = plan.enforce_candidates();
+    let candidates = pick_candidates(plan.enforce_candidates(), &args.packages);
     if candidates.is_empty() {
-        println!("Nothing to enforce: every app on the device is in the config.");
-        return client.declaroid_apply(device, &[]).await;
+        println!("Nothing to enforce: no app outside the config matches.");
+        if args.only.iter().any(|k| k == "enforce") {
+            req.only.retain(|k| k != "enforce");
+            if req.only.is_empty() {
+                return Ok(());
+            }
+        }
+        return client.declaroid_apply(device, &req).await;
     }
     println!(
         "Apply with enforce removes {} app(s) not in the config:",
@@ -116,11 +135,21 @@ pub async fn apply_command(
     for (pkg, label) in &candidates {
         println!("  {label}  {pkg}");
     }
-    if !yes && !confirm(&format!("Uninstall these {} app(s)?", candidates.len())).await? {
+    if !args.yes && !confirm(&format!("Uninstall these {} app(s)?", candidates.len())).await? {
         anyhow::bail!("not confirmed, nothing was changed");
     }
-    let only: Vec<String> = candidates.into_iter().map(|(pkg, _)| pkg).collect();
-    client.declaroid_apply(device, &only).await
+    req.enforce_only = candidates.into_iter().map(|(pkg, _)| pkg).collect();
+    client.declaroid_apply(device, &req).await
+}
+
+/// The enforce candidates, narrowed to `packages` when given.
+fn pick_candidates(all: Vec<(String, String)>, packages: &[String]) -> Vec<(String, String)> {
+    if packages.is_empty() {
+        return all;
+    }
+    all.into_iter()
+        .filter(|(pkg, _)| packages.contains(pkg))
+        .collect()
 }
 
 #[cfg(test)]
@@ -145,6 +174,19 @@ mod tests {
         assert!(text.contains("  X  com.x"), "{text}");
         assert!(!text.contains("adbhub.helper"), "{text}");
         assert!(text.contains("Unchanged: 1"), "{text}");
+    }
+
+    #[test]
+    fn candidates_are_narrowed_to_the_packages() {
+        let all = vec![
+            ("com.a".to_owned(), "A".to_owned()),
+            ("com.b".to_owned(), "B".to_owned()),
+        ];
+        assert_eq!(pick_candidates(all.clone(), &[]).len(), 2);
+        assert_eq!(
+            pick_candidates(all, &["com.b".to_owned(), "com.zz".to_owned()]),
+            vec![("com.b".to_owned(), "B".to_owned())]
+        );
     }
 
     #[test]
