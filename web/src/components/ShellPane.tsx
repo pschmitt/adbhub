@@ -159,24 +159,10 @@ export function ShellPane({ deviceId }: Props) {
   const selection = menu ? (termRef.current?.getSelection() ?? "") : "";
 
   return (
-    <div class="declaroid-wrap">
-      <div class="declaroid-bar">
+    <div class="shell-wrap">
+      <div class="shell-status">
         <span class={connected ? "status-dot online" : "status-dot"} />
-        <span class="apps-count" style={{ marginLeft: 0 }}>
-          {connected ? "Connected" : "Disconnected"}
-        </span>
-        <button class="btn" onClick={() => send("\x03")}>
-          Ctrl+C
-        </button>
-        <button
-          class="btn"
-          onClick={() => {
-            termRef.current?.clear();
-            termRef.current?.focus();
-          }}
-        >
-          Clear
-        </button>
+        {connected ? "Connected" : "Disconnected"}
       </div>
       <div class="term-host" ref={hostRef} onContextMenu={onContextMenu} />
       {menu &&

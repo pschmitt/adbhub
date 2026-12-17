@@ -1173,21 +1173,25 @@ a.menu-item {
 }
 
 /* Declaroid pane */
-.declaroid-wrap {
+.shell-wrap {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
   height: 100%;
   padding: 16px 20px;
-  gap: 12px;
+  gap: 10px;
 }
 
-.declaroid-bar {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
+/* One quiet line: the dot and the connection state. Interrupt, clear and the
+   other control keys are in the terminal's context menu. */
+.shell-status {
+  display: inline-flex;
   align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-size: 0.8rem;
+  color: var(--muted);
 }
 
 .term-box {
