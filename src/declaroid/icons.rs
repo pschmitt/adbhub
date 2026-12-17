@@ -21,7 +21,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime};
 
 use image::{DynamicImage, ImageFormat};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::apk::manifest::{ICON_EDGE, inspect};
 
@@ -49,6 +49,23 @@ struct BundleState {
 pub struct BundleApp {
     pub label: Option<String>,
     pub icon: Option<Vec<u8>>,
+}
+
+/// One APK file of an app in the bundle.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleFile {
+    pub path: String,
+    pub name: String,
+    pub bytes: u64,
+}
+
+/// What the bundle holds of one app: its files and what the base APK says.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleDetail {
+    pub label: Option<String>,
+    pub version_name: Option<String>,
+    pub version_code: Option<u64>,
+    pub files: Vec<BundleFile>,
 }
 
 pub fn global() -> &'static Icons {
@@ -129,6 +146,17 @@ impl Icons {
         app
     }
 
+    /// The APK files of `pkg` in the bundle (their Nix store paths) and the
+    /// version the base APK declares; `None` when the app is not in it.
+    pub async fn bundle_detail(&self, pkg: &str) -> Option<BundleDetail> {
+        let dir = self.bundle_dir().await?;
+        let pkg = pkg.to_owned();
+        tokio::task::spawn_blocking(move || read_bundle_detail(&dir, &pkg))
+            .await
+            .ok()
+            .flatten()
+    }
+
     /// The icon of `pkg` for a row of `source`: the bundle first, then the store.
     pub async fn icon(&self, pkg: &str, source: &str) -> Option<Vec<u8>> {
         if let Some(png) = self.bundle_app(pkg).await.and_then(|a| a.icon) {
@@ -183,7 +211,13 @@ impl Icons {
             "fdroid" => "https://f-droid.org/repo",
             _ => "https://apt.izzysoft.de/fdroid/repo",
         };
-        let index = self.dir.join("net").join(format!("index-{source}.json"));
+        self.repo_icon_at(repo, source, pkg).await
+    }
+
+    /// The icon of `pkg` from the F-Droid repo at `repo` (index-v2); `cache`
+    /// names its cached index file.
+    async fn repo_icon_at(&self, repo: &str, cache: &str, pkg: &str) -> Option<Vec<u8>> {
+        let index = self.dir.join("net").join(format!("index-{cache}.json"));
         if !fresh(&index, INDEX_TTL) {
             let bytes = self.get_bytes(&format!("{repo}/index-v2.json")).await?;
             std::fs::create_dir_all(index.parent()?).ok()?;
@@ -198,6 +232,65 @@ impl Icons {
         .ok()??;
         to_icon_png(&self.get_bytes(&format!("{repo}{path}")).await?)
     }
+
+    /// The last resorts, from what the config says about the app: the icon in
+    /// its own F-Droid repo (a custom `fdroid_repo:`, or the repo of the locked
+    /// download URL), then the avatar of the GitHub owner. Cached like the
+    /// store icons.
+    pub async fn icon_from_hints(&self, pkg: &str, hints: &IconHints) -> Option<Vec<u8>> {
+        let net = self.dir.join("net");
+        let cached = net.join(format!("hint-{pkg}.png"));
+        if fresh(&cached, NET_TTL)
+            && let Ok(b) = std::fs::read(&cached)
+        {
+            return Some(b);
+        }
+        let mut png = None;
+        if let Some(repo) = hints.repo_url.as_deref() {
+            png = self.repo_icon_at(repo, &cache_key(repo), pkg).await;
+        }
+        if png.is_none()
+            && let Some(owner) = hints.github_owner()
+        {
+            png = self
+                .get_bytes(&format!("https://github.com/{owner}.png?size=128"))
+                .await
+                .and_then(|b| to_icon_png(&b));
+        }
+        let png = png?;
+        let _ = std::fs::create_dir_all(&net);
+        let _ = std::fs::write(&cached, &png);
+        Some(png)
+    }
+}
+
+/// What the config and lock say about where an app comes from, for the icon.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IconHints {
+    /// `owner/name` of the GitHub repo.
+    pub github_repo: Option<String>,
+    /// Base URL of the F-Droid repo (without `/index-v2.json`).
+    pub repo_url: Option<String>,
+}
+
+impl IconHints {
+    /// The GitHub owner, when it is a plausible login.
+    pub fn github_owner(&self) -> Option<&str> {
+        let owner = self.github_repo.as_deref()?.split('/').next()?;
+        (!owner.is_empty()
+            && owner
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.'))
+        .then_some(owner)
+    }
+}
+
+/// A file-name-safe key of a repo URL.
+fn cache_key(url: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut h);
+    format!("repo-{:016x}", h.finish())
 }
 
 fn fresh(path: &Path, ttl: Duration) -> bool {
@@ -313,6 +406,37 @@ fn read_bundle_app(dir: &Path, pkg: &str) -> Option<BundleApp> {
         }
     }
     Some(BundleApp { label, icon: None })
+}
+
+fn read_bundle_detail(dir: &Path, pkg: &str) -> Option<BundleDetail> {
+    let apks = bundle_apks(dir, pkg);
+    if apks.is_empty() {
+        return None;
+    }
+    let mut out = BundleDetail::default();
+    for apk in &apks {
+        out.files.push(BundleFile {
+            path: apk.to_string_lossy().into_owned(),
+            name: apk
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            bytes: std::fs::metadata(apk).map(|m| m.len()).unwrap_or(0),
+        });
+        let Ok(mut f) = std::fs::File::open(apk) else {
+            continue;
+        };
+        let Ok(found) = inspect(&mut f, false) else {
+            continue;
+        };
+        // A split carries no label or version of its own worth showing.
+        if found.info.split.is_none() && out.version_code.is_none() {
+            out.label = found.info.label.filter(|l| !l.is_empty());
+            out.version_name = found.info.version_name;
+            out.version_code = found.info.version_code;
+        }
+    }
+    Some(out)
 }
 
 /// The `og:image` URL of a Play store page.

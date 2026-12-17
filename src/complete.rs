@@ -406,6 +406,12 @@ pub fn package(current: &OsStr) -> Vec<CompletionCandidate> {
     catalog_candidates(current, "app")
 }
 
+/// Completer of the PACKAGE of `adbhub declaroid show DEVICE PACKAGE`: the
+/// device's apps (the ones declaroid manages are among them).
+pub fn declaroid_package(current: &OsStr) -> Vec<CompletionCandidate> {
+    catalog_candidates(current, "show")
+}
+
 /// The apps of the DEVICE named after `sub` on the command line, starting with `current`.
 fn catalog_candidates(current: &OsStr, sub: &str) -> Vec<CompletionCandidate> {
     let prefix = current.to_string_lossy().into_owned();
@@ -539,6 +545,25 @@ mod tests {
             "com.android.settings"
         );
         assert!(values("zzz").is_empty());
+    }
+
+    #[test]
+    fn the_device_of_declaroid_show_is_found_and_it_parses() {
+        use clap::Parser;
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            device_from_args(&a(&["adbhub", "declaroid", "show", "px5", ""]), "show").as_deref(),
+            Some("px5")
+        );
+        let cli =
+            crate::Cli::try_parse_from(["adbhub", "declaroid", "show", "px5", "a.b.c", "--json"])
+                .unwrap();
+        assert!(matches!(
+            cli.command,
+            crate::Commands::Declaroid {
+                action: crate::DeclaroidSubcommand::Show { json: true, .. }
+            }
+        ));
     }
 
     #[test]
@@ -903,9 +928,11 @@ mod tests {
                 .collect()
         };
         let subs = complete(&["adbhub", "declaroid", ""]);
-        for want in ["diff", "apply"] {
+        for want in ["diff", "apply", "show"] {
             assert!(subs.iter().any(|s| s == want), "{want} in {subs:?}");
         }
+        let flags = complete(&["adbhub", "declaroid", "show", "gk4", "pkg", "--"]);
+        assert!(flags.iter().any(|s| s == "--json"), "{flags:?}");
         let flags = complete(&["adbhub", "declaroid", "apply", "--"]);
         for want in ["--enforce", "--yes", "--only", "--packages"] {
             assert!(flags.iter().any(|s| s == want), "{want} in {flags:?}");

@@ -24,6 +24,7 @@ adbhub app <device> <package> launch|stop|uninstall|remove-user|disable|enable|c
 adbhub jobs [device] [--json]  # running and recent (ten minutes) app actions of the hub
 adbhub apk inspect FILE... [--json] [--icon FILE.png]  # read an APK or bundle locally
 adbhub declaroid diff <device>                    # drift, incl. the apps enforce would remove
+adbhub declaroid show <device> <package> [--json]  # config and lock facts of one package
 adbhub declaroid apply <device> [--enforce] [--only KINDS] [--packages P,..] [-y]  # apply (all or parts)
 adbhub tui                                    # interactive ratatui dashboard
 adbhub connect <device>                       # put the device on this host's adb server, print its serial

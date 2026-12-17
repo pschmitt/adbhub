@@ -120,7 +120,7 @@ interface MenuProps {
   openAtRef?: { current: ((x: number, y: number, from: Element) => void) | null };
 }
 
-const ICONS: Record<string, string> = {
+export const ICONS: Record<string, string> = {
   open: "M5 3l14 9-14 9V3z",
   info: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 16v-4M12 8h.01",
   pwa: "M12 3v12M7 10l5 5 5-5M5 21h14",
@@ -133,6 +133,14 @@ const ICONS: Record<string, string> = {
   uninstall: "M3 6h18M19 6l-1 14H6L5 6M10 11v6M14 11v6M9 6V4h6v2",
   userRemove: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM17 11h6",
   deselect: "M18 6 6 18M6 6l12 12",
+  install: "M12 3v12M7 10l5 5 5-5M5 21h14",
+  update: "M12 19V5M5 12l7-7 7 7",
+  copy: "M9 9h11v11H9zM5 15H4V4h11v1",
+  link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
+  more: "M5 12h.01M12 12h.01M19 12h.01",
+  apps: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
+  close: "M18 6 6 18M6 6l12 12",
+  play: "M7 4l13 8-13 8z",
 };
 
 /** The icon of each bulk action, the same as in the per-app menu. */
@@ -147,7 +155,7 @@ const BULK_ICONS: Partial<Record<AdminAction, keyof typeof ICONS>> = {
   launch: "launch",
 };
 
-function Icon({ name }: { name: keyof typeof ICONS }) {
+export function Icon({ name }: { name: keyof typeof ICONS }) {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <path d={ICONS[name]} />

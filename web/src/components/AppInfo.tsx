@@ -10,7 +10,7 @@ interface Permission {
   runtime: boolean;
 }
 
-interface Details {
+export interface Details {
   package: string;
   version_name: string | null;
   version_code: string | null;
@@ -49,7 +49,7 @@ const SVG = {
   "stroke-linejoin": "round",
 } as const;
 
-const INSTALLERS: Record<string, string> = {
+export const INSTALLERS: Record<string, string> = {
   "com.android.vending": "Google Play",
   "org.fdroid.fdroid": "F-Droid",
   "org.fdroid.basic": "F-Droid",

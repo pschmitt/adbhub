@@ -1,6 +1,5 @@
-import type { ComponentChildren, JSX } from "preact";
+import type { JSX } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { appIconUrl, iconGeneration, onIconGeneration } from "../appsLive";
 import { AnsiSpans } from "../AnsiText";
 import { type AnsiSpan, parseAnsi, stripAnsi } from "../ansi";
 import {
@@ -13,57 +12,60 @@ import {
   useDeclaroidJobs,
 } from "../declaroidJobs";
 import { appsBreakdown, enforceLabel, isProtectedPkg, planIsStale } from "../declaroidPlan";
-import { FDROID_PATH, GITHUB_PATH, GOOGLE_PLAY_PATH, NIXOS_PATH } from "../sourceIcons";
 import { collapseKey, collapsedText } from "../logCollapse";
+import { Icon } from "./AppAdmin";
+import { ConfirmList, type ConfirmRow, sourceName } from "./DeclaroidConfirm";
+import { AppDetailDialog, ModuleDetailDialog } from "./DeclaroidDetail";
+import {
+  AppIcon,
+  Badge,
+  type AppRow,
+  type GrantRow,
+  type ModuleRow,
+  SourceChip,
+  rowIconSrc,
+  useIconGeneration,
+} from "./declaroidShared";
 import "./DeclaroidPanel.css";
-
-/* ---- declaroid --json events (see declaroid docs/commands.md) ---- */
-
-interface AppRow {
-  package: string;
-  label: string;
-  source: string;
-  status: string; // installed | missing | disabled | unwanted | removed | extra
-  action: string; // install | update | remove | keep | extra
-  installed: boolean;
-  current: number | string | null;
-  wanted: number | string | null;
-  step?: "waiting" | "running" | "ok" | "error";
-}
-
-interface ModuleRow {
-  id: string;
-  name: string;
-  version: string;
-  enabled: boolean | null;
-  state: string; // installed | missing | extra
-}
-
-interface GrantRow {
-  package: string;
-  uid: number | null;
-  state: string;
-}
 
 type Phase = "idle" | "planning" | "applying";
 
 type Confirm = null | "apply" | "enforce";
 /** A part of an apply a section button runs on its own, on the ticked rows. */
-type Part = "install" | "remove" | "enforce";
+type Part = "install" | "update" | "remove" | "enforce";
 
-const PART_TEXT: Record<Part, { title: string; verb: string; danger: boolean; note: string }> = {
-  install: { title: "Install these apps?", verb: "Install", danger: false, note: "Only these are installed; nothing else changes." },
+const PART_TEXT: Record<Part, { title: string; verb: string; danger: boolean; note: string; icon: string; tail: string }> = {
+  install: {
+    title: "Install these apps?",
+    verb: "Install",
+    danger: false,
+    note: "Only these are installed; nothing else changes.",
+    icon: "install",
+    tail: "nothing else changes",
+  },
+  update: {
+    title: "Update these apps?",
+    verb: "Update",
+    danger: false,
+    note: "Only these are updated; nothing else changes.",
+    icon: "update",
+    tail: "nothing else changes",
+  },
   remove: {
     title: "Remove these apps?",
     verb: "Remove",
     danger: true,
     note: "The config marks them for removal. Nothing else changes. That cannot be undone.",
+    icon: "uninstall",
+    tail: "cannot be undone",
   },
   enforce: {
     title: "Remove apps that are not in the config?",
     verb: "Remove",
     danger: true,
     note: "They are not in the config. Nothing else changes. That cannot be undone.",
+    icon: "uninstall",
+    tail: "cannot be undone",
   },
 };
 
@@ -77,6 +79,8 @@ interface Props {
   deviceId: string;
   deviceLabel: string;
   online: boolean;
+  /** Show an app in the Apps tab. */
+  onOpenApps?: (pkg: string) => void;
 }
 
 const ICONS = {
@@ -111,16 +115,6 @@ const ICONS = {
     </>
   ),
 } as const;
-
-/** Re-renders when the hub read the device's app list, so icons are asked for again. */
-function useIconGeneration(deviceId: string): number {
-  const [gen, setGen] = useState(iconGeneration(deviceId));
-  useEffect(() => {
-    setGen(iconGeneration(deviceId));
-    return onIconGeneration(() => setGen(iconGeneration(deviceId)));
-  }, [deviceId]);
-  return gen;
-}
 
 function DpIcon({ name, size = 16 }: { name: keyof typeof ICONS; size?: number }): JSX.Element {
   return (
@@ -246,99 +240,8 @@ function toRow(ev: Ev): AppRow {
   };
 }
 
-function AppIcon({ src, label }: { src: string | null; label: string }): JSX.Element {
-  const [failed, setFailed] = useState(false);
-  // A new address (the hub read the list) gets another try.
-  useEffect(() => setFailed(false), [src]);
-  if (!src || failed) {
-    return (
-      <div class="dp-icon dp-icon-ph" aria-hidden="true">
-        {(label.trim()[0] ?? "?").toUpperCase()}
-      </div>
-    );
-  }
-  return <img class="dp-icon" src={src} alt="" loading="lazy" onError={() => setFailed(true)} />;
-}
-
-/* Monochrome in-house glyphs (24x24, currentColor) per declaroid store. */
-const brand = (d: string): JSX.Element => <path fill="currentColor" d={d} />;
-const outline = (children: JSX.Element): JSX.Element => (
-  <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    {children}
-  </g>
-);
-
-/* Brand glyphs are simple-icons (CC0, see sourceIcons.ts); the rest are in-house. */
-const SOURCE_INFO: Record<string, { name: string; short: string; paths: JSX.Element }> = {
-  gplay: { name: "Google Play", short: "Google Play", paths: brand(GOOGLE_PLAY_PATH) },
-  fdroid: { name: "F-Droid", short: "F-Droid", paths: brand(FDROID_PATH) },
-  fdroid_repo: { name: "F-Droid repository", short: "F-Droid repo", paths: brand(FDROID_PATH) },
-  izzyondroid: {
-    name: "IzzyOnDroid",
-    short: "IzzyOnDroid",
-    paths: outline(
-      <>
-        <path d="M5 11a7 7 0 0 1 14 0z" />
-        <path d="M8 5 6.5 3M16 5l1.5-2" />
-        <path d="M9 14h6M12 14v6M9 20h6" />
-      </>,
-    ),
-  },
-  github: { name: "GitHub", short: "GitHub", paths: brand(GITHUB_PATH) },
-  obtainium: {
-    name: "Obtainium",
-    short: "Obtainium",
-    paths: outline(
-      <>
-        <path d="M12 3v12M7 10l5 5 5-5" />
-        <path d="M5 20h14" />
-      </>,
-    ),
-  },
-  nix: { name: "Nix bundle", short: "Nix bundle", paths: brand(NIXOS_PATH) },
-  bundle: { name: "Nix bundle", short: "Nix bundle", paths: brand(NIXOS_PATH) },
-  url: {
-    name: "Direct URL",
-    short: "URL",
-    paths: outline(
-      <>
-        <path d="M10 14a4 4 0 0 0 5.700 0l3-3a4 4 0 0 0-5.700-5.700l-1 1" />
-        <path d="M14 10a4 4 0 0 0-5.700 0l-3 3a4 4 0 0 0 5.700 5.700l1-1" />
-      </>,
-    ),
-  },
-  local: {
-    name: "Local APK file",
-    short: "Local APK",
-    paths: outline(
-      <>
-        <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
-        <path d="M14 3v5h5" />
-      </>,
-    ),
-  },
-};
-
-function SourceChip({ source }: { source: string }): JSX.Element {
-  const info = SOURCE_INFO[source.toLowerCase()];
-  const name = info?.name ?? source;
-  return (
-    <span class="dp-src" title={name}>
-      {info && (
-        <svg class="dp-src-ico" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
-          {info.paths}
-        </svg>
-      )}
-      {info?.short ?? source}
-    </span>
-  );
-}
-
-function Badge({ kind, children }: { kind: string; children: ComponentChildren }): JSX.Element {
-  return <span class={`dp-badge dp-${kind}`}>{children}</span>;
-}
-
-function rowBadge(row: AppRow, step: AppRow["step"]): JSX.Element {
+/** The run status of a row (waiting, working, done, failed); what a row is shows in its section heading. */
+function rowBadge(step: AppRow["step"]): JSX.Element | null {
   if (step === "waiting") return <Badge kind="waiting">waiting</Badge>;
   if (step === "running") {
     return (
@@ -349,20 +252,7 @@ function rowBadge(row: AppRow, step: AppRow["step"]): JSX.Element {
   }
   if (step === "ok") return <Badge kind="install">done</Badge>;
   if (step === "error") return <Badge kind="remove">failed</Badge>;
-  switch (row.action) {
-    case "install":
-      return <Badge kind="install">install</Badge>;
-    case "update":
-      return <Badge kind="update">update</Badge>;
-    case "remove":
-      return <Badge kind="remove">remove</Badge>;
-    case "extra":
-      return <Badge kind="extra">not in config</Badge>;
-    case "kept":
-      return <Badge kind="keep">kept</Badge>;
-    default:
-      return <Badge kind="keep">{row.status === "disabled" ? "disabled" : "unchanged"}</Badge>;
-  }
+  return null;
 }
 
 function versionText(row: AppRow): string {
@@ -385,6 +275,7 @@ function AppLine({
   labels,
   checks,
   job,
+  onOpen,
 }: {
   row: AppRow;
   deviceId: string;
@@ -392,20 +283,14 @@ function AppLine({
   checks?: Checks;
   /** What the hub's run says about this package. */
   job?: JobStep;
+  onOpen: (key: string, opener: HTMLElement) => void;
 }): JSX.Element {
   // The step events of the open stream are the freshest; the hub's job covers
   // what the stream has not reached (waiting) and what a reopened panel missed.
   const step: AppRow["step"] =
     row.step ?? (job?.live && job.state !== "ok" ? job.state : job?.state === "error" ? "error" : undefined);
-  const dev = encodeURIComponent(deviceId);
   useIconGeneration(deviceId);
-  const pkg = encodeURIComponent(row.package);
-  // On the device: its own icon. Not there yet: the hub looks in the APK bundle,
-  // then the store; no icon leaves the letter placeholder.
-  const iconSrc =
-    row.installed || step === "ok"
-      ? appIconUrl(deviceId, row.package)
-      : `/api/devices/${dev}/declaroid/icon/${pkg}.png?source=${encodeURIComponent(row.source)}`;
+  const iconSrc = rowIconSrc(deviceId, row, step === "ok");
   const muted = (row.action === "keep" || row.action === "kept") && !step;
   // The config often names no label: the hub's catalog (installed) or the bundle's APK has one.
   const title = row.label !== row.package ? row.label : (labels[row.package] ?? row.label);
@@ -431,7 +316,14 @@ function AppLine({
         {step === "error" && <div class="dp-err">{job?.error || "failed, see the log"}</div>}
       </div>
       <div class="dp-ver">{versionText(row)}</div>
-      {rowBadge(row, step)}
+      {rowBadge(step)}
+      <button
+        type="button"
+        class="dp-open"
+        data-dp-open={row.package}
+        aria-label={`Details of ${title}`}
+        onClick={(e) => onOpen(row.package, e.currentTarget)}
+      />
     </li>
   );
 }
@@ -447,7 +339,8 @@ function Section(props: {
   /** Per-row checkboxes and the header button that acts on the ticked rows. */
   checks?: Checks;
   jobItems?: Map<string, JobStep>;
-  action?: { label: string; danger: boolean; disabled: boolean; count: number; run: () => void };
+  onOpen: (key: string, opener: HTMLElement) => void;
+  action?: { label: string; icon: string; danger: boolean; disabled: boolean; count: number; run: () => void };
 }): JSX.Element | null {
   if (props.rows.length === 0) return null;
   const act = props.action;
@@ -470,6 +363,7 @@ function Section(props: {
               act.run();
             }}
           >
+            <Icon name={act.icon as never} />
             {act.label} ({act.count})
           </button>
         )}
@@ -483,6 +377,7 @@ function Section(props: {
             labels={props.labels}
             checks={props.checks}
             job={props.jobItems?.get(r.package)}
+            onOpen={props.onOpen}
           />
         ))}
       </ul>
@@ -490,7 +385,7 @@ function Section(props: {
   );
 }
 
-export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.Element {
+export function DeclaroidPanel({ deviceId, deviceLabel, online, onOpenApps }: Props): JSX.Element {
   const [apps, setApps] = useState<Record<string, AppRow>>({});
   const [modules, setModules] = useState<Record<string, ModuleRow>>({});
   const [grants, setGrants] = useState<Record<string, GrantRow>>({});
@@ -504,6 +399,8 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
   const [textMode, setTextMode] = useState(false);
   const [planned, setPlanned] = useState(false);
   const [off, setOff] = useState<Record<string, boolean>>({});
+  /** The row, module or grant whose detail dialog is open; `opener` gets the focus back. */
+  const [detail, setDetail] = useState<{ kind: "app" | "module" | "grant"; key: string; opener: HTMLElement | null } | null>(null);
   const allJobs = useDeclaroidJobs();
   const attachedRef = useRef<string | null>(null);
   const collapseRef = useRef<{ key: string | null; line: LogLine | null; first: string; count: number }>({
@@ -891,13 +788,30 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
 
   /** Opens the confirmation of one section's action; removals need a fresh plan, like enforce. */
   const askPart = async (p: Part) => {
-    if (p !== "install" && planIsStale(plannedAt, Date.now())) {
+    if (p !== "install" && p !== "update" && planIsStale(plannedAt, Date.now())) {
       if (!(await refreshPlan())) return;
     }
     setPart(p);
   };
 
   const togglePick = (pkg: string) => setOff((o) => ({ ...o, [pkg]: !o[pkg] }));
+  const openDetail = (key: string, opener: HTMLElement) => setDetail({ kind: "app", key, opener });
+  const closeDetail = () => setDetail(null);
+
+  /** The device changed under a dialog action: show it at once, then confirm with a new plan. */
+  const deviceChanged = (key: string, action: string) => {
+    if (action === "uninstall") {
+      setApps((prev) => {
+        const r = prev[key];
+        if (!r) return prev;
+        if (r.action === "extra" || r.action === "kept" || r.action === "remove") return Object.fromEntries(Object.entries(prev).filter(([k]) => k !== key));
+        return { ...prev, [key]: { ...r, action: "install", status: "missing", installed: false, current: null } };
+      });
+    } else if (action === "disable" || action === "enable") {
+      setApps((prev) => (prev[key] ? { ...prev, [key]: { ...prev[key], status: action === "disable" ? "disabled" : "installed" } } : prev));
+    }
+    if (!runningJob(deviceId)) void refreshPlan(true, true);
+  };
 
   // Close the apply menu on an outside press or Escape.
   useEffect(() => {
@@ -1015,9 +929,36 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
   const picked = (rows: AppRow[]) => rows.filter((r) => !off[r.package]);
   const partRows: Record<Part, AppRow[]> = {
     install: picked(groups.install),
+    update: picked(groups.update),
     remove: picked(groups.remove),
     enforce: picked(groups.extra),
   };
+  /** Every row of a section's confirmation, ticked or not. */
+  const partAll: Record<Part, AppRow[]> = {
+    install: groups.install,
+    update: groups.update,
+    remove: groups.remove,
+    enforce: groups.extra,
+  };
+  /** The rows an Apply lists: what is pending, and with enforce the apps it would remove. */
+  const applyRows = [...groups.install, ...groups.update, ...groups.remove, ...(confirm === "enforce" ? groups.extra : [])];
+  const detailTitle = (key: string): string => {
+    const r = apps[key];
+    return !r ? key : r.label !== r.package ? r.label : (labels[r.package] ?? r.label);
+  };
+  const confirmRow = (r: AppRow, kind: Part): ConfirmRow => ({
+    package: r.package,
+    label: detailTitle(r.package),
+    iconSrc: rowIconSrc(deviceId, r),
+    side:
+      kind === "install"
+        ? sourceName(r.source)
+        : kind === "update"
+          ? versionText(r)
+          : r.current != null
+            ? `installed v${r.current}`
+            : "",
+  });
   const checks: Checks = { off, toggle: togglePick };
   const counts = {
     install: groups.install.length,
@@ -1167,41 +1108,56 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
                 kind="install"
                 rows={groups.install}
                 deviceId={deviceId}
+                onOpen={openDetail}
                 labels={labels}
                 open
                 checks={checks}
                 jobItems={jobItems}
-                action={{ label: "Install", danger: false, disabled: !canAct, count: partRows.install.length, run: () => void askPart("install") }}
+                action={{ label: "Install", icon: "install", danger: false, disabled: !canAct, count: partRows.install.length, run: () => void askPart("install") }}
               />
-              <Section title="To update" kind="update" rows={groups.update} deviceId={deviceId} labels={labels} open />
+              <Section
+                title="To update"
+                kind="update"
+                rows={groups.update}
+                deviceId={deviceId}
+                onOpen={openDetail}
+                labels={labels}
+                open
+                checks={checks}
+                jobItems={jobItems}
+                action={{ label: "Update", icon: "update", danger: false, disabled: !canAct, count: partRows.update.length, run: () => void askPart("update") }}
+              />
               <Section
                 title="To remove"
                 kind="remove"
                 rows={groups.remove}
                 deviceId={deviceId}
+                onOpen={openDetail}
                 labels={labels}
                 open
                 checks={checks}
                 jobItems={jobItems}
-                action={{ label: "Remove", danger: true, disabled: !canAct, count: partRows.remove.length, run: () => void askPart("remove") }}
+                action={{ label: "Remove", icon: "uninstall", danger: true, disabled: !canAct, count: partRows.remove.length, run: () => void askPart("remove") }}
               />
               <Section
                 title="Not in config"
                 kind="extra"
                 rows={groups.extra}
                 deviceId={deviceId}
+                onOpen={openDetail}
                 labels={labels}
                 open
                 hint="removed only with enforce"
                 checks={checks}
                 jobItems={jobItems}
-                action={{ label: "Remove", danger: true, disabled: !canAct, count: partRows.enforce.length, run: () => void askPart("enforce") }}
+                action={{ label: "Remove", icon: "uninstall", danger: true, disabled: !canAct, count: partRows.enforce.length, run: () => void askPart("enforce") }}
               />
               <Section
                 title="Unchanged"
                 kind="keep"
                 rows={groups.keep}
                 deviceId={deviceId}
+                onOpen={openDetail}
                 labels={labels}
                 open={pending === 0 && groups.total < 12}
               />
@@ -1210,6 +1166,7 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
                 kind="keep"
                 rows={groups.kept}
                 deviceId={deviceId}
+                onOpen={openDetail}
                 labels={labels}
                 hint="keep: in the config, never touched"
               />
@@ -1226,6 +1183,13 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
             <ul class="dp-list">
               {moduleRows.map((m) => (
                 <li key={m.id} class={`dp-row${m.state === "installed" ? " dp-muted" : ""}`}>
+                  <button
+                    type="button"
+                    class="dp-open"
+                    data-dp-open={`module:${m.id}`}
+                    aria-label={`Details of ${m.name}`}
+                    onClick={(e) => setDetail({ kind: "module", key: m.id, opener: e.currentTarget })}
+                  />
                   <div class="dp-icon dp-icon-ph" aria-hidden="true">
                     M
                   </div>
@@ -1258,6 +1222,13 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
             <ul class="dp-list">
               {grantRows.map((g) => (
                 <li key={g.package} class={`dp-row${g.state === "granted" ? " dp-muted" : ""}`}>
+                  <button
+                    type="button"
+                    class="dp-open"
+                    data-dp-open={`grant:${g.package}`}
+                    aria-label={`Details of the root grant of ${g.package}`}
+                    onClick={(e) => setDetail({ kind: "grant", key: g.package, opener: e.currentTarget })}
+                  />
                   <div class="dp-icon dp-icon-ph" aria-hidden="true">
                     #
                   </div>
@@ -1300,87 +1271,118 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
       </details>
 
       {part && (
-        <div class="modal-backdrop" onClick={(e) => e.target === e.currentTarget && setPart(null)}>
-          <div class="modal-card" role="dialog" aria-modal="true">
-            <div class="modal-header">
-              <h2>{PART_TEXT[part].title}</h2>
-            </div>
-            <div class="modal-msg">
-              {PART_TEXT[part].verb} <b>{partRows[part].length}</b> app{partRows[part].length === 1 ? "" : "s"} on{" "}
-              <b>{deviceLabel}</b>. {PART_TEXT[part].note}
-              <ul class="dp-enforce-list">
-                {partRows[part].map((r) => (
-                  <li key={r.package}>
-                    <span class="dp-enforce-name">{labels[r.package] ?? r.label}</span>
-                    <span class="dp-pkg">{r.package}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-            <div class="dp-dialog-actions">
-              <button class="btn" autoFocus onClick={() => setPart(null)}>
-                Cancel
-              </button>
-              <button
-                class={PART_TEXT[part].danger ? "btn dp-danger-btn" : "btn primary"}
-                disabled={busy || partRows[part].length === 0}
-                onClick={() => {
-                  const pkgs = partRows[part].map((r) => r.package);
-                  if (part === "enforce") void applyBody({ only: ["enforce"], enforce_only: pkgs }, pkgs);
-                  else void applyBody({ only: [part], packages: pkgs }, part === "remove" ? pkgs : []);
-                }}
-              >
-                {PART_TEXT[part].verb} {partRows[part].length}
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmList
+          deviceId={deviceId}
+          deviceLabel={deviceLabel}
+          title={PART_TEXT[part].title}
+          icon={PART_TEXT[part].icon}
+          verb={PART_TEXT[part].verb}
+          danger={PART_TEXT[part].danger}
+          tail={PART_TEXT[part].tail}
+          note={PART_TEXT[part].note}
+          rows={partAll[part].map((r) => confirmRow(r, part))}
+          off={off}
+          onToggle={togglePick}
+          busy={busy}
+          onCancel={() => setPart(null)}
+          onConfirm={() => {
+            const pkgs = partRows[part].map((r) => r.package);
+            if (part === "enforce") void applyBody({ only: ["enforce"], enforce_only: pkgs }, pkgs);
+            else void applyBody({ only: [part], packages: pkgs }, part === "remove" ? pkgs : []);
+          }}
+        />
       )}
 
       {confirm && (
-        <div class="modal-backdrop" onClick={(e) => e.target === e.currentTarget && setConfirm(null)}>
-          <div class="modal-card" role="dialog" aria-modal="true">
-            <div class="modal-header">
-              <h2>{confirm === "enforce" ? "Apply with enforce?" : "Apply declaroid config?"}</h2>
-            </div>
-            <div class="modal-msg">
-              {confirm === "enforce" ? (
-                <>
-                  This installs and updates what the config asks for on <b>{deviceLabel}</b> and{" "}
-                  <b>
-                    uninstalls these {enforceCount} app{enforceCount === 1 ? "" : "s"}
-                  </b>
-                  , which are not in the config. Nothing else is removed. That cannot be undone.
-                  <ul class="dp-enforce-list">
-                    {groups.extra.map((r) => (
-                      <li key={r.package}>
-                        <span class="dp-enforce-name">{r.label}</span>
-                        <span class="dp-pkg">{r.package}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </>
-              ) : (
-                <>
-                  This installs {pending > 0 ? `${pending} pending change(s)` : "what is missing"} on <b>{deviceLabel}</b>{" "}
-                  and converges its configured state. It removes no app that is not in the config.
-                </>
-              )}
-            </div>
-            <div class="dp-dialog-actions">
-              <button class="btn" autoFocus onClick={() => setConfirm(null)}>
-                Cancel
-              </button>
-              <button
-                class={confirm === "enforce" ? "btn dp-danger-btn" : "btn primary"}
-                disabled={busy || (confirm === "enforce" && enforceCount === 0)}
-                onClick={() => void applyNow(confirm === "enforce" ? groups.extra.map((r) => r.package) : [])}
-              >
-                {confirm === "enforce" ? `Apply and remove ${enforceCount} app${enforceCount === 1 ? "" : "s"}` : "Apply"}
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmList
+          deviceId={deviceId}
+          deviceLabel={deviceLabel}
+          title={confirm === "enforce" ? "Apply with enforce?" : "Apply declaroid config?"}
+          icon={confirm === "enforce" ? "uninstall" : "play"}
+          verb={confirm === "enforce" ? "Apply and remove" : "Apply"}
+          danger={confirm === "enforce"}
+          tail={confirm === "enforce" ? "cannot be undone" : "removes no app that is not in the config"}
+          note={
+            confirm === "enforce" ? (
+              <>
+                Installs and updates what the config asks for and <b>uninstalls the apps that are not in the config</b>. Nothing else is
+                removed.
+              </>
+            ) : pending === 0 ? (
+              "Nothing is pending: Apply converges the configured settings, modules and grants."
+            ) : undefined
+          }
+          allowEmpty={confirm === "apply"}
+          rows={applyRows.map((r) => confirmRow(r, r.action === "extra" ? "enforce" : (r.action as Part)))}
+          off={off}
+          onToggle={togglePick}
+          busy={busy}
+          onCancel={() => setConfirm(null)}
+          onConfirm={() => {
+            const extras = applyRows.filter((r) => r.action === "extra" && !off[r.package]).map((r) => r.package);
+            const pend = applyRows.filter((r) => r.action !== "extra" && !off[r.package]).map((r) => r.package);
+            if (applyRows.every((r) => !off[r.package])) void applyNow(extras);
+            else void applyBody({ enforce_only: extras, packages: [...pend, ...extras] });
+          }}
+        />
+      )}
+
+      {detail?.kind === "app" && (
+        <AppDetailDialog
+          key={detail.key}
+          deviceId={deviceId}
+          deviceLabel={deviceLabel}
+          online={online}
+          row={apps[detail.key]}
+          title={detailTitle(detail.key)}
+          iconSrc={apps[detail.key] ? rowIconSrc(deviceId, apps[detail.key], apps[detail.key].step === "ok") : null}
+          settled={planned && phase === "idle"}
+          stepError={jobItems.get(detail.key)?.error}
+          panelBusy={busy || liveId !== null}
+          opener={detail.opener}
+          onClose={closeDetail}
+          onDeclaroid={(a) => {
+            const pkg = detail.key;
+            if (a === "install") void applyBody({ only: ["install"], packages: [pkg] });
+            else if (a === "update") void applyBody({ only: ["update"], packages: [pkg] });
+            else if (a === "remove_cfg") void applyBody({ only: ["remove"], packages: [pkg] }, [pkg]);
+            else void applyBody({ only: ["enforce"], enforce_only: [pkg] }, [pkg]);
+          }}
+          onChanged={(action) => deviceChanged(detail.key, action)}
+          onOpenApps={() => {
+            onOpenApps?.(detail.key);
+            closeDetail();
+          }}
+        />
+      )}
+      {detail?.kind === "module" && modules[detail.key] && (
+        <ModuleDetailDialog
+          kind="module"
+          id={detail.key}
+          title={modules[detail.key].name}
+          version={modules[detail.key].version}
+          enabled={modules[detail.key].enabled}
+          state={modules[detail.key].state}
+          deviceId={deviceId}
+          opener={detail.opener}
+          onClose={closeDetail}
+        />
+      )}
+      {detail?.kind === "grant" && grants[detail.key] && (
+        <ModuleDetailDialog
+          kind="grant"
+          id={detail.key}
+          title={detail.key}
+          state={grants[detail.key].state}
+          uid={grants[detail.key].uid}
+          deviceId={deviceId}
+          opener={detail.opener}
+          onClose={closeDetail}
+          onOpenApps={() => {
+            onOpenApps?.(detail.key);
+            closeDetail();
+          }}
+        />
       )}
     </div>
   );

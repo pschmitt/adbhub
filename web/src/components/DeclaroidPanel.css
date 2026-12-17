@@ -366,6 +366,7 @@
 }
 
 .dp-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -440,6 +441,8 @@
 
 .dp-ver {
   flex: none;
+  margin-left: auto;
+  text-align: right;
   font-size: 0.74rem;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -725,6 +728,8 @@
 .dp-pick {
   flex: none;
   margin: 0 2px 0 0;
+  position: relative;
+  z-index: 1;
 }
 
 .dp-row.dp-done {
@@ -753,4 +758,33 @@
   font-size: 0.76rem;
   margin-top: 2px;
   overflow-wrap: anywhere;
+}
+
+/* The whole row opens its detail dialog: a transparent button over it, under the checkbox. */
+.dp-open {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  transition: background 0.12s ease;
+}
+
+.dp-open:hover {
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+
+.dp-open:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.dp-sec-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }

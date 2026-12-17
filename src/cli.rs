@@ -584,6 +584,26 @@ impl HubClient {
         self.app_action_with(device, action, packages, |_| {}).await
     }
 
+    /// GET /api/devices/{id}/declaroid/app/{pkg}: config, lock and bundle facts of one package.
+    pub async fn declaroid_app_detail(
+        &self,
+        device: &str,
+        pkg: &str,
+    ) -> Result<crate::declaroid::detail::AppDetail> {
+        self.require_http()?;
+        let url = format!("{}/api/devices/{device}/declaroid/app/{pkg}", self.base);
+        let resp = self
+            .http
+            .get(&url)
+            .send()
+            .await
+            .with_context(|| format!("GET {url}"))?;
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        anyhow::ensure!(status.is_success(), "{}", error_text(&bytes));
+        serde_json::from_slice(&bytes).context("decoding the declaroid app detail")
+    }
+
     /// GET /api/devices/{id}/declaroid/plan: the parsed read-only plan, with the
     /// apps `apply --enforce` would remove included.
     pub async fn declaroid_plan(&self, device: &str) -> Result<crate::declaroid::Plan> {

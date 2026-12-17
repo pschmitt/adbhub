@@ -635,6 +635,17 @@ enum DeclaroidSubcommand {
         #[arg(add = ArgValueCompleter::new(complete::device))]
         device: Option<String>,
     },
+    /// Show what the declaroid config and lock file say about one package:
+    /// store, repo or URL, hashes, locked version, the file the entry comes from.
+    Show {
+        #[arg(add = ArgValueCompleter::new(complete::device))]
+        device: String,
+        #[arg(add = ArgValueCompleter::new(complete::declaroid_package))]
+        package: String,
+        /// Print the hub's JSON document.
+        #[arg(long)]
+        json: bool,
+    },
     /// Apply declaroid configuration to a device.
     Apply {
         #[arg(add = ArgValueCompleter::new(complete::device))]
@@ -916,6 +927,14 @@ async fn run() -> Result<()> {
                 DeclaroidSubcommand::Diff { device } => {
                     let device = pick(&client, device, cli.strict, &tools).await?;
                     declaroid::diff_command(&client, &device).await
+                }
+                DeclaroidSubcommand::Show {
+                    device,
+                    package,
+                    json,
+                } => {
+                    let device = pick(&client, Some(device), cli.strict, &tools).await?;
+                    declaroid::show_command(&client, &device, &package, json).await
                 }
                 DeclaroidSubcommand::Apply {
                     device,

@@ -2459,6 +2459,10 @@ export function App() {
                   deviceId={selected.id}
                   deviceLabel={selected.label}
                   online={selected.online}
+                  onOpenApps={(pkg) => {
+                    setAppFilter(pkg);
+                    setTab("apps");
+                  }}
                 />
               )}
             </section>

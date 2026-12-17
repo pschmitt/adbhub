@@ -69,7 +69,36 @@ into one line with a count. `adbhub declaroid apply` follows the job
   Apply; its menu has "Apply with enforce", which lists the exact packages in
   a confirmation dialog (and re-plans first when the plan is older than five
   minutes).
-- **CLI**: `adbhub declaroid diff [device]` prints the changes and the enforce
+- **Row detail dialog**: clicking a row (or Enter/Space on it; the checkbox
+  keeps toggling the selection) opens a dialog with the app's icon, label,
+  package (copy button), status and source. It shows the provenance (store,
+  repository or F-Droid repo, download URL, installed and locked version, the
+  lock's sha256 or Play NAR hash, the Nix store path of the APK in the bundle,
+  the config file the entry comes from), links (store page, repository,
+  release; all open in a new tab), the device side from the app-info endpoint
+  (version, install and update dates, installer, state, size) and contextual
+  actions: Install / Update through the panel's own declaroid job
+  (`--only ... --packages PKG`), Uninstall for config-marked and unconfigured
+  apps through declaroid, and Open, Force stop, Clear cache, Enable/Disable,
+  Clear data and Uninstall (apps the config keeps) as app-admin jobs. Every
+  destructive one asks first inside the dialog; progress and result show in the
+  dialog, and the plan is re-read afterwards. adbhub's own helper gets no
+  action. Root modules and grants have their own, read-only variant. The data
+  comes from `GET /api/devices/{id}/declaroid/app/{pkg}` (declaroid's
+  `show --json` plus the APK in the bundle); an older declaroid without `show`
+  leaves the provenance empty. The signing certificate is not shown: neither
+  the lock nor declaroid knows it.
+- **Icons**: a row whose app is not on the device gets its icon from the APK in
+  the bundle, else the store (Google Play, the default F-Droid/IzzyOnDroid
+  index), else what the config says: the app's own F-Droid repo (`fdroid_repo:`
+  or the repo of the locked download) and, last, the avatar of the GitHub
+  owner. These are cached.
+- **Confirmations**: Install, Update, Remove and Apply list the apps with
+  their icons, the store or version change, and checkboxes; the button count
+  follows the ticked rows.
+- **CLI**: `adbhub declaroid show <device> <package> [--json]` prints what the
+  config and the lock file say about one package (same data as the dialog's
+  provenance). `adbhub declaroid diff [device]` prints the changes and the enforce
   set; `adbhub declaroid apply [device] --enforce [-y]` prints the list and asks
   before removing exactly those apps. There is no declaroid view in the TUI
   (it has no app provisioning panel), so there is nothing to mirror there.

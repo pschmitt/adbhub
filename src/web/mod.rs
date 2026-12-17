@@ -330,6 +330,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(declaroid_icon),
         )
         .route("/api/devices/{id}/declaroid/meta", get(declaroid_meta))
+        .route(
+            "/api/devices/{id}/declaroid/app/{pkg}",
+            get(declaroid_app_detail),
+        )
         .merge(settings::routes())
         .merge(notifications::routes())
         .merge(scan::routes())
@@ -1521,17 +1525,34 @@ struct DeclaroidIconQuery {
 /// in a plan but maybe not on the device: from the APK bundle, else the store.
 /// 404 when there is none (the UI keeps its letter placeholder).
 async fn declaroid_icon(
-    Path((_id, file)): Path<(String, String)>,
+    State(state): State<Arc<AppState>>,
+    Path((id, file)): Path<(String, String)>,
     Query(q): Query<DeclaroidIconQuery>,
 ) -> Response {
     let pkg = file.strip_suffix(".png").unwrap_or(&file);
     if !crate::declaroid::valid_package_id(pkg) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    match crate::declaroid::icons::global()
+    let icons = crate::declaroid::icons::global();
+    let mut png = icons
         .icon(pkg, q.source.as_deref().unwrap_or_default())
-        .await
-    {
+        .await;
+    if png.is_none() {
+        // Not in the bundle and not in the default store: ask the config where
+        // the app comes from (a GitHub repo, a custom F-Droid repo).
+        if let Ok((serial, cfg_path, adb_socket)) = declaroid_target(&state, &id).await {
+            let detail = collect_app_detail(
+                &state,
+                &serial,
+                cfg_path.as_deref(),
+                adb_socket.as_deref(),
+                pkg,
+            )
+            .await;
+            png = icons.icon_from_hints(pkg, &detail.icon_hints()).await;
+        }
+    }
+    match png {
         Some(png) => (
             [
                 (header::CONTENT_TYPE, "image/png"),
@@ -1571,6 +1592,82 @@ async fn declaroid_meta(Path(_id): Path<String>, Query(q): Query<DeclaroidMetaQu
         }
     }
     Json(serde_json::Value::Object(out)).into_response()
+}
+
+/// Runs `declaroid show PKG` and collects its answer.
+async fn collect_app_detail(
+    state: &AppState,
+    serial: &str,
+    cfg_path: Option<&std::path::Path>,
+    adb_socket: Option<&str>,
+    pkg: &str,
+) -> crate::declaroid::detail::AppDetail {
+    let bin = state.config.declaroid_bin.as_str();
+    let mut out = crate::declaroid::detail::AppDetail::default();
+    if !crate::declaroid::supports_flag(bin, "app_detail").await {
+        return out;
+    }
+    out.supported = true;
+    match spawn_declaroid(
+        bin,
+        cfg_path,
+        serial,
+        adb_socket,
+        DeclaroidAction::Show {
+            package: pkg.to_owned(),
+        },
+        true,
+    ) {
+        Ok(mut rx) => {
+            while let Some(line) = rx.recv().await {
+                if line.starts_with(crate::declaroid::PROGRESS_PREFIX) {
+                    continue;
+                }
+                let line = line
+                    .strip_prefix(crate::declaroid::FINAL_PREFIX)
+                    .map(str::to_owned)
+                    .unwrap_or(line);
+                if let Some(code) = line.strip_prefix("__EXIT__:") {
+                    out.ok = code == "0";
+                } else if line.starts_with("__ERROR__:") {
+                    out.ok = false;
+                } else {
+                    out.absorb(&line);
+                }
+            }
+        }
+        Err(err) => out.logs.push(format!("error: {err}")),
+    }
+    out
+}
+
+/// GET /api/devices/{id}/declaroid/app/{pkg}: what the config and the lock file
+/// say about one package (`declaroid show`), plus its APK in the bundle. Read-only.
+async fn declaroid_app_detail(
+    State(state): State<Arc<AppState>>,
+    Path((id, pkg)): Path<(String, String)>,
+) -> Response {
+    if !crate::declaroid::valid_package_id(&pkg) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid package name" })),
+        )
+            .into_response();
+    }
+    let (serial, cfg_path, adb_socket) = match declaroid_target(&state, &id).await {
+        Ok(t) => t,
+        Err(resp) => return resp,
+    };
+    let mut out = collect_app_detail(
+        &state,
+        &serial,
+        cfg_path.as_deref(),
+        adb_socket.as_deref(),
+        &pkg,
+    )
+    .await;
+    out.bundle = crate::declaroid::icons::global().bundle_detail(&pkg).await;
+    Json(out).into_response()
 }
 
 /// Serial, config path and (for a device on a cluster peer) the adb socket declaroid must use.

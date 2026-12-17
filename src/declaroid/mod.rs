@@ -9,12 +9,13 @@ use tokio::process::Command;
 use tokio::sync::{OnceCell, mpsc};
 
 mod cmd;
+pub mod detail;
 mod events;
 pub mod icons;
 pub mod jobs;
 mod split;
 
-pub use cmd::{ApplyArgs, apply_command, diff_command};
+pub use cmd::{ApplyArgs, apply_command, diff_command, show_command};
 pub use events::{DeclaroidEvent, Plan, parse_event_line};
 use split::LineSplitter;
 pub use split::{FINAL_PREFIX, PROGRESS_PREFIX};
@@ -25,6 +26,10 @@ pub enum DeclaroidAction {
         full: bool,
     },
     Modules,
+    /// `declaroid show PKG`: what the config and the lock file say about it.
+    Show {
+        package: String,
+    },
     /// `enforce_only`: the exact packages the user confirmed for removal. Empty
     /// means remove nothing (`--no-enforce`, which also overrides a config's
     /// `enforce: true`); there is deliberately no "remove everything" variant.
@@ -143,6 +148,9 @@ pub fn spawn_declaroid(
         }
         DeclaroidAction::Modules => {
             cmd.arg("modules");
+        }
+        DeclaroidAction::Show { package } => {
+            cmd.arg("show").arg(package);
         }
         DeclaroidAction::Apply {
             enforce_only,

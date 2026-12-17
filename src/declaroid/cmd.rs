@@ -75,6 +75,27 @@ pub async fn diff_command(client: &HubClient, device: &str) -> Result<()> {
     Ok(())
 }
 
+/// `adbhub declaroid show DEVICE PKG`: what the config and the lock file say
+/// about one package (`json`: the hub's document as it is).
+pub async fn show_command(client: &HubClient, device: &str, pkg: &str, json: bool) -> Result<()> {
+    let detail = client.declaroid_app_detail(device, pkg).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&detail)?);
+        return Ok(());
+    }
+    if detail.no_config {
+        println!("{NO_CONFIG_TEXT}");
+        return Ok(());
+    }
+    anyhow::ensure!(
+        detail.supported,
+        "the installed declaroid has no `show` command; update declaroid"
+    );
+    print!("{}", super::detail::render(pkg, &detail));
+    anyhow::ensure!(detail.ok, "declaroid reported errors");
+    Ok(())
+}
+
 async fn confirm(question: &str) -> Result<bool> {
     if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
         anyhow::bail!("removing apps needs your confirmation: run it in a terminal or pass --yes");
