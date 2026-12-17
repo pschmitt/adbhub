@@ -84,6 +84,7 @@ interface Props {
 }
 
 const ICONS = {
+  log: <path d="M4 5h16M4 10h16M4 15h10M4 20h7" />,
   refresh: <path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5" />,
   play: <path d="m7 4 13 8-13 8z" />,
   caret: <path d="m6 9 6 6 6-6" />,
@@ -152,6 +153,14 @@ interface Issue {
 const MAX_LOG_LINES = 3000;
 const EXIT_LINE_RE = /^\[exit -?\d+\]$/;
 const LEVEL_RE = /^\s*(?:\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?\s+)?(ERR(?:OR)?|WRN|WARN(?:ING)?)\b/i;
+
+/** declaroid's terminal tags, in its colors (bold; blue, green, yellow, red). */
+const TAG_SGR: Record<string, string> = { INF: "1;34", OK: "1;32", SKP: "1;33", WRN: "1;33", ERR: "1;31" };
+
+/** A log line with its tag colored as declaroid colors it on a terminal. */
+function tagged(tag: keyof typeof TAG_SGR, message: string): string {
+  return `\x1b[${TAG_SGR[tag]}m${tag}\x1b[0m ${message}`;
+}
 
 /** Level of a text line from its (ANSI stripped) tag; structured events pass theirs explicitly. */
 function detectLevel(plain: string): LogLine["level"] {
@@ -548,7 +557,7 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online, onOpenApps }: Pr
             };
             return { ...prev, [ev.package]: { ...cur, step } };
           });
-          if (ev.status === "error") appendLog(`ERR ${ev.label ?? ev.package}: ${ev.message || "failed"}`, "err");
+          if (ev.status === "error") appendLog(tagged("ERR", `${ev.label ?? ev.package}: ${ev.message || "failed"}`), "err");
         }
         break;
       case "error":
@@ -556,12 +565,13 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online, onOpenApps }: Pr
           noConfigRef.current = true;
           setNoConfig(String(ev.message ?? ""));
         } else {
-          appendLog(`ERR ${ev.message ?? ev.code ?? "error"}`, "err");
+          appendLog(tagged("ERR", String(ev.message ?? ev.code ?? "error")), "err");
         }
         break;
       case "log": {
-        const tag = ev.level === "error" ? "ERR" : ev.level === "warn" ? "WRN" : "INF";
-        appendLog(`${tag} ${ev.message ?? ""}`, ev.level === "error" ? "err" : ev.level === "warn" ? "wrn" : undefined);
+        const tag =
+          ev.level === "error" ? "ERR" : ev.level === "warn" ? "WRN" : ev.tag === "OK" || ev.tag === "SKP" ? ev.tag : "INF";
+        appendLog(tagged(tag, String(ev.message ?? "")), ev.level === "error" ? "err" : ev.level === "warn" ? "wrn" : undefined);
         break;
       }
       default:
@@ -720,7 +730,7 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online, onOpenApps }: Pr
     attachedRef.current = jobId;
     const signal = begin("applying");
     clearLog();
-    if (note) appendLog(`INF ${note}`);
+    if (note) appendLog(tagged("INF", note));
     setLogOpen(true);
     setTextMode(false);
     // Rows keep their diff state; steps then update them live. With no plan
@@ -1247,7 +1257,10 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online, onOpenApps }: Pr
       </div>
 
       <details class="dp-log" open={logOpen} onToggle={(e) => setLogOpen((e.currentTarget as HTMLDetailsElement).open)}>
-        <summary>Log</summary>
+        <summary>
+          <DpIcon name="log" />
+          Log
+        </summary>
         <div class="dp-logwrap">
           <div class="term-box dp-logbox" ref={logRef} onScroll={onLogScroll}>
             {linesRef.current.length === 0

@@ -143,7 +143,7 @@ export function Toaster() {
   }, []);
   const shown = sinks.get("*") ? [] : list.filter((t) => !t.scope || !sinks.get(t.scope));
   return (
-    <div class="toaster" aria-live="polite">
+    <div class="toaster" aria-live="polite" ref={toastRoomRef("toasts")}>
       {shown.map((t) => (
         <div
           key={t.id}
@@ -163,4 +163,32 @@ export function Toaster() {
       ))}
     </div>
   );
+}
+
+/**
+ * A ref for a fixed toast stack: keeps `--toast-room-NAME` on the root at the
+ * stack's height, so the scrolling page can leave that much room below its
+ * end and nothing (the Log header, a last row) stays hidden under a toast.
+ */
+const roomRefs = new Map<string, (el: HTMLElement | null) => void>();
+export function toastRoomRef(name: string): (el: HTMLElement | null) => void {
+  let ref = roomRefs.get(name);
+  if (ref) return ref;
+  let observer: ResizeObserver | null = null;
+  const prop = `--toast-room-${name}`;
+  ref = (el) => {
+    observer?.disconnect();
+    observer = null;
+    const root = document.documentElement.style;
+    if (!el) {
+      root.removeProperty(prop);
+      return;
+    }
+    const set = () => root.setProperty(prop, `${Math.ceil(el.getBoundingClientRect().height)}px`);
+    set();
+    observer = new ResizeObserver(set);
+    observer.observe(el);
+  };
+  roomRefs.set(name, ref);
+  return ref;
 }

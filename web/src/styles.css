@@ -948,6 +948,28 @@ a.menu-item {
   min-height: 0;
   overflow-y: auto;
   padding: 18px 20px;
+  /* Room for the toast stacks (set by toastRoomRef), so the page's end can be
+     scrolled clear of them. */
+  padding-bottom: calc(
+    18px +
+      max(var(--toast-room-toasts, 0px), var(--toast-room-apps, 0px), var(--toast-room-declaroid, 0px))
+  );
+}
+
+/* Wide screens: toasts sit in the bottom-right corner, off the content's
+   left edge where section titles and labels start. */
+@media (min-width: 861px) {
+  /* body: beats the base rules, which come later (and from AppAdmin.css). */
+  body .toaster,
+  body .job-toasts {
+    left: auto;
+    right: 20px;
+    transform: none;
+  }
+
+  body .toaster {
+    align-items: flex-end;
+  }
 }
 
 /* Scrcpy screen stage */

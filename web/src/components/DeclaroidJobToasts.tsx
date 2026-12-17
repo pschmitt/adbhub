@@ -9,6 +9,7 @@ import {
   useDeclaroidJobs,
 } from "../declaroidJobs";
 import { portalRoot } from "../portal";
+import { toastRoomRef } from "../toast";
 import "./AppAdmin.css";
 
 const PART_WORDS: Record<string, string> = {
@@ -52,7 +53,7 @@ export function DeclaroidJobToasts({ deviceLabel, shownDevice, onOpen }: Props) 
 
   if (visible.length === 0) return null;
   return createPortal(
-    <div class="job-toasts" role="status" aria-live="polite">
+    <div class="job-toasts" role="status" aria-live="polite" ref={toastRoomRef("declaroid")}>
       {visible.map((j) => {
         const n = j.items.length;
         const failed = jobFailed(j);

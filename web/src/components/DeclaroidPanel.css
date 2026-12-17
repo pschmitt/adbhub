@@ -27,7 +27,8 @@
   flex: none;
 }
 
-.dp-section > summary > .dp-ico {
+.dp-section > summary > .dp-ico,
+.dp-log > summary > .dp-ico {
   color: var(--muted);
 }
 

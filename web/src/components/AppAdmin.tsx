@@ -1,6 +1,7 @@
 import { appIconUrl } from "../appsLive";
 import { createPortal } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { toastRoomRef } from "../toast";
 import "./AppAdmin.css";
 import {
   type AppJob,
@@ -642,7 +643,7 @@ export function AppJobToasts({ deviceLabel, appLabel, shownJob, onOpen }: SnackP
 
   if (visible.length === 0) return null;
   return createPortal(
-    <div class="job-toasts" role="status" aria-live="polite">
+    <div class="job-toasts" role="status" aria-live="polite" ref={toastRoomRef("apps")}>
       {visible.map((j) => {
         const n = j.items.length;
         const [running, doneVerb] = VERBS[j.action as AdminAction] ?? [TITLES[j.action as AdminAction], TITLES[j.action as AdminAction]];

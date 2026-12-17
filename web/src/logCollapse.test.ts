@@ -18,6 +18,10 @@ test("lines without a store path are never collapsed", () => {
   assert.equal(collapseKey("INF Installing Foo"), null);
 });
 
+test("declaroid lines that name a store path are not nix noise", () => {
+  assert.equal(collapseKey(`INF === Config: ${p("d", "declaroid-config")}/devices/p11.yaml ===`), null);
+});
+
 test("the count shows from the second line on", () => {
   assert.equal(collapsedText("line", 1), "line");
   assert.equal(collapsedText("line", 57), "line  (x57)");
