@@ -1,5 +1,6 @@
 import type { JSX } from "preact";
 import type { MenuEntry } from "./components/ContextMenu";
+import { isStandalone } from "./install";
 
 /** What the actions need to know of a device (`DeviceView` in App.tsx has more). */
 export interface ActionDevice {
@@ -44,6 +45,8 @@ export interface DeviceActionHandlers {
   screenshot: () => void;
   copyId: () => void;
   info: () => void;
+  /** Install the device as an app (PWA); not offered inside an installed app. */
+  installApp?: () => void;
   reconnect: () => void;
   disconnect: () => void;
 }
@@ -89,6 +92,7 @@ const P = {
   info: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M12 11v5 M12 8h.01",
   copy: "M9 9h11v11H9z M5 15H4V4h11v1",
   unplug: "M18.8 13.2l1.4-1.4a4 4 0 0 0-5.6-5.6l-1.4 1.4 M5.2 10.8l-1.4 1.4a4 4 0 0 0 5.6 5.6l1.4-1.4 M8 3v2 M3 8h2 M16 19v2 M19 16h2",
+  install: "M5 4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2z M12 7v7 M9 11l3 3 3-3 M9 18h6",
   refresh: "M3 12a9 9 0 0 1 15-6.7L21 8 M21 3v5h-5 M21 12a9 9 0 0 1-15 6.7L3 16 M3 21v-5h5",
 };
 
@@ -138,6 +142,9 @@ export function deviceActions(
   add({ id: "open:files", label: "Files", icon: <Ic d={P.files} />, keywords: "file explorer storage", run: () => h.open("files") });
   add({ id: "open:apps", label: "Apps", icon: <Ic d={P.apps} />, keywords: "launcher packages", run: () => h.open("apps") });
   add({ id: "info", label: "Device info", icon: <Ic d={P.info} />, keywords: "serial imei mac ip details about", run: h.info }, true);
+  if (h.installApp && !isStandalone()) {
+    add({ id: "install-app", label: "Install as app", icon: <Ic d={P.install} />, keywords: "pwa home screen shortcut webapk standalone", run: h.installApp, offline: true });
+  }
   add({ id: "copy-id", label: "Copy device id", icon: <Ic d={P.copy} />, keywords: "copy clipboard name", run: h.copyId, offline: true });
   if (d.connect_targets.length > 0) {
     add({ id: "reconnect", label: live ? "Reconnect" : "Connect", icon: <Ic d={P.refresh} />, keywords: "connect adb wifi reconnect", run: h.reconnect, offline: true });

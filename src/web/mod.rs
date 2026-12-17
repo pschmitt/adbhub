@@ -33,6 +33,7 @@ use crate::scrcpy::ScrcpyOptions;
 mod app_details;
 mod apps_admin;
 mod device_info;
+mod device_pwa;
 mod files;
 mod glance;
 mod install;
@@ -327,6 +328,16 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/app/{device}/{pkg}/icon.png", get(remote_app_icon))
         .route("/app/{device}/{pkg}/sw.js", get(remote_app_sw))
+        // A whole device as an app: scope /dev/<device>/
+        .route("/dev/{device}", get(device_pwa::index_handler))
+        .route("/dev/{device}/", get(device_pwa::index_handler))
+        .route(
+            "/dev/{device}/manifest.webmanifest",
+            get(device_pwa::manifest_handler),
+        )
+        .route("/dev/{device}/icon.png", get(device_pwa::icon_handler))
+        .route("/dev/{device}/sw.js", get(device_pwa::sw_handler))
+        .route("/dev/{device}/{*rest}", get(device_pwa::rest_handler))
         // The dashboard moved under /hub (see root_manifest): old links redirect.
         .route("/", get(to_hub))
         .route("/dashboard", get(to_hub))

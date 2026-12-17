@@ -393,9 +393,12 @@ fn is_public(path: &str) -> bool {
     {
         return true;
     }
-    // /app/{device}/{pkg}/sw.js
+    // /app/{device}/{pkg}/sw.js and /dev/{device}/sw.js
     path.strip_prefix("/app/")
         .is_some_and(|rest| rest.split('/').count() == 3 && rest.ends_with("/sw.js"))
+        || path
+            .strip_prefix("/dev/")
+            .is_some_and(|rest| rest.split('/').count() == 2 && rest.ends_with("/sw.js"))
 }
 
 async fn require_auth(State(auth): State<Arc<Auth>>, req: Request, next: Next) -> Response {
@@ -861,6 +864,10 @@ mod tests {
         assert!(is_public("/auth/oidc/callback"));
         assert!(is_public("/app/zf10/org.example/sw.js"));
         assert!(!is_public("/app/zf10/org.example/manifest.webmanifest"));
+        assert!(is_public("/dev/zf10/sw.js"));
+        assert!(!is_public("/dev/zf10/manifest.webmanifest"));
+        assert!(!is_public("/dev/zf10/icon.png"));
+        assert!(!is_public("/dev/zf10/x/sw.js"));
         assert!(!is_public("/api/devices"));
         assert!(!is_public("/auth/me"));
         assert!(!is_public("/"));

@@ -33,6 +33,37 @@ Home screen**):
 - In **Firefox** or de-Googled browsers, it installs as a fullscreen home-screen
   shortcut with the app's icon.
 
+## Installing a whole device as an app
+
+A device installs like a remote app, with its own scope so it never collides
+with the hub (`/hub/`) or the remote apps (`/app/...`):
+
+- Launch page: `/dev/<device>/` (scope and manifest id; `start_url` is
+  `/dev/<device>/screen`)
+- Manifest: `/dev/<device>/manifest.webmanifest` (name = the device's label)
+- Icon: `/dev/<device>/icon.png`: the device's `image_url` photo (fetched by
+  the hub, an http(s) URL) contained on the hub's dark background, or a
+  generated icon when there is none; both carry the hub badge.
+
+**Install as app** is in the device's overflow menu, its context menu (sidebar,
+dashboard card) and the command palette. It uses Chrome's Web Install API where
+there is one; elsewhere it opens `/dev/<device>/?install=1`, an install sheet
+with the browser's prompt, or the Share / browser-menu steps (iOS, Firefox).
+
+The installed device app opens on the device's Screen tab with the usual tabs
+(Shell, Logcat, Files, Apps, ...). The hub's sidebar (and, on phones, the device
+strip) stays hidden until you open it (the palette's "Show sidebar"); its state
+is not remembered, so it does not change the hub's own choice. There is no CLI
+or TUI counterpart: installing a web app is something only a browser does.
+
+## Dashboard floating button
+
+On phone-sized screens, and in the installed dashboard, the dashboard has the
+same draggable floating button as the app pages. Its panel holds Add device
+(with the new-devices count), Search, Refresh and, where the browser offers it,
+Install adbhub as an app. The Back / Home / stream-settings keys of the app
+pages do not apply to the dashboard.
+
 ## Controls on the app's page
 
 The installed app has no overflow menu. Its navigation (Back and Home) sits

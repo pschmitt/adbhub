@@ -3,6 +3,7 @@ import { createPortal } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
   AppAdminDialog,
+  installPwa,
   AppTileMenu,
   BulkBar,
   type AdminRequest,
@@ -42,7 +43,7 @@ import { APPS_CHANGED, dropTarget } from "./apkDrop";
 import { StreamStart } from "./components/StreamStart";
 import { loadAutoStream, saveAutoStream } from "./autoStream";
 import { usePortalRoot } from "./portal";
-import { promptInstall, useInstallable } from "./install";
+import { isStandalone, promptInstall, useInstallable } from "./install";
 
 interface DeviceCommandView {
   id: string;
@@ -715,9 +716,33 @@ type Tab = "screen" | "apps" | "shell" | "logcat" | "files" | "notifications" | 
  */
 const HUB = "/hub";
 
+/**
+ * A whole device as an installed app lives at `/dev/<id>/`: a scope of its
+ * own (the hub's and the remote apps' are not inside it). `PWA_DEVICE` is the
+ * device that page was opened for; it keeps the view focused on it.
+ */
+const PWA_DEVICE: string | null = (() => {
+  const m = window.location.pathname.match(/^\/dev\/([^/]+)/);
+  return m ? decodeURIComponent(m[1]) : null;
+})();
+
+/** The URL of a route: under /hub, or under /dev/<id> for the device app's own device. */
+function appUrl(rel: string): string {
+  if (PWA_DEVICE) {
+    const own = `/device/${encodeURIComponent(PWA_DEVICE)}`;
+    if (rel === own || rel.startsWith(`${own}/`)) {
+      return `/dev/${encodeURIComponent(PWA_DEVICE)}${rel.slice(own.length)}`;
+    }
+  }
+  return HUB + rel;
+}
+
 /** The dashboard route without the /hub prefix ("/", "/device/...", ...). */
 function hubPath(): string {
   const p = window.location.pathname;
+  // /dev/<id>[/tab...] is the device route of the hub.
+  const dev = p.match(/^\/dev\/([^/]+)(\/.*)?$/);
+  if (dev) return `/device/${dev[1]}${dev[2] ?? ""}`;
   if (p === HUB) return "/";
   return p.startsWith(`${HUB}/`) ? p.slice(HUB.length) : p;
 }
@@ -779,12 +804,24 @@ function routePath(device: string, tab: Tab, app: string | null, filesPath = DEF
   return app ? `${base}/${encodeURIComponent(app)}` : base;
 }
 
+/** `/dev/<id>[/]?install`: the device's install screen (not in the installed app). */
+function parseDeviceInstallRoute(): string | null {
+  const m = window.location.pathname.match(/^\/dev\/([^/]+)\/?$/);
+  if (!m || !new URLSearchParams(window.location.search).has("install") || isStandalone()) return null;
+  return decodeURIComponent(m[1]);
+}
+
+/** The launch page (and scope) of a device installed as an app. */
+function devicePwaHref(id: string): string {
+  return `/dev/${encodeURIComponent(id)}/`;
+}
+
 /** A remote app's own page: the stream, or first its install screen. */
 function RemoteAppPage({ device, pkg }: { device: string; pkg: string }) {
   const [installing, setInstalling] = useState(
     () =>
       new URLSearchParams(window.location.search).has("install") &&
-      !window.matchMedia("(display-mode: standalone)").matches,
+      !isStandalone(),
   );
   if (installing) {
     return (
@@ -870,6 +907,16 @@ function RemoteAppViewer({ device, pkg }: { device: string; pkg: string }) {
 export function App() {
   const remoteRoute = parseRemoteAppRoute();
   if (remoteRoute) return <RemoteAppPage device={remoteRoute.device} pkg={remoteRoute.pkg} />;
+  const installRoute = parseDeviceInstallRoute();
+  if (installRoute) {
+    return (
+      <InstallSheet
+        device={installRoute}
+        // Leaving the sheet loads the device's page again, without the query.
+        onOpen={() => window.location.replace(window.location.pathname)}
+      />
+    );
+  }
 
   const initialRoute = parseDeviceRoute();
   const initialFiles = initialRoute ? null : parseFilesRoute();
@@ -998,14 +1045,16 @@ export function App() {
     return () => document.removeEventListener("mousedown", onDocClick);
   }, [menuOpen]);
 
+  // A device's own app starts without the hub's sidebar (and leaves the
+  // hub's remembered choice alone).
   const [sidebarOpen, setSidebarOpen] = useState(
-    () => localStorage.getItem("adbhub.sidebar") !== "closed",
+    () => !PWA_DEVICE && localStorage.getItem("adbhub.sidebar") !== "closed",
   );
 
   const toggleSidebar = () => {
     setSidebarOpen((prev) => {
       const next = !prev;
-      localStorage.setItem("adbhub.sidebar", next ? "open" : "closed");
+      if (!PWA_DEVICE) localStorage.setItem("adbhub.sidebar", next ? "open" : "closed");
       return next;
     });
   };
@@ -1080,6 +1129,24 @@ export function App() {
       .catch(() => {});
   }, []);
 
+  // The dashboard's floating button: fetch the device list (and the scan badge) again.
+  const refreshDevices = () =>
+    void withToast(
+      "Refreshing devices…",
+      async () => {
+        const res = await fetch("/api/devices");
+        if (!res.ok) throw new Error(`Refresh failed (${res.status})`);
+        const list = (await res.json()) as DeviceView[];
+        setDevices(list);
+        const scan = await fetch("/api/scan")
+          .then((r) => (r.ok ? (r.json() as Promise<ScanOverview>) : null))
+          .catch(() => null);
+        if (scan) setScanNew(scan.new);
+        return list.length;
+      },
+      (n) => ({ ok: true, text: `${n} device${n === 1 ? "" : "s"}` }),
+    );
+
   const selected = devices.find((d) => d.id === selectedId) ?? null;
   const isTv = selected?.form_factor === "tv";
   const prefs = useStreamPrefs(selected?.id ?? null, isTv);
@@ -1144,16 +1211,16 @@ export function App() {
   // on the same view. Opening an app pushes a history entry (Back closes it).
   useEffect(() => {
     if (dashboard) {
-      const target = HUB + (globalFiles ? filesRoutePath(gf.device, gf.path) : "/dashboard");
+      const target = appUrl(globalFiles ? filesRoutePath(gf.device, gf.path) : "/dashboard");
       if (window.location.pathname !== target) {
         // The bare start URL is replaced; later visits push, so Back works.
         if (hubPath() === "/") window.history.replaceState(null, "", target);
         else window.history.pushState(null, "", target);
       }
     } else if (selectedId) {
-      const targetPath =
-        HUB +
-        (activeRemoteApp ? routePath(selectedId, "apps", activeRemoteApp) : routePath(selectedId, tab, null, devPath));
+      const targetPath = appUrl(
+        activeRemoteApp ? routePath(selectedId, "apps", activeRemoteApp) : routePath(selectedId, tab, null, devPath),
+      );
       if (window.location.pathname !== targetPath) {
         const opening = (activeRemoteApp && !parseDeviceRoute()?.app) || !parseDeviceRoute();
         if (opening) window.history.pushState(null, "", targetPath);
@@ -1336,6 +1403,7 @@ export function App() {
       screenshot: () => setShotReq({ id: d.id, label: d.label, mode: "auto" }),
       copyId: () => copyText(d.id, "the device id"),
       info: () => setInfoFor(d.id),
+      installApp: () => void installPwa(devicePwaHref(d.id)),
       reconnect: () => void reconnectDevice(d.id, d.label),
       disconnect: () => void disconnectDevice(d.id, d.label),
     });
@@ -1643,6 +1711,7 @@ export function App() {
         )}
       </aside>
 
+      {(!PWA_DEVICE || sidebarOpen) && (
       <div class="mobile-devices">
         <BrandLogo state={backend} class="mobile-brand" />
         <button class="device-chip" title="Scan, connect or pair a device" onClick={() => setShowAdd(true)}>
@@ -1673,6 +1742,7 @@ export function App() {
           </button>
         ))}
       </div>
+      )}
 
       <main class="main">
         {dashboard && globalFiles ? (
@@ -1698,6 +1768,7 @@ export function App() {
             onAdd={() => setShowAdd(true)}
             scanNew={scanNew}
             onSearch={() => setShowPalette(true)}
+            onRefresh={refreshDevices}
             renderTransport={(k) => <TransportIcon kind={k} />}
           />
         ) : selected ? (
@@ -1910,6 +1981,17 @@ export function App() {
                           }}
                         >
                           <span class="menu-item-icon"><MenuIcon name="info" />Device info</span>
+                        </button>
+                      )}
+                      {!isStandalone() && (
+                        <button
+                          class="menu-item"
+                          onClick={() => {
+                            void installPwa(devicePwaHref(selected.id));
+                            setMenuOpen(false);
+                          }}
+                        >
+                          <span class="menu-item-icon"><MenuIcon name="install" />Install as app</span>
                         </button>
                       )}
                       {selected.connect_targets.length > 0 && (

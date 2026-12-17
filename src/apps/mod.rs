@@ -372,7 +372,7 @@ pub fn friendly_label_from_package(pkg: &str) -> String {
 }
 
 /// Deterministic rounded-square gradient icon when no real PNG icon is cached yet.
-fn render_fallback_icon(seed: &str) -> RgbaImage {
+pub(crate) fn render_fallback_icon(seed: &str) -> RgbaImage {
     let hash = Sha256::digest(seed.as_bytes());
     let c1 = [
         40u8.saturating_add(hash[0] % 160),
@@ -414,7 +414,7 @@ fn render_fallback_icon(seed: &str) -> RgbaImage {
 }
 
 /// The adbhub logo, drawn small in the bottom-right corner.
-fn apply_hub_badge(img: &mut RgbaImage) {
+pub(crate) fn apply_hub_badge(img: &mut RgbaImage) {
     // A round badge like Android's work-profile one: a dark disc with a white
     // ring and the adbhub logo. The icon is maskable, so launchers crop it to
     // their shape; only the centred circle of 80% is safe. The badge sits at

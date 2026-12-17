@@ -22,15 +22,19 @@ function manualSteps(): string {
 }
 
 /**
- * Shown on a remote app's page opened with `?install=1` ("Install as app"):
+ * Shown on a remote app's (or a whole device's, with no `pkg`) page opened
+ * with `?install=1` ("Install as app"):
  * the browser only offers to install the page it shows, so this page asks
  * for the tap Chrome's install dialog needs, before any stream starts.
  */
-export function InstallSheet({ device, pkg, onOpen }: { device: string; pkg: string; onOpen: () => void }) {
+export function InstallSheet({ device, pkg, onOpen }: { device: string; pkg?: string; onOpen: () => void }) {
   const [event, setEvent] = useState<BeforeInstallPromptEvent | null>(null);
   const [state, setState] = useState<State>("waiting");
-  const label = document.title.replace(/\s*\([^)]*\)\s*$/, "") || pkg;
-  const icon = `/app/${encodeURIComponent(device)}/${encodeURIComponent(pkg)}/icon.png?v=3`;
+  // A remote app's title is "Label (device)"; a device's is its own name.
+  const label = pkg ? document.title.replace(/\s*\([^)]*\)\s*$/, "") || pkg : document.title || device;
+  const icon = pkg
+    ? `/app/${encodeURIComponent(device)}/${encodeURIComponent(pkg)}/icon.png?v=3`
+    : `/dev/${encodeURIComponent(device)}/icon.png?v=1`;
 
   useEffect(() => {
     const onPrompt = (e: Event) => {
@@ -66,15 +70,16 @@ export function InstallSheet({ device, pkg, onOpen }: { device: string; pkg: str
         <img class="install-icon" src={icon} alt="" />
         <h1>{label}</h1>
         <p class="install-sub">
-          {device} · {pkg}
+          {pkg ? `${device} · ${pkg}` : device}
         </p>
         {state === "installed" ? (
           <p class="install-done">Installed. Open it from your home screen or app list.</p>
         ) : (
           <>
             <p class="install-text">
-              Install it as an app: it opens straight into {label} on {device}, in its own window and
-              with its own icon.
+              {pkg
+                ? `Install it as an app: it opens straight into ${label} on ${device}, in its own window and with its own icon.`
+                : `Install it as an app: it opens straight into the screen of ${label}, in its own window and with its own icon.`}
             </p>
             <button
               class="btn primary install-btn"

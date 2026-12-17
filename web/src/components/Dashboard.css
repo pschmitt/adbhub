@@ -483,3 +483,8 @@
   font-weight: 400;
   opacity: 0.85;
 }
+
+/* Room for the floating button's reach and the home indicator below the last card. */
+.stage-scroll.dash.has-fab {
+  padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+}

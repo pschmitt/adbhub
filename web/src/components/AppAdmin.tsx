@@ -106,7 +106,7 @@ function Icon({ name }: { name: keyof typeof ICONS }) {
  * (`navigator.install`) does it from here; elsewhere the app's page opens on
  * its install screen, since browsers only offer to install the page shown.
  */
-async function installPwa(href: string) {
+export async function installPwa(href: string) {
   const nav = navigator as Navigator & {
     install?: (url: string, manifestId: string) => Promise<unknown>;
   };

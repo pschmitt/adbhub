@@ -59,7 +59,16 @@ function clamp(v: number, lo: number, hi: number) {
  * the screen edge. A tap slides the keys out of that edge; dragging moves it
  * up and down or across, and it snaps back to the nearer side.
  */
-export function FloatingNav({ children }: { children: ComponentChildren }) {
+export function FloatingNav({
+  children,
+  plain = false,
+  title = "Navigation (drag to move)",
+}: {
+  children: ComponentChildren;
+  /** A flat list of actions (the dashboard's) instead of the stream's keys plus settings. */
+  plain?: boolean;
+  title?: string;
+}) {
   const [pos, setPos] = useState<Pos>(loadPos);
   const [open, setOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -135,7 +144,9 @@ export function FloatingNav({ children }: { children: ComponentChildren }) {
   const handleStyle = docked
     ? {
         top: `${cy - TAB_H / 2}px`,
-        ...(onRight ? { right: "0px" } : { left: "0px" }),
+        ...(onRight
+          ? { right: "env(safe-area-inset-right, 0px)" }
+          : { left: "env(safe-area-inset-left, 0px)" }),
       }
     : {
         top: `${cy - SIZE / 2}px`,
@@ -148,7 +159,7 @@ export function FloatingNav({ children }: { children: ComponentChildren }) {
       {open && (
         <div
           ref={panelRef}
-          class={`float-nav-panel ${onRight ? "from-right" : "from-left"}`}
+          class={`float-nav-panel ${onRight ? "from-right" : "from-left"}${plain ? " plain" : ""}`}
           style={{ top: `${cy + shift}px` }}
           onClick={() => setOpen(false)}
         >
@@ -158,7 +169,7 @@ export function FloatingNav({ children }: { children: ComponentChildren }) {
       <button
         class={`float-nav-handle${docked ? " docked" : " ball"}${onRight ? " right" : " left"}${open ? " open" : ""}${dragging ? " dragging" : ""}`}
         style={handleStyle}
-        title="Navigation (drag to move)"
+        title={title}
         aria-expanded={open}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
