@@ -13,6 +13,7 @@ import {
   useJobs,
 } from "../appJobs";
 import { portalRoot } from "../portal";
+import { BtnIcon } from "../icons";
 
 export type AdminAction =
   | "launch"
@@ -586,7 +587,7 @@ export function AppAdminDialog({ deviceId, deviceLabel, deviceImage, apps, reque
         {error && <div class="modal-msg err">{error}</div>}
         {!job && (
           <div class="modal-actions">
-            <button ref={cancelRef} class="btn" onClick={dismiss} disabled={submitting}>Cancel</button>
+            <button ref={cancelRef} class="btn" onClick={dismiss} disabled={submitting}><BtnIcon name="x" />Cancel</button>
             <button
               ref={confirmRef}
               class={danger ? "btn solid-danger" : "btn primary"}
@@ -600,12 +601,12 @@ export function AppAdminDialog({ deviceId, deviceLabel, deviceImage, apps, reque
         )}
         {job && !done && (
           <div class="modal-actions">
-            <button class="btn" onClick={dismiss}>Hide</button>
+            <button class="btn" onClick={dismiss}><BtnIcon name="chevronDown" />Hide</button>
           </div>
         )}
         {job && done && !allOk && (
           <div class="modal-actions">
-            <button ref={closeRef} class="btn primary" onClick={dismiss}>Close</button>
+            <button ref={closeRef} class="btn primary" onClick={dismiss}><BtnIcon name="x" />Close</button>
           </div>
         )}
       </div>
@@ -670,10 +671,11 @@ export function AppJobToasts({ deviceLabel, appLabel, shownJob, onOpen }: SnackP
               </span>
               {failed.length > 0 && (
                 <button class="job-toast-btn" onClick={() => setOpen(open === j.id ? null : j.id)}>
+                  <BtnIcon name={open === j.id ? "chevronUp" : "info"} />
                   {open === j.id ? "Hide" : "Failures"}
                 </button>
               )}
-              <button class="job-toast-btn" onClick={() => onOpen(j)}>Details</button>
+              <button class="job-toast-btn" onClick={() => onOpen(j)}><BtnIcon name="info" />Details</button>
               {j.done && (
                 <button class="job-toast-btn" aria-label="Dismiss" onClick={() => dismissJob(j.id)}>
                   <Icon name="deselect" />

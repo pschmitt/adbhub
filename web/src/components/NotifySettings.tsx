@@ -1,6 +1,7 @@
 import { appIconUrl } from "../appsLive";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { currentSubscription, ensureSubscription, pushCall, pushSupported, saveSubscription } from "../push";
+import { BtnIcon } from "../icons";
 
 interface App {
   package: string;
@@ -180,10 +181,12 @@ export function NotifySettings({ deviceId, deviceLabel, focusPackage, focusLabel
             <div class="notify-actions">
               {enabled && (
                 <button class="btn" disabled={busy} onClick={() => void test()}>
+                  <BtnIcon name="send" busy={busy} />
                   Send test
                 </button>
               )}
               <button class="btn primary" disabled={busy} onClick={() => void save()}>
+                <BtnIcon name="save" busy={busy} />
                 Save
               </button>
             </div>

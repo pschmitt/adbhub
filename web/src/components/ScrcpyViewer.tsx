@@ -10,6 +10,7 @@ import { closeInstalledApp, useBackGesture, useBackToDevice } from "../backGestu
 import { FloatingNav, useNavStyle } from "./FloatingNav";
 import { loadStatsForNerds, StatsForNerds } from "./StatsForNerds";
 import { portalRoot } from "../portal";
+import { BtnIcon } from "../icons";
 
 /** What the stream is asked for (the "Stats for nerds" overlay shows both); lite mode asks for less. */
 const REQUESTED_FPS = 60;
@@ -1546,6 +1547,7 @@ export function ScrcpyViewer({
                   <span>{deviceSilentTitle(devVol)}: you hear nothing.</span>
                   {devVol.muted && (
                     <button class="btn" onClick={() => void changeVolume({ muted: false })}>
+                      <BtnIcon name="speaker" />
                       Unmute
                     </button>
                   )}
@@ -1560,6 +1562,7 @@ export function ScrcpyViewer({
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14" /></svg>
                 </button>
                 <button class="btn" title="Mute or unmute the device (Alt+M)" onClick={() => sendKey(164)}>
+                  <BtnIcon name={devVol?.muted ? "speaker" : "speakerOff"} />
                   {devVol?.muted ? "Unmute" : "Mute"}
                 </button>
               </div>
@@ -1710,11 +1713,13 @@ export function ScrcpyViewer({
               setInstallEvent(null);
             }}
           >
+            <BtnIcon name="download" />
             Install app
           </button>
         )}
         {onExitRemoteApp && (
           <button class="btn" onClick={onExitRemoteApp}>
+            <BtnIcon name="x" />
             Close app
           </button>
         )}

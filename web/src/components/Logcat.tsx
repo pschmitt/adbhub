@@ -28,6 +28,7 @@ import {
   timeOf,
 } from "../logcat";
 import "./Logcat.css";
+import { BtnIcon } from "../icons";
 
 interface Props {
   deviceId: string;
@@ -727,6 +728,7 @@ export function Logcat({ deviceId, deviceLabel, online }: Props) {
         {reErr && <span class="lc-warn">Invalid regex: {reErr}</span>}
         {selected.size > 0 && (
           <button class="lc-link" onClick={() => setSelected(new Set())}>
+            <BtnIcon name="x" />
             {selected.size} selected · clear
           </button>
         )}

@@ -2,6 +2,7 @@ import type { ComponentChildren, JSX } from "preact";
 import { createPortal } from "preact/compat";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { portalRoot } from "../portal";
+import { BtnIcon } from "../icons";
 
 /** One row of a context menu (and, through the palette, of the command palette). */
 export interface MenuEntry {
@@ -286,9 +287,11 @@ export function ConfirmDialog({
         {children && <p class="modal-msg">{children}</p>}
         <div class="modal-actions">
           <button class="btn" onClick={onCancel}>
+            <BtnIcon name="x" />
             Cancel
           </button>
           <button ref={yes} class="btn primary" onClick={onConfirm}>
+            <BtnIcon name="check" />
             {confirmLabel}
           </button>
         </div>

@@ -4,6 +4,7 @@ import { Icon } from "./AppAdmin";
 import { AppIcon, SOURCE_INFO } from "./declaroidShared";
 import { DialogShell } from "./DeclaroidDetail";
 import "./DeclaroidDetail.css";
+import { BtnIcon } from "../icons";
 
 export interface ConfirmRow {
   package: string;
@@ -84,6 +85,7 @@ export function ConfirmList(props: {
       </ul>
       <div class="cf-actions">
         <button type="button" class="btn cf-cancel" onClick={props.onCancel}>
+          <BtnIcon name="x" />
           Cancel
         </button>
         <button

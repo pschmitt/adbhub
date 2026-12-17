@@ -1,5 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import "./InstallSheet.css";
+import { BtnIcon } from "../icons";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>;
@@ -86,6 +87,7 @@ export function InstallSheet({ device, pkg, onOpen }: { device: string; pkg?: st
               disabled={state !== "ready"}
               onClick={() => void install()}
             >
+              <BtnIcon name="download" busy={state === "waiting" || state === "installing"} />
               {state === "waiting" || state === "installing" ? "Preparing…" : "Install"}
             </button>
             {state === "manual" && (
@@ -96,6 +98,7 @@ export function InstallSheet({ device, pkg, onOpen }: { device: string; pkg?: st
           </>
         )}
         <button class="install-link" onClick={onOpen}>
+          <BtnIcon name="external" />
           {state === "installed" ? "Open it here" : "Open without installing"}
         </button>
       </div>

@@ -11,6 +11,7 @@ import {
 import { portalRoot } from "../portal";
 import { toastRoomRef } from "../toast";
 import "./AppAdmin.css";
+import { BtnIcon } from "../icons";
 
 const PART_WORDS: Record<string, string> = {
   install: "Installing",
@@ -81,10 +82,11 @@ export function DeclaroidJobToasts({ deviceLabel, shownDevice, onOpen }: Props) 
               </span>
               {failed.length > 0 && (
                 <button class="job-toast-btn" onClick={() => setOpen(open === j.id ? null : j.id)}>
+                  <BtnIcon name={open === j.id ? "chevronUp" : "info"} />
                   {open === j.id ? "Hide" : "Failures"}
                 </button>
               )}
-              <button class="job-toast-btn" onClick={() => onOpen(j)}>Details</button>
+              <button class="job-toast-btn" onClick={() => onOpen(j)}><BtnIcon name="info" />Details</button>
               {j.done && (
                 <button class="job-toast-btn" aria-label="Dismiss" onClick={() => dismissDeclaroidJob(j.id)}>
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>

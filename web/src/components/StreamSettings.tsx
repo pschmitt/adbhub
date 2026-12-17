@@ -2,6 +2,7 @@ import type { ComponentChildren, JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { pushBack } from "../backGesture";
 import "./streamSettings.css";
+import { BtnIcon } from "../icons";
 
 /** A Material-style on/off switch for menu and dialog rows (the row is the button). */
 export function Switch({ on }: { on: boolean }) {
@@ -274,15 +275,18 @@ export function StreamSettingsDialog({ settings, onClose, onApplied }: Props) {
               </span>
               <span class="sset-bar-btns">
                 <button class="sset-text-btn" onClick={() => setDraft({})}>
+                  <BtnIcon name="undo" />
                   Discard
                 </button>
                 <button class="sset-filled" onClick={apply}>
+                  <BtnIcon name="rotateCw" />
                   Apply and restart
                 </button>
               </span>
             </>
           ) : (
             <button class="sset-filled sset-done" onClick={onClose}>
+              <BtnIcon name="check" />
               Done
             </button>
           )}

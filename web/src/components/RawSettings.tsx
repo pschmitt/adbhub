@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { settingsCall, settingsUrl } from "./settingsApi";
+import { BtnIcon } from "../icons";
 
 type Ns = "system" | "secure" | "global";
 const NAMESPACES: Ns[] = ["system", "secure", "global"];
@@ -114,9 +115,11 @@ export function RawSettings({ deviceId }: Props) {
           onInput={(e) => setFilter(e.currentTarget.value)}
         />
         <button class="btn" disabled={loading} onClick={() => void load()}>
+          <BtnIcon name="rotate" busy={loading} />
           Refresh
         </button>
         <button class="btn primary" onClick={() => open({ mode: "add", key: "", orig: null, value: "", step: "form" })}>
+          <BtnIcon name="plus" />
           Add
         </button>
       </div>
@@ -141,12 +144,14 @@ export function RawSettings({ deviceId }: Props) {
                 class="btn"
                 onClick={() => open({ mode: "edit", key: e.key, orig: e.value, value: e.value, step: "form" })}
               >
+                <BtnIcon name="pencil" />
                 Edit
               </button>
               <button
                 class="btn danger"
                 onClick={() => open({ mode: "delete", key: e.key, orig: e.value, value: "", step: "confirm" })}
               >
+                <BtnIcon name="trash" />
                 Delete
               </button>
             </div>
@@ -196,6 +201,7 @@ export function RawSettings({ deviceId }: Props) {
                 </label>
                 <div class="notify-actions">
                   <button class="btn" onClick={() => setDialog(null)}>
+                    <BtnIcon name="x" />
                     Cancel
                   </button>
                   <button
@@ -203,6 +209,7 @@ export function RawSettings({ deviceId }: Props) {
                     disabled={dialog.key === "" || !!keyProblem || (dialog.mode === "edit" && dialog.value === dialog.orig)}
                     onClick={() => setDialog({ ...dialog, step: "confirm" })}
                   >
+                    <BtnIcon name="eye" />
                     Review
                   </button>
                 </div>
@@ -236,9 +243,11 @@ export function RawSettings({ deviceId }: Props) {
                     disabled={busy}
                     onClick={() => (dialog.mode === "delete" ? setDialog(null) : setDialog({ ...dialog, step: "form" }))}
                   >
+                    <BtnIcon name={dialog.mode === "delete" ? "x" : "arrowLeft"} />
                     {dialog.mode === "delete" ? "Cancel" : "Back"}
                   </button>
                   <button class={dialog.mode === "delete" ? "btn danger" : "btn primary"} disabled={busy} onClick={() => void commit()}>
+                    <BtnIcon name={dialog.mode === "delete" ? "trash" : "check"} busy={busy} />
                     {busy ? "Working…" : verb}
                   </button>
                 </div>

@@ -3,6 +3,7 @@ import { useEffect } from "preact/hooks";
 import { LITE_MODES, openLiteSettings, policy, setLiteMode, useConnection } from "../connection";
 import { usePortalRoot } from "../portal";
 import "../lite.css";
+import { BtnIcon } from "../icons";
 
 export function LeafIcon({ size = 16 }: { size?: number }) {
   return (
@@ -75,6 +76,7 @@ export function LiteDialog() {
         </dl>
         <div class="modal-actions">
           <button class="btn primary" onClick={() => openLiteSettings(false)}>
+            <BtnIcon name="check" />
             Done
           </button>
         </div>

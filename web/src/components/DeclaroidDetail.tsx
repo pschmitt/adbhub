@@ -25,6 +25,7 @@ import { type Details, INSTALLERS } from "./AppInfo";
 import { CopyButton } from "./DeviceInfo";
 import { AppIcon, Badge, type AppRow, SOURCE_INFO, SourceChip } from "./declaroidShared";
 import "./DeclaroidDetail.css";
+import { BtnIcon } from "../icons";
 
 const FOCUSABLE = 'button:not(:disabled), a[href], input:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
@@ -530,6 +531,7 @@ export function AppDetailDialog(p: AppDetailProps): JSX.Element {
           </div>
           <div class="dd-footer">
             <button type="button" class="btn" autoFocus onClick={() => setConfirm(null)}>
+              <BtnIcon name="x" />
               Cancel
             </button>
             <button type="button" class="btn solid-danger" disabled={!canAct} onClick={() => doConfirmed(confirm!)}>
@@ -651,6 +653,7 @@ export function ModuleDetailDialog(p: {
           )}
         </div>
         <button type="button" class="btn dd-end" onClick={p.onClose}>
+          <BtnIcon name="x" />
           Close
         </button>
       </div>

@@ -32,6 +32,7 @@ import { withToast } from "../toast";
 import { NotifySettings } from "./NotifySettings";
 import "./Notifications.css";
 import { portalRoot } from "../portal";
+import { BtnIcon } from "../icons";
 
 interface Props {
   deviceId: string;
@@ -734,6 +735,7 @@ export function Notifications({ deviceId, deviceLabel, online }: Props) {
                   run?.();
                 }}
               >
+                <BtnIcon name="undo" />
                 {snack.action.label}
               </button>
             )}
@@ -1118,6 +1120,7 @@ function Card({ n, title, hidden, now, onOpen, onDismiss, onBlocked, onHide, onU
         )}
         {expandable && (
           <button class="nm-link" onClick={() => setExpanded(!expanded)}>
+            <BtnIcon name={expanded ? "chevronUp" : "chevronDown"} />
             {expanded ? "Show less" : "Show more"}
           </button>
         )}
@@ -1130,10 +1133,12 @@ function Card({ n, title, hidden, now, onOpen, onDismiss, onBlocked, onHide, onU
                   class={replying === i ? "btn primary nm-action" : "btn nm-action"}
                   onClick={() => setReplying(replying === i ? null : i)}
                 >
+                  <BtnIcon name="reply" />
                   {a.title || "Reply"}
                 </button>
               ) : (
                 <button key={i} class="btn nm-action" onClick={() => onAction(i)}>
+                  <BtnIcon name="arrowRight" />
                   {a.title || `Action ${i + 1}`}
                 </button>
               ),
@@ -1327,9 +1332,11 @@ function Confirm({
         <div class="modal-msg">{children}</div>
         <div class="modal-actions">
           <button class="btn" onClick={onCancel}>
+            <BtnIcon name="x" />
             Cancel
           </button>
           <button class="btn danger" autoFocus onClick={onConfirm}>
+            <BtnIcon name="trash" />
             {action}
           </button>
         </div>

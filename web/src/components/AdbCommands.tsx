@@ -3,6 +3,7 @@ import { useState } from "preact/hooks";
 import { CopyButton } from "./DeviceInfo";
 import "./AdbCommands.css";
 import { portalRoot } from "../portal";
+import { BtnIcon } from "../icons";
 
 const HOST_KEY = "adbhub.proxyHost";
 
@@ -36,8 +37,8 @@ export function AdbCommands({
       <div class="modal-card adbcmd-card" role="dialog" aria-label={`ADB access to ${label}`}>
         <div class="modal-header">
           <h2>ADB access · {label}</h2>
-          <button class="btn icon-only" title="Close" onClick={onClose}>
-            ✕
+          <button class="btn icon-only" title="Close" aria-label="Close" onClick={onClose}>
+            <BtnIcon name="x" />
           </button>
         </div>
         <label class="adbcmd-host">

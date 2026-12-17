@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { toast, withToast } from "../toast";
 import "./FileExplorer.css";
 import { portalRoot } from "../portal";
+import { BtnIcon } from "../icons";
 
 /** The slice of a device the explorer needs (see `DeviceView` in App.tsx). */
 export interface ExplorerDevice {
@@ -538,6 +539,7 @@ function AskDialog({ ask, onDone }: { ask: Ask; onDone: () => void }) {
       )}
       <div class="modal-actions">
         <button class="btn" onClick={() => finish(ask.kind === "prompt" ? null : false)}>
+          <BtnIcon name="x" />
           Cancel
         </button>
         <button
@@ -545,6 +547,7 @@ function AskDialog({ ask, onDone }: { ask: Ask; onDone: () => void }) {
           disabled={ask.kind === "prompt" && !value.trim()}
           onClick={submit}
         >
+          <BtnIcon name={ask.danger ? "trash" : "check"} />
           {ask.confirm}
         </button>
       </div>
@@ -677,6 +680,7 @@ function ZoomImage({ src, alt, onSwipe }: { src: string; alt: string; onSwipe?: 
       />
       {view.s > 1 && (
         <button class="btn fx-zoom-reset" onClick={() => setView({ s: 1, x: 0, y: 0 })} onPointerDown={(e) => e.stopPropagation()}>
+          <BtnIcon name="rotate" />
           {Math.round(view.s * 100)}% · Reset
         </button>
       )}
@@ -833,6 +837,7 @@ function CopyDialog({
       </div>
       <div class="modal-actions">
         <button class="btn" onClick={onClose}>
+          <BtnIcon name="x" />
           Cancel
         </button>
         <button
@@ -952,6 +957,7 @@ function TransferPanel({ items, onClear }: { items: Transfer[]; onClear: () => v
         <span>{busy ? "Uploading…" : "Transfers"}</span>
         {!busy && (
           <button class="btn" onClick={onClear}>
+            <BtnIcon name="eraser" />
             Clear
           </button>
         )}

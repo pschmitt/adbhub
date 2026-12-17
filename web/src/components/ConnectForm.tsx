@@ -1,6 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { renderQrSvg } from "../qr";
+import { BtnIcon } from "../icons";
 
 interface Props {
   /** Start on this tab (pairing a scan result opens "code"). */
@@ -207,6 +208,7 @@ export function ConnectForm({ initialMode, initialTarget, server }: Props) {
             />
           </label>
           <button class="btn primary" type="submit" disabled={busy}>
+            <BtnIcon name="plug" busy={busy} />
             {busy ? "Connecting..." : "Connect"}
           </button>
         </form>
@@ -238,6 +240,7 @@ export function ConnectForm({ initialMode, initialTarget, server }: Props) {
             />
           </label>
           <button class="btn primary" type="submit" disabled={busy}>
+            <BtnIcon name="link" busy={busy} />
             {busy ? "Pairing..." : "Pair device"}
           </button>
         </form>
@@ -256,6 +259,7 @@ export function ConnectForm({ initialMode, initialTarget, server }: Props) {
               </div>
               {qr.status !== "waiting" && (
                 <button class="btn" onClick={() => void startQr()}>
+                  <BtnIcon name="qr" />
                   New QR code
                 </button>
               )}

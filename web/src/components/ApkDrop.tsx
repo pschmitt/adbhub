@@ -23,6 +23,7 @@ import {
 } from "../apkDrop";
 import { usePortalRoot } from "../portal";
 import { toast } from "../toast";
+import { BtnIcon } from "../icons";
 
 /** One dropped file on its way to the hub. */
 interface Upload {
@@ -536,17 +537,17 @@ export function ApkDropHost() {
                 </div>
               )}
               <div class="modal-actions">
-                {batch.phase === "stage" && <button class="btn" onClick={cancel}>Cancel</button>}
+                {batch.phase === "stage" && <button class="btn" onClick={cancel}><BtnIcon name="x" />Cancel</button>}
                 {batch.phase === "confirm" && (
                   <>
-                    <button class="btn" onClick={cancel}>Cancel</button>
-                    <button class="btn primary" disabled={everyBlocked || !batch.apps.length} onClick={start}>Install</button>
+                    <button class="btn" onClick={cancel}><BtnIcon name="x" />Cancel</button>
+                    <button class="btn primary" disabled={everyBlocked || !batch.apps.length} onClick={start}><BtnIcon name="download" />Install</button>
                   </>
                 )}
                 {batch.phase === "done" && batch.apps.some((a) => a.status === "err" && a.info.device?.relation === "downgrade" && !batch.downgrade) && (
-                  <button class="btn" onClick={retry}>Allow downgrade</button>
+                  <button class="btn" onClick={retry}><BtnIcon name="rotateCw" />Allow downgrade</button>
                 )}
-                {batch.phase === "done" && <button class="btn primary" onClick={close}>Close</button>}
+                {batch.phase === "done" && <button class="btn primary" onClick={close}><BtnIcon name="x" />Close</button>}
               </div>
             </div>
           </div>,

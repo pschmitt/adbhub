@@ -3,6 +3,7 @@ import { createPortal } from "preact/compat";
 import { useEffect, useState } from "preact/hooks";
 import { CopyButton } from "./DeviceInfo";
 import { portalRoot } from "../portal";
+import { BtnIcon } from "../icons";
 
 interface Permission {
   name: string;
@@ -254,6 +255,7 @@ export function AppInfoDialog({
                 ))}
                 {other.length > 0 && (
                   <button class="btn appinfo-more" onClick={() => setAllPerms(!allPerms)}>
+                    <BtnIcon name={allPerms ? "chevronUp" : "chevronDown"} />
                     {allPerms ? "Hide" : "Show"} {other.length} other permission{other.length === 1 ? "" : "s"}
                   </button>
                 )}

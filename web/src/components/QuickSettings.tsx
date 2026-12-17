@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { settingsCall, settingsUrl } from "./settingsApi";
+import { BtnIcon } from "../icons";
 
 interface Option {
   value: string;
@@ -167,6 +168,7 @@ export function QuickSettings({ deviceId, transports = [] }: Props) {
       <div class="settings-toolbar">
         <span class="settings-note">Applied directly on the device as the ADB shell user.</span>
         <button class="btn" disabled={loading} onClick={() => void load()}>
+          <BtnIcon name="rotate" busy={loading} />
           Refresh
         </button>
       </div>
@@ -192,6 +194,7 @@ export function QuickSettings({ deviceId, transports = [] }: Props) {
                       <span>{CONFIRM_OFF[item.key](tcpOnly)}</span>
                       <div class="setting-confirm-actions">
                         <button class="btn" onClick={() => setConfirmOff(null)}>
+                          <BtnIcon name="x" />
                           Keep on
                         </button>
                         <button
@@ -201,6 +204,7 @@ export function QuickSettings({ deviceId, transports = [] }: Props) {
                             void apply(item, "0");
                           }}
                         >
+                          <BtnIcon name="power" />
                           Turn off anyway
                         </button>
                       </div>
