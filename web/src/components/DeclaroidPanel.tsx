@@ -6,12 +6,15 @@ import { type AnsiSpan, parseAnsi, stripAnsi } from "../ansi";
 import {
   type DeclaroidJob,
   type DeclaroidJobItem,
+  jobRows,
+  loadDeviceJobs,
   runningJob,
   submitDeclaroidApply,
   useDeclaroidJobs,
 } from "../declaroidJobs";
 import { appsBreakdown, enforceLabel, isProtectedPkg, planIsStale } from "../declaroidPlan";
 import { FDROID_PATH, GITHUB_PATH, GOOGLE_PLAY_PATH, NIXOS_PATH } from "../sourceIcons";
+import { collapseKey, collapsedText } from "../logCollapse";
 import "./DeclaroidPanel.css";
 
 /* ---- declaroid --json events (see declaroid docs/commands.md) ---- */
@@ -392,7 +395,8 @@ function AppLine({
 }): JSX.Element {
   // The step events of the open stream are the freshest; the hub's job covers
   // what the stream has not reached (waiting) and what a reopened panel missed.
-  const step: AppRow["step"] = row.step ?? (job?.live && job.state !== "ok" ? job.state : undefined);
+  const step: AppRow["step"] =
+    row.step ?? (job?.live && job.state !== "ok" ? job.state : job?.state === "error" ? "error" : undefined);
   const dev = encodeURIComponent(deviceId);
   useIconGeneration(deviceId);
   const pkg = encodeURIComponent(row.package);
@@ -502,6 +506,12 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
   const [off, setOff] = useState<Record<string, boolean>>({});
   const allJobs = useDeclaroidJobs();
   const attachedRef = useRef<string | null>(null);
+  const collapseRef = useRef<{ key: string | null; line: LogLine | null; first: string; count: number }>({
+    key: null,
+    line: null,
+    first: "",
+    count: 0,
+  });
   const [part, setPart] = useState<Part | null>(null);
   const [labels, setLabels] = useState<Record<string, string>>({});
   const [noConfig, setNoConfig] = useState<string | null>(null);
@@ -547,10 +557,21 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
   };
 
   const appendLog = (text: string, level?: LogLine["level"]): LogLine => {
+    // A flood of lines that differ only by the store path they name (nix
+    // copying or failing hundreds of APKs) is one line with a count.
+    const key = collapseKey(stripAnsi(text));
+    const last = linesRef.current[linesRef.current.length - 1];
+    if (key && last && collapseRef.current.key === key && collapseRef.current.line === last) {
+      collapseRef.current.count++;
+      setLine(last, collapsedText(collapseRef.current.first, collapseRef.current.count), level);
+      bump();
+      return last;
+    }
     const line = { id: nextId.current++, text: "", spans: [] } as LogLine;
     setLine(line, text, level);
     const lines = linesRef.current;
     lines.push(line);
+    collapseRef.current = key ? { key, line, first: text, count: 1 } : { key: null, line: null, first: "", count: 0 };
     if (lines.length > MAX_LOG_LINES) lines.splice(0, lines.length - MAX_LOG_LINES);
     bump();
     return line;
@@ -736,7 +757,10 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
   };
 
   /** Re-plans; resolves true when the plan completed without errors. */
-  const refreshPlan = async (keepLog = false): Promise<boolean> => {
+  const refreshPlan = async (keepLog = false, force = false): Promise<boolean> => {
+    // Nothing is planned while a run goes on this device: the panel shows the
+    // run, and plans again when it is over.
+    if (!force && runningJob(deviceId)) return false;
     const signal = begin("planning");
     if (!keepLog) clearLog();
     setTextMode(false);
@@ -802,10 +826,13 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
     if (note) appendLog(`INF ${note}`);
     setLogOpen(true);
     setTextMode(false);
-    // Rows keep their diff state; steps then update them live.
-    setApps((prev) =>
-      Object.fromEntries(Object.entries(prev).map(([k, r]) => [k, { ...r, step: undefined }])),
-    );
+    // Rows keep their diff state; steps then update them live. With no plan
+    // yet, the run's own items are the rows.
+    const hub = runningJob(deviceId);
+    setApps((prev) => {
+      const base = Object.keys(prev).length > 0 ? prev : fromJob(hub);
+      return Object.fromEntries(Object.entries(base).map(([k, r]) => [k, { ...r, step: undefined }]));
+    });
     let ok = false;
     try {
       ok = await stream(`/api/declaroid/jobs/${encodeURIComponent(jobId)}/stream`, "GET", signal);
@@ -814,13 +841,35 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
     }
     if (signal.aborted) return;
     setPhase("idle");
-    if (!ok) reportFailure("declaroid apply");
-    else {
+    if (!ok) {
+      // The rows show what failed (the run's items keep their reasons). With no
+      // plan at all yet, plan now so there is something besides the log.
+      if (planned) reportFailure("declaroid apply");
+      else await refreshPlan(true, true);
+    } else {
       // The removed rows go at once; the re-plan then confirms what is really left.
       if (gone.length > 0) setApps((prev) => Object.fromEntries(Object.entries(prev).filter(([k]) => !gone.includes(k))));
-      await refreshPlan(true);
+      await refreshPlan(true, true);
     }
   };
+
+  /** Rows for the items of a run, for a panel that has no plan to show. */
+  const fromJob = (job: DeclaroidJob | undefined): Record<string, AppRow> =>
+    Object.fromEntries(
+      (job ? jobRows(job) : []).map((r) => [
+        r.package,
+        {
+          package: r.package,
+          label: r.label,
+          source: "",
+          status: "",
+          action: r.action,
+          installed: r.action !== "install",
+          current: null,
+          wanted: null,
+        } as AppRow,
+      ]),
+    );
 
   // A run that is going on the hub (started before this panel opened, or from
   // another browser) is followed as soon as the panel is free.
@@ -914,9 +963,18 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [plannedAt]);
 
-  // Plan on first view and whenever the device changes (the parent keys us).
+  // First view (the parent keys us by device): a run going on the hub comes
+  // first -- its log and row status show at once and nothing is planned until
+  // it is over. Otherwise plan.
   useEffect(() => {
-    if (online) void refreshPlan();
+    void (async () => {
+      const live = (await loadDeviceJobs(deviceId)).find((j) => !j.done);
+      if (live) {
+        await attach(live.id, [], "a declaroid run is going on this device; following it");
+      } else if (online) {
+        await refreshPlan();
+      }
+    })();
     return () => abortRef.current?.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deviceId]);
@@ -984,7 +1042,7 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
             class="btn icon-only"
             title="Refresh plan"
             aria-label="Refresh plan"
-            disabled={busy || !online}
+            disabled={busy || !online || liveId !== null}
             onClick={() => void refreshPlan()}
           >
             {phase === "planning" ? <span class="dp-spin" /> : <DpIcon name="refresh" />}

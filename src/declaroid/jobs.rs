@@ -227,19 +227,38 @@ impl DeclaroidJobs {
                 e.lines.drain(..e.lines.len() - MAX_LINES);
             }
             let _ = e.lines_tx.send(line.to_owned());
+            if let Some(why) = line.strip_prefix("__ERROR__:") {
+                e.last_error = why.to_owned();
+            }
             if let Some(code) = line.strip_prefix(EXIT_PREFIX) {
                 e.view.done = true;
                 e.view.ok = code.trim() == "0";
                 e.ended = Some(Instant::now());
-                // Whatever never ran has no pending state any more.
-                for i in e
-                    .view
-                    .items
-                    .iter_mut()
-                    .filter(|i| matches!(i.state, ItemState::Running))
-                {
-                    i.state = ItemState::Error;
-                    i.error = "declaroid ended before this finished".into();
+                // A step that never finished has no pending state any more. A
+                // failed run did not reach the items still waiting either: they
+                // failed, with the last error the run printed.
+                let reason = if e.last_error.is_empty() {
+                    "run failed before this step".to_owned()
+                } else {
+                    e.last_error.clone()
+                };
+                let ok = e.view.ok;
+                for i in e.view.items.iter_mut() {
+                    match i.state {
+                        ItemState::Running => {
+                            i.state = ItemState::Error;
+                            i.error = if ok || e.last_error.is_empty() {
+                                "declaroid ended before this finished".into()
+                            } else {
+                                reason.clone()
+                            };
+                        }
+                        ItemState::Waiting if !ok => {
+                            i.state = ItemState::Error;
+                            i.error = reason.clone();
+                        }
+                        _ => {}
+                    }
                 }
                 changed = Some(e.view.clone());
             } else if let Some(ev) = super::parse_event_line(line) {
@@ -262,6 +281,10 @@ fn apply_event(e: &mut Entry, ev: DeclaroidEvent) -> Option<JobView> {
     match ev {
         DeclaroidEvent::Log { level, message } if level.as_deref() == Some("error") => {
             e.last_error = message;
+            None
+        }
+        DeclaroidEvent::Error { message, code } => {
+            e.last_error = if message.is_empty() { code } else { message };
             None
         }
         DeclaroidEvent::Step {
@@ -423,6 +446,45 @@ mod tests {
         jobs.push_line(&v.id, "later");
         assert_eq!(rx.try_recv().unwrap(), "later");
         assert!(jobs.follow("nope").is_none());
+    }
+
+    #[test]
+    fn a_failed_run_fails_the_items_it_never_reached_with_the_last_error() {
+        let jobs = DeclaroidJobs::new();
+        let v = fresh(jobs.submit("d", spec(&["enforce"]), &["com.a".into(), "com.b".into()]));
+        jobs.push_line(
+            &v.id,
+            r#"{"event":"log","level":"error","message":"index update failed: connection refused"}"#,
+        );
+        jobs.push_line(&v.id, "__EXIT__:1");
+        let end = jobs.get(&v.id).unwrap();
+        assert!(end.done && !end.ok);
+        for i in &end.items {
+            assert_eq!(i.state, ItemState::Error);
+            assert_eq!(i.error, "index update failed: connection refused");
+        }
+        assert_eq!(end.failed().len(), 2);
+    }
+
+    #[test]
+    fn without_any_error_line_the_reason_says_the_run_failed_first() {
+        let jobs = DeclaroidJobs::new();
+        let v = fresh(jobs.submit("d", spec(&[]), &["com.a".into()]));
+        jobs.push_line(&v.id, "__EXIT__:1");
+        assert_eq!(
+            jobs.get(&v.id).unwrap().items[0].error,
+            "run failed before this step"
+        );
+    }
+
+    #[test]
+    fn a_successful_run_leaves_unreached_items_alone() {
+        let jobs = DeclaroidJobs::new();
+        let v = fresh(jobs.submit("d", spec(&[]), &["com.a".into()]));
+        jobs.push_line(&v.id, "__EXIT__:0");
+        let end = jobs.get(&v.id).unwrap();
+        assert!(end.ok);
+        assert_eq!(end.items[0].state, ItemState::Waiting);
     }
 
     #[test]

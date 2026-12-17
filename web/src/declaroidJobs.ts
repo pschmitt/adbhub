@@ -66,6 +66,30 @@ export function runningItem(device: string, pkg: string): DeclaroidJobItem | und
   return j?.items.find((i) => i.package === pkg);
 }
 
+/** The action a job item belongs to in the plan's sections. */
+export function itemAction(job: DeclaroidJob, item: DeclaroidJobItem): "install" | "remove" | "extra" {
+  const phase = item.phase || (job.spec.only.includes("enforce") ? "enforce" : job.spec.only.includes("remove") ? "uninstall" : "install");
+  return phase === "enforce" ? "extra" : phase === "uninstall" ? "remove" : "install";
+}
+
+/** What the panel shows for a device with a run going and no plan yet: the run's own items. */
+export function jobRows(job: DeclaroidJob): { package: string; label: string; action: "install" | "remove" | "extra" }[] {
+  return job.items.map((i) => ({ package: i.package, label: i.label, action: itemAction(job, i) }));
+}
+
+/** The jobs of one device the hub knows (the panel asks first, before the event stream has said anything). */
+export async function loadDeviceJobs(device: string): Promise<DeclaroidJob[]> {
+  try {
+    const res = await fetch(`/api/devices/${encodeURIComponent(device)}/declaroid/jobs`);
+    if (!res.ok) return [];
+    const list = (await res.json()) as DeclaroidJob[];
+    for (const j of list) upsertDeclaroidJob(j);
+    return list;
+  } catch {
+    return [];
+  }
+}
+
 /** The run going on a device, if any. */
 export function runningJob(device: string): DeclaroidJob | undefined {
   return [...jobs.values()].find((j) => j.device === device && !j.done);

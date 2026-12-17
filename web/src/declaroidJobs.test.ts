@@ -7,6 +7,7 @@ import {
   isDeclaroidDismissed,
   jobFailed,
   jobProgress,
+  jobRows,
   latestJob,
   runningItem,
   runningJob,
@@ -57,4 +58,23 @@ test("jobs that ended before the page opened are not toasted", () => {
   assert.equal(latestJob("d2")?.id, "live");
   dismissDeclaroidJob("live");
   assert.equal(isDeclaroidDismissed("live"), true);
+});
+
+test("a run with no plan yet is shown from its own items", () => {
+  const j = job("rows", {
+    spec: { only: ["enforce"], packages: [], enforce_only: ["com.a"] },
+    items: [
+      { package: "com.a", label: "Withings", phase: "", state: "waiting", error: "" },
+      { package: "com.b", label: "B", phase: "install", state: "running", error: "" },
+      { package: "com.c", label: "C", phase: "uninstall", state: "ok", error: "" },
+    ],
+  });
+  assert.deepEqual(
+    jobRows(j).map((r) => [r.package, r.action]),
+    [
+      ["com.a", "extra"],
+      ["com.b", "install"],
+      ["com.c", "remove"],
+    ],
+  );
 });

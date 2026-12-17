@@ -50,7 +50,13 @@ override.
   the packages the client expects to see touched; each job item goes
   `waiting`, `running`, `ok` or `error` (with the reason) from declaroid's
   per-package `step` events, which the panel shows per row. A toast follows a
-  run while its panel is closed. `adbhub declaroid apply` follows the job
+  run while its panel is closed. A run that ends with an error marks the items
+it never reached as failed, with the last error it printed (or "run failed
+before this step"). Opening the tab while a run goes on follows it at once
+(the log and the row status, built from the run's own items) and plans only
+when it is over. The log folds lines that differ only by a Nix store path
+("copying path ...", "path ... is required, but there is no substituter ...")
+into one line with a count. `adbhub declaroid apply` follows the job
   and prints its id; Ctrl-C only stops watching, and `adbhub jobs` lists the
   runs next to the app actions.
 - **No config for a device**: when declaroid reports the
