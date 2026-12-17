@@ -1,5 +1,6 @@
 import type { ComponentChildren, JSX } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { appIconUrl, iconGeneration, onIconGeneration } from "../appsLive";
 import { AnsiSpans } from "../AnsiText";
 import { type AnsiSpan, parseAnsi, stripAnsi } from "../ansi";
 import {
@@ -107,6 +108,16 @@ const ICONS = {
     </>
   ),
 } as const;
+
+/** Re-renders when the hub read the device's app list, so icons are asked for again. */
+function useIconGeneration(deviceId: string): number {
+  const [gen, setGen] = useState(iconGeneration(deviceId));
+  useEffect(() => {
+    setGen(iconGeneration(deviceId));
+    return onIconGeneration(() => setGen(iconGeneration(deviceId)));
+  }, [deviceId]);
+  return gen;
+}
 
 function DpIcon({ name, size = 16 }: { name: keyof typeof ICONS; size?: number }): JSX.Element {
   return (
@@ -234,6 +245,8 @@ function toRow(ev: Ev): AppRow {
 
 function AppIcon({ src, label }: { src: string | null; label: string }): JSX.Element {
   const [failed, setFailed] = useState(false);
+  // A new address (the hub read the list) gets another try.
+  useEffect(() => setFailed(false), [src]);
   if (!src || failed) {
     return (
       <div class="dp-icon dp-icon-ph" aria-hidden="true">
@@ -381,12 +394,13 @@ function AppLine({
   // what the stream has not reached (waiting) and what a reopened panel missed.
   const step: AppRow["step"] = row.step ?? (job?.live && job.state !== "ok" ? job.state : undefined);
   const dev = encodeURIComponent(deviceId);
+  useIconGeneration(deviceId);
   const pkg = encodeURIComponent(row.package);
   // On the device: its own icon. Not there yet: the hub looks in the APK bundle,
   // then the store; no icon leaves the letter placeholder.
   const iconSrc =
     row.installed || step === "ok"
-      ? `/api/devices/${dev}/apps/${pkg}/icon.png`
+      ? appIconUrl(deviceId, row.package)
       : `/api/devices/${dev}/declaroid/icon/${pkg}.png?source=${encodeURIComponent(row.source)}`;
   const muted = (row.action === "keep" || row.action === "kept") && !step;
   // The config often names no label: the hub's catalog (installed) or the bundle's APK has one.

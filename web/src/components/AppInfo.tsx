@@ -1,3 +1,4 @@
+import { appIconUrl } from "../appsLive";
 import { createPortal } from "preact/compat";
 import { useEffect, useState } from "preact/hooks";
 import { CopyButton } from "./DeviceInfo";
@@ -172,7 +173,7 @@ export function AppInfoDialog({
           <div class="info-head">
             <img
               class="appinfo-icon"
-              src={`/api/devices/${encodeURIComponent(deviceId)}/apps/${encodeURIComponent(app.package)}/icon.png?v=3`}
+              src={appIconUrl(deviceId, app.package)}
               alt=""
             />
             <div class="appinfo-title">

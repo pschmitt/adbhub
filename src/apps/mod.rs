@@ -78,9 +78,17 @@ pub struct AppCatalog {
     /// device -> serializes refreshes of its list.
     locks:
         std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+    /// device -> when a list read was last started because an icon was missing.
+    heals: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
     /// Admin actions running (or recently finished) in the background.
     pub jobs: jobs::AppJobs,
 }
+
+/// Least time between two reads of a device's list started by a missing icon
+/// when the device has no list at all yet.
+pub const HEAL_FIRST_READ: Duration = Duration::from_secs(60);
+/// Same, when the list exists but lacks the package asked for.
+pub const HEAL_UNKNOWN_PACKAGE: Duration = Duration::from_secs(600);
 
 impl AppCatalog {
     pub fn new(cache_dir: PathBuf, scrcpy_jar: Option<PathBuf>) -> Self {
@@ -92,6 +100,7 @@ impl AppCatalog {
             events: tokio::sync::broadcast::channel(64).0,
             generations: Default::default(),
             locks: Default::default(),
+            heals: Default::default(),
             jobs: jobs::AppJobs::new(),
         }
     }
@@ -234,6 +243,31 @@ impl AppCatalog {
     /// Drop the cached app list of a device so the next listing refetches it.
     pub async fn invalidate(&self, device_id: &str) {
         let _ = tokio::fs::remove_file(self.device_dir(device_id).join(CATALOG_FILE)).await;
+    }
+
+    /// Whether an icon request that got the generated fallback should start a
+    /// read of the device's list, and how long to wait before the next one:
+    /// the list was never read, or it does not know the package. A package the
+    /// list knows without an icon needs no read (reading would not give one).
+    pub async fn heal_interval(&self, device_id: &str, package: &str) -> Option<Duration> {
+        match self.read_catalog(device_id).await {
+            None => Some(HEAL_FIRST_READ),
+            Some(apps) if !apps.iter().any(|a| a.package == package) => Some(HEAL_UNKNOWN_PACKAGE),
+            Some(_) => None,
+        }
+    }
+
+    /// Records a list read for `device_id` at `now` unless one started less
+    /// than `min` ago. True: the caller reads.
+    pub fn claim_heal(&self, device_id: &str, now: std::time::Instant, min: Duration) -> bool {
+        let mut heals = self.heals.lock().expect("heal map");
+        if let Some(last) = heals.get(device_id)
+            && now.saturating_duration_since(*last) < min
+        {
+            return false;
+        }
+        heals.insert(device_id.to_owned(), now);
+        true
     }
 
     /// Return cached app info if known.
@@ -486,6 +520,50 @@ pub(crate) fn apply_hub_badge(img: &mut RgbaImage) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn catalog(name: &str) -> AppCatalog {
+        let dir = std::env::temp_dir().join(format!("adbhub-apps-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        AppCatalog::new(dir, None)
+    }
+
+    #[test]
+    fn heal_reads_are_deduplicated_per_device() {
+        let c = catalog("dedupe");
+        let t0 = std::time::Instant::now();
+        let min = Duration::from_secs(60);
+        assert!(c.claim_heal("tv", t0, min));
+        assert!(!c.claim_heal("tv", t0 + Duration::from_secs(59), min));
+        // Another device is independent.
+        assert!(c.claim_heal("phone", t0 + Duration::from_secs(1), min));
+        // A refused claim does not extend the window.
+        assert!(c.claim_heal("tv", t0 + Duration::from_secs(61), min));
+        assert!(!c.claim_heal("tv", t0 + Duration::from_secs(100), min));
+    }
+
+    #[tokio::test]
+    async fn heal_is_wanted_for_an_unread_list_or_an_unknown_package() {
+        let c = catalog("wanted");
+        assert_eq!(c.heal_interval("tv", "org.a").await, Some(HEAL_FIRST_READ));
+        let app = |p: &str, has_icon| RemoteApp {
+            package: p.to_owned(),
+            activity: None,
+            label: p.to_owned(),
+            has_icon,
+            secure: false,
+            system: false,
+            uninstallable: true,
+        };
+        tokio::fs::create_dir_all(c.device_dir("tv")).await.unwrap();
+        c.write_catalog("tv", &[app("org.a", false)]).await.unwrap();
+        // Known without an icon: reading again would not help.
+        assert_eq!(c.heal_interval("tv", "org.a").await, None);
+        assert_eq!(
+            c.heal_interval("tv", "org.b").await,
+            Some(HEAL_UNKNOWN_PACKAGE)
+        );
+        let _ = std::fs::remove_dir_all(c.device_dir("tv").parent().unwrap());
+    }
 
     #[test]
     fn parses_pm_query_activities_output() {

@@ -1,7 +1,7 @@
 // Run with: node --test src/appsLive.test.ts
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { affects, appIconUrl, bumpIcons, toastsFor } from "./appsLive.ts";
+import { affects, appIconUrl, bumpIcons, noteGeneration, onIconGeneration, toastsFor } from "./appsLive.ts";
 
 const app = (package_: string, label: string) => ({ package: package_, label });
 
@@ -42,4 +42,19 @@ test("an updated app gets a new icon address", () => {
   assert.ok(appIconUrl("p", "org.a").endsWith("icon.png?v=3&r=1"));
   assert.equal(appIconUrl("p", "org.b"), appIconUrl("p", "org.b"));
   assert.ok(!appIconUrl("q", "org.a").includes("&r="));
+});
+
+test("a new list generation changes every icon address of the device", () => {
+  let calls = 0;
+  const off = onIconGeneration(() => calls++);
+  assert.ok(appIconUrl("wd3", "org.a").endsWith("icon.png?v=3"));
+  assert.equal(noteGeneration("wd3", 2), true);
+  assert.ok(appIconUrl("wd3", "org.a").endsWith("icon.png?v=3&g=2"));
+  assert.ok(appIconUrl("other", "org.a").endsWith("icon.png?v=3"));
+  // The same or an older generation (a replayed event) changes nothing.
+  assert.equal(noteGeneration("wd3", 2), false);
+  assert.equal(noteGeneration("wd3", 1), false);
+  assert.equal(noteGeneration(null, 5), false);
+  assert.equal(calls, 1);
+  off();
 });

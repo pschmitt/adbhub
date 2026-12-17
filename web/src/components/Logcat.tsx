@@ -1,3 +1,4 @@
+import { appIconUrl } from "../appsLive";
 import { isLite, policy } from "../connection";
 import { createPortal } from "preact/compat";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -355,7 +356,7 @@ export function Logcat({ deviceId, deviceLabel, online }: Props) {
                 class="lc-pkg-icon"
                 loading="lazy"
                 alt=""
-                src={`/api/devices/${encodeURIComponent(deviceId)}/apps/${encodeURIComponent(e.pkg)}/icon.png`}
+                src={appIconUrl(deviceId, e.pkg)}
               />
             )}
             {info?.label ?? e.pkg}
@@ -574,7 +575,7 @@ export function Logcat({ deviceId, deviceLabel, online }: Props) {
               return (
                 <span class="lc-chip" key={a} title={a}>
                   {info?.has_icon ? (
-                    <img class="lc-pkg-icon" alt="" src={`/api/devices/${encodeURIComponent(deviceId)}/apps/${encodeURIComponent(a)}/icon.png`} />
+                    <img class="lc-pkg-icon" alt="" src={appIconUrl(deviceId, a)} />
                   ) : (
                     <Ico name="android" size={13} />
                   )}
@@ -829,7 +830,7 @@ function AppPicker({ deviceId, apps, chosen, onToggle, onClear, onForeground, on
             <button key={a.package} role="option" aria-selected={on} class={on ? "menu-item active" : "menu-item"} onClick={() => onToggle(a.package)}>
               <span class="menu-item-icon">
                 {a.has_icon ? (
-                  <img class="lc-pkg-icon big" alt="" loading="lazy" src={`/api/devices/${encodeURIComponent(deviceId)}/apps/${encodeURIComponent(a.package)}/icon.png`} />
+                  <img class="lc-pkg-icon big" alt="" loading="lazy" src={appIconUrl(deviceId, a.package)} />
                 ) : (
                   <Ico name="android" size={18} />
                 )}

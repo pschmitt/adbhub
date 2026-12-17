@@ -1247,14 +1247,12 @@ async fn app_icon(
 ) -> Response {
     let badge = q.badge.unwrap_or(false);
     match state.apps.get_icon_png(&id, &pkg, badge).await {
-        Ok((png, real)) => (
-            [
-                (header::CONTENT_TYPE, "image/png"),
-                (header::CACHE_CONTROL, icon_cache_control(real)),
-            ],
-            png,
-        )
-            .into_response(),
+        Ok((png, real)) => {
+            if !real {
+                heal_icons(&state, &id, &pkg);
+            }
+            icon_response(png, real)
+        }
         Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
     }
 }
@@ -2114,19 +2112,65 @@ fn icon_cache_control(real: bool) -> &'static str {
     }
 }
 
+fn icon_response(png: Vec<u8>, real: bool) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, icon_cache_control(real)),
+            (
+                header::HeaderName::from_static("x-icon-fallback"),
+                if real { "0" } else { "1" },
+            ),
+        ],
+        png,
+    )
+        .into_response()
+}
+
+/// A generated fallback went out because the hub never read the device's app
+/// list (a new or renamed device), or the list lacks the package. Read the
+/// list in the background, at most once per interval per device and never
+/// for an offline one: the `apps` event then tells the viewers to ask again,
+/// and the package watcher starts following the device.
+fn heal_icons(state: &Arc<AppState>, device: &str, pkg: &str) {
+    let state = state.clone();
+    let device = device.to_owned();
+    let pkg = pkg.to_owned();
+    tokio::spawn(async move {
+        let Some(min) = state.apps.heal_interval(&device, &pkg).await else {
+            return;
+        };
+        let Ok(dev) = state.registry.resolve(&device).await else {
+            return;
+        };
+        if !dev.is_online()
+            || !state
+                .apps
+                .claim_heal(&device, std::time::Instant::now(), min)
+        {
+            return;
+        }
+        if let Err(err) = state
+            .apps
+            .heal(state.registry.adb_for(&dev), &device, &dev.serial)
+            .await
+        {
+            tracing::debug!(%device, "reading the app list for a missing icon failed: {err:#}");
+        }
+    });
+}
+
 async fn remote_app_icon(
     State(state): State<Arc<AppState>>,
     Path((device, pkg)): Path<(String, String)>,
 ) -> Response {
     match state.apps.get_icon_png(&device, &pkg, true).await {
-        Ok((png, real)) => (
-            [
-                (header::CONTENT_TYPE, "image/png"),
-                (header::CACHE_CONTROL, icon_cache_control(real)),
-            ],
-            png,
-        )
-            .into_response(),
+        Ok((png, real)) => {
+            if !real {
+                heal_icons(&state, &device, &pkg);
+            }
+            icon_response(png, real)
+        }
         Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response(),
     }
 }

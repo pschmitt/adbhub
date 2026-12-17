@@ -1,3 +1,4 @@
+import { appIconUrl } from "../appsLive";
 import { createPortal } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
 import "./AppAdmin.css";
@@ -318,8 +319,7 @@ export function BulkBar({ count, onAction, onClear }: BarProps) {
   );
 }
 
-const ICON_URL = (device: string, pkg: string) =>
-  `/api/devices/${encodeURIComponent(device)}/apps/${encodeURIComponent(pkg)}/icon.png?v=3`;
+const ICON_URL = appIconUrl;
 
 /** App icon with a letter on a tinted square when the icon is missing. */
 function RowIcon({ device, pkg, label }: { device: string; pkg: string; label: string }) {

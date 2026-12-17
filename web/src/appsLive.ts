@@ -47,11 +47,37 @@ export function bumpIcons(device: string, apps: AppRef[] | undefined) {
   }
 }
 
+/** Per device: the list generation last heard, so every icon address changes
+ *  when the hub read the list (a fallback icon served before is then asked for again). */
+const gens = new Map<string, number>();
+const genListeners = new Set<() => void>();
+
+/** Remembers the generation of an `apps` event; true when it moved. */
+export function noteGeneration(device: string | null, generation: number | undefined): boolean {
+  if (device === null || generation === undefined) return false;
+  if ((gens.get(device) ?? 0) >= generation) return false;
+  gens.set(device, generation);
+  for (const fn of [...genListeners]) fn();
+  return true;
+}
+
+export function iconGeneration(device: string): number {
+  return gens.get(device) ?? 0;
+}
+
+/** Calls `fn` when a device's icons may have changed; returns the unsubscribe. */
+export function onIconGeneration(fn: () => void): () => void {
+  genListeners.add(fn);
+  return () => genListeners.delete(fn);
+}
+
 export function appIconUrl(device: string, pkg: string): string {
   const rev = iconRevs.get(`${device}/${pkg}`);
+  const gen = gens.get(device);
   return (
     `/api/devices/${encodeURIComponent(device)}/apps/${encodeURIComponent(pkg)}/icon.png?v=3` +
-    (rev ? `&r=${rev}` : "")
+    (rev ? `&r=${rev}` : "") +
+    (gen ? `&g=${gen}` : "")
   );
 }
 

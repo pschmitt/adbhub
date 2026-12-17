@@ -1,3 +1,4 @@
+import { appIconUrl } from "../appsLive";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { currentSubscription, ensureSubscription, pushCall, pushSupported, saveSubscription } from "../push";
 
@@ -158,7 +159,7 @@ export function NotifySettings({ deviceId, deviceLabel, focusPackage, focusLabel
                         <label key={a.package} class="notify-app">
                           <input type="checkbox" checked={chosen.has(a.package)} onChange={() => toggleApp(a.package)} />
                           {a.has_icon ? (
-                            <img src={`/api/devices/${encodeURIComponent(deviceId)}/apps/${encodeURIComponent(a.package)}/icon.png`} alt="" loading="lazy" />
+                            <img src={appIconUrl(deviceId, a.package)} alt="" loading="lazy" />
                           ) : (
                             <span class="notify-app-icon" />
                           )}

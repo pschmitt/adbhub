@@ -200,7 +200,7 @@ impl AppCatalog {
         locks.entry(device_id.to_owned()).or_default().clone()
     }
 
-    async fn read_catalog(&self, device_id: &str) -> Option<Vec<RemoteApp>> {
+    pub(super) async fn read_catalog(&self, device_id: &str) -> Option<Vec<RemoteApp>> {
         let raw = tokio::fs::read_to_string(self.device_dir(device_id).join(CATALOG_FILE))
             .await
             .ok()?;
@@ -208,11 +208,30 @@ impl AppCatalog {
     }
 
     /// Replaces the file in one step: readers never see half a list.
-    async fn write_catalog(&self, device_id: &str, apps: &[RemoteApp]) -> Result<()> {
+    pub(super) async fn write_catalog(&self, device_id: &str, apps: &[RemoteApp]) -> Result<()> {
         let dir = self.device_dir(device_id);
         let tmp = dir.join(format!("{CATALOG_FILE}.tmp"));
         tokio::fs::write(&tmp, serde_json::to_string_pretty(apps)?).await?;
         tokio::fs::rename(&tmp, dir.join(CATALOG_FILE)).await?;
+        Ok(())
+    }
+
+    /// Reads a device's list because an icon was asked for that the cache
+    /// lacks: the first read when there is no list, else a full refresh. The
+    /// viewers are told either way, so they ask for the icons again.
+    pub async fn heal(&self, adb: &AdbClient, device_id: &str, serial: &str) -> Result<()> {
+        if self.read_catalog(device_id).await.is_some() {
+            self.refresh_all(adb, device_id, serial).await?;
+            return Ok(());
+        }
+        {
+            let lock = self.device_lock(device_id);
+            let _guard = lock.lock().await;
+            if self.read_catalog(device_id).await.is_none() {
+                self.list_apps(adb, device_id, serial, false).await?;
+            }
+        }
+        self.publish(device_id, Diff::default());
         Ok(())
     }
 

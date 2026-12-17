@@ -194,8 +194,7 @@ export function packageLabel(pkg: string): string {
   return last.charAt(0).toUpperCase() + last.slice(1);
 }
 
-export const appIconUrl = (device: string, pkg: string) =>
-  `/api/devices/${encodeURIComponent(device)}/apps/${encodeURIComponent(pkg)}/icon.png?v=3`;
+export { appIconUrl } from "./appsLive";
 
 /**
  * Live notifications of a device over `/api/devices/{id}/notifications/stream`

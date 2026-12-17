@@ -42,7 +42,7 @@ import { ShellPane } from "./components/ShellPane";
 import { ScreenshotDialog, type ShotMode } from "./components/Screenshot";
 import { toast, withToast } from "./toast";
 import { APPS_CHANGED, dropTarget } from "./apkDrop";
-import { affects, appIconUrl, appToastsOn, bumpIcons, setAppToasts, toastsFor, type AppsEvent } from "./appsLive";
+import { affects, appIconUrl, appToastsOn, bumpIcons, noteGeneration, setAppToasts, toastsFor, type AppsEvent } from "./appsLive";
 import { type AppJob, initJobs, takeFinished, upsertJob, useJobs } from "./appJobs";
 import { type DeclaroidJob, initDeclaroidJobs, upsertDeclaroidJob } from "./declaroidJobs";
 import { DeclaroidJobToasts } from "./components/DeclaroidJobToasts";
@@ -1084,6 +1084,7 @@ export function App() {
           // The hub saw apps come or go on a device: its list is current.
           const ev = msg as AppsEvent;
           bumpIcons(ev.device ?? "", [...(ev.added ?? []), ...(ev.updated ?? [])]);
+          noteGeneration(ev.device, ev.generation);
           if (affects(ev, selectedIdRef.current)) void loadAppsRef.current(selectedIdRef.current!, false);
           if (appToastsOn()) {
             const label = devicesRef.current.find((d) => d.id === ev.device)?.label ?? ev.device ?? "";
