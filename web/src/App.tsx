@@ -12,6 +12,7 @@ import { AppInfoDialog } from "./components/AppInfo";
 import { CommandPalette, PaletteEntry } from "./components/CommandPalette";
 import { ConfirmDialog, ContextMenu, useContextTrigger, type MenuState } from "./components/ContextMenu";
 import { Dashboard } from "./components/Dashboard";
+import { DeviceSwitcher, MobileTabBar, type NavItem } from "./components/MobileNav";
 import { canDisconnect, deviceActions, disconnectLabel, type DeviceKey } from "./deviceActions";
 import { DEFAULT_PATH, FileExplorer, FilesPage, FxIcon } from "./components/FileExplorer";
 import { Logcat } from "./components/Logcat";
@@ -1627,6 +1628,56 @@ export function App() {
         a.package.toLowerCase().includes(appFilter.toLowerCase())),
   );
 
+  // Phone navigation: the bottom tab bar and the top bar's device switcher.
+  const tabOpt = (id: Tab) => TABS.find((t) => t.id === id)!;
+  const goTab = (t: Tab) => {
+    if (dashboard && selectedId) selectDevice(selectedId);
+    setTab(t);
+    if (t === "screen" || t === "shell" || t === "logcat") setActiveRemoteApp(null);
+  };
+  const tabItem = (id: Tab): NavItem => ({
+    id,
+    label: tabOpt(id).label,
+    icon: tabOpt(id).icon,
+    active: !dashboard && tab === id,
+    disabled: !selectedId,
+    onSelect: () => goTab(id),
+  });
+  const mobileTabs: NavItem[] = [
+    // A device's own installed app keeps to that device (the switcher still
+    // leads back to the hub).
+    ...(PWA_DEVICE ? [] : [{
+      id: "devices",
+      label: "Devices",
+      icon: <MenuIcon name="dashboard" />,
+      active: dashboard && !globalFiles,
+      badge: scanNew,
+      onSelect: showDashboard,
+    }]),
+    tabItem("screen"),
+    tabItem("apps"),
+    {
+      ...tabItem("files"),
+      // Without a device, Files is the file browser of all devices.
+      active: dashboard ? globalFiles : tab === "files",
+      disabled: false,
+      onSelect: () => (selectedId ? goTab("files") : showGlobalFiles()),
+    },
+  ];
+  const mobileMore = (["shell", "logcat", "notifications", "declaroid", "settings"] as Tab[]).map(tabItem);
+  const switcherPlaces: NavItem[] = [
+    { id: "dashboard", label: "Dashboard", icon: <MenuIcon name="dashboard" />, onSelect: showDashboard },
+    { id: "files", label: "Files on all devices", icon: <FxIcon name="folder" size={16} />, onSelect: () => showGlobalFiles() },
+    { id: "add", label: "Add device", icon: <MenuIcon name="plus" />, badge: scanNew, onSelect: () => setShowAdd(true) },
+  ];
+  const switcherDevices: NavItem[] = devices.map((d) => ({
+    id: d.id,
+    label: d.label === d.id ? d.id : `${d.label} (${d.id})`,
+    icon: <span class={d.online ? "status-dot online" : "status-dot"} />,
+    active: !dashboard && d.id === selectedId,
+    onSelect: () => selectDevice(d.id),
+  }));
+
   return (
     <div class={sidebarOpen ? "shell" : "shell sidebar-collapsed"}>
       <aside class="sidebar">
@@ -1711,39 +1762,6 @@ export function App() {
         )}
       </aside>
 
-      {(!PWA_DEVICE || sidebarOpen) && (
-      <div class="mobile-devices">
-        <BrandLogo state={backend} class="mobile-brand" />
-        <button class="device-chip" title="Scan, connect or pair a device" onClick={() => setShowAdd(true)}>
-          + Add device{scanNew > 0 ? ` (${scanNew})` : ""}
-        </button>
-        <button
-          class={dashboard && !globalFiles ? "device-chip active" : "device-chip"}
-          onClick={showDashboard}
-        >
-          <MenuIcon name="dashboard" />
-          <span>Dashboard</span>
-        </button>
-        <button
-          class={dashboard && globalFiles ? "device-chip active" : "device-chip"}
-          onClick={() => showGlobalFiles()}
-        >
-          <FxIcon name="folder" size={14} />
-          <span>Files</span>
-        </button>
-        {devices.map((d) => (
-          <button
-            key={d.id}
-            class={!dashboard && d.id === selectedId ? "device-chip active" : "device-chip"}
-            onClick={() => selectDevice(d.id)}
-          >
-            <span class={d.online ? "status-dot online" : "status-dot"} />
-            <span>{d.id}</span>
-          </button>
-        ))}
-      </div>
-      )}
-
       <main class="main">
         {dashboard && globalFiles ? (
           <FilesPage
@@ -1785,7 +1803,17 @@ export function App() {
                     <line x1="9" y1="3" x2="9" y2="21" />
                   </svg>
                 </button>
+                <DeviceSwitcher
+                  current={{
+                    label: selected.label,
+                    online: selected.online,
+                    sub: activeRemoteApp ? undefined : TABS.find((t) => t.id === tab)?.label,
+                  }}
+                  devices={switcherDevices}
+                  places={switcherPlaces}
+                />
                 <Picker
+                  class="tab-picker"
                   value={tab}
                   options={TABS}
                   onSelect={(t) => {
@@ -1795,7 +1823,8 @@ export function App() {
                 />
               </div>
               <div class="topbar-right">
-                <LiteBadge />
+                {/* Lite mode is about the stream: only shown with one. */}
+                {(tab === "screen" || activeRemoteApp) && <LiteBadge />}
                 <button
                   class="btn icon-only"
                   title="Search actions, apps and devices (Ctrl+K)"
@@ -2146,22 +2175,26 @@ export function App() {
                       }}
                     />
                     <button
-                      class="btn"
+                      class="btn apps-icon-btn"
+                      title="Refresh the app list"
+                      aria-label="Refresh the app list"
                       disabled={appsLoading}
                       onClick={() => loadApps(selected.id, true)}
                     >
                       <svg class={appsLoading ? "spin" : undefined} width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
-                      <span>{appsLoading ? "Refreshing..." : "Refresh"}</span>
+                      <span class="apps-btn-label">{appsLoading ? "Refreshing..." : "Refresh"}</span>
                     </button>
                     <button
-                      class={selectMode ? "btn primary" : "btn"}
+                      class={selectMode ? "btn primary apps-icon-btn" : "btn apps-icon-btn"}
+                      title={selectMode ? "Done selecting" : "Select apps"}
+                      aria-label={selectMode ? "Done selecting" : "Select apps"}
                       onClick={() => {
                         setSelectMode(!selectMode);
                         setSelectedApps(new Set());
                       }}
                     >
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m8 12 3 3 5-6"/></svg>
-                      <span>{selectMode ? "Done" : "Select"}</span>
+                      <span class="apps-btn-label">{selectMode ? "Done" : "Select"}</span>
                     </button>
                     <button
                       class="btn apps-system-toggle"
@@ -2310,6 +2343,7 @@ export function App() {
           </div>
         )}
       </main>
+      <MobileTabBar tabs={mobileTabs} more={mobileMore} />
       <MaybePortal target={fsEl}>
         <>
           {showAdd && <AddDevice

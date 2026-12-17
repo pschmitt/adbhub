@@ -468,10 +468,6 @@ input:focus-visible {
   text-overflow: ellipsis;
 }
 
-/* Mobile device strip (hidden on desktop) */
-.mobile-devices {
-  display: none;
-}
 
 /* Main workspace */
 .main {
@@ -1327,7 +1323,8 @@ a.menu-item {
 @media (max-width: 860px) {
   .shell {
     grid-template-columns: 1fr;
-    grid-template-rows: auto minmax(0, 1fr);
+    /* The bottom tab bar (MobileNav) replaces the sidebar. */
+    grid-template-rows: minmax(0, 1fr) auto;
   }
 
   .sidebar,
@@ -1335,63 +1332,31 @@ a.menu-item {
     display: none;
   }
 
-  .mobile-devices {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
-    background: var(--surface);
-    border-bottom: 1px solid var(--border);
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .mobile-devices::-webkit-scrollbar {
+  /* The view picker moves to the tab bar; the device switcher takes its place. */
+  .topbar .tab-picker {
     display: none;
   }
 
-  .mobile-brand img {
-    width: 26px;
-    height: 26px;
-    border-radius: 6px;
-  }
-
-  .device-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 5px 11px;
-    border-radius: 999px;
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    font-size: 0.82rem;
-    font-weight: 500;
-    white-space: nowrap;
-    cursor: pointer;
-    flex-shrink: 0;
-  }
-
-  .device-chip.active {
-    border-color: var(--live);
-    background: var(--live-soft);
+  /* Above the tab bar (beats the base rule further down). */
+  body .toaster {
+    bottom: calc(76px + env(safe-area-inset-bottom, 0px));
   }
 
   .topbar {
-    padding: 8px 12px;
-    flex-wrap: wrap;
-    row-gap: 8px;
+    min-height: 52px;
+    padding: 4px 6px 4px 12px;
+    gap: 6px;
   }
 
-  /* One row: the view tabs scroll sideways if they must, the bell and the
-     overflow menu stay at the right. The transport switch moves into the
-     overflow menu. */
+  /* One row: the device switcher fills it, the icon buttons stay at the
+     right. The transport switch moves into the overflow menu. */
   .topbar-left {
     flex: 1 1 0;
   }
 
   .topbar-right {
     flex: 0 0 auto;
-    gap: 6px;
+    gap: 2px;
   }
 
   .stage-scroll {
@@ -1403,8 +1368,35 @@ a.menu-item {
     gap: 6px;
   }
 
+  /* The apps toolbar wraps instead of widening the page: the filter gets a
+     row of its own, Refresh and Select become icon buttons. */
+  .apps-toolbar {
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+
+  .apps-toolbar .search-input {
+    flex: 1 1 100%;
+    max-width: none;
+    min-width: 0;
+  }
+
+  .apps-toolbar .apps-btn-label {
+    display: none;
+  }
+
+  .apps-toolbar .apps-icon-btn {
+    padding-inline: 10px;
+  }
+
+  .apps-count {
+    flex-basis: 100%;
+    margin-left: 0;
+  }
+
   .apps-grid {
-    grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
     gap: 8px;
   }
 

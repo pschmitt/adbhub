@@ -104,10 +104,11 @@
   position: relative;
   display: block;
   width: 100%;
-  aspect-ratio: 4 / 3;
+  flex: 1;
+  min-height: 0;
+  aspect-ratio: 3 / 4;
   padding: 0;
   border: 0;
-  border-bottom: 1px solid var(--border);
   background:
     radial-gradient(120% 90% at 50% 0%, var(--accent-soft), transparent 70%),
     var(--surface-2);
@@ -115,7 +116,11 @@
   overflow: hidden;
 }
 
-/* A TV screen is landscape 16:9, not the 4:3 of the other cards. */
+/* A TV screen is landscape: a wider frame than the phones' portrait one. */
+.dash-card.tv .dash-shot {
+  aspect-ratio: 4 / 3;
+}
+
 .dash-shot:disabled {
   cursor: default;
 }
@@ -137,6 +142,9 @@
 .dash-ph {
   position: absolute;
   inset: 0;
+  box-sizing: border-box;
+  /* Centre messages in the part the overlay leaves visible. */
+  padding-bottom: 88px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -181,16 +189,6 @@
   animation: dash-shimmer 1.6s linear infinite;
 }
 
-.dash-badges {
-  position: absolute;
-  top: 10px;
-  left: 10px;
-  right: 10px;
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  pointer-events: none;
-}
 
 .dash-state {
   display: inline-flex;
@@ -205,7 +203,6 @@
 /* Right of the device name (in the info button's old place). */
 .dash-battery {
   flex: none;
-  margin-left: auto;
   display: inline-flex;
   align-items: center;
   font-size: 0.78rem;
@@ -298,61 +295,12 @@
   color: var(--danger);
 }
 
-.dash-body {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px 14px;
-}
 
-.dash-title {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
 
-.dash-avatar {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  color: var(--muted);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  overflow: hidden;
-}
 
-.dash-avatar img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
 
-.dash-names {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
 
-.dash-names strong {
-  font-size: 0.96rem;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 
-.dash-names span {
-  font-size: 0.76rem;
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 
 .dash-chip-btn {
   font: inherit;
@@ -365,12 +313,6 @@
   color: var(--text);
 }
 
-.dash-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  min-height: 22px;
-}
 
 .dash-chip {
   display: inline-flex;
@@ -385,23 +327,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-.dash-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  /* At the bottom of a card stretched to its row's height. */
-  margin-top: auto;
-}
 
-.dash-actions .btn {
-  padding: 6px 10px;
-  font-size: 0.8rem;
-}
 
-.dash-hint {
-  font-size: 0.78rem;
-  color: var(--muted);
-}
 
 @keyframes dash-in {
   from {
@@ -462,10 +389,6 @@
   }
 }
 
-/* Leave room for the button beside the state badge's info button. */
-.dash-badges {
-  right: 46px;
-}
 
 /* Screen off with a stored picture: the last screen-on shot, dimmed and gray,
    under the usual moon and "Screen off" message. Same 4:3 frame as the rest. */
@@ -474,6 +397,9 @@
 }
 
 .dash-last-msg {
+  padding: 10px 16px;
+  border-radius: var(--radius);
+  background: rgb(0 0 0 / 0.55);
   color: #fff;
   text-shadow: 0 1px 4px rgb(0 0 0 / 0.7);
 }
@@ -487,4 +413,138 @@
 /* Room for the floating button's reach and the home indicator below the last card. */
 .stage-scroll.dash.has-fab {
   padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+}
+
+/* Screen first: the picture fills the card; a blurred copy of it fills the
+   frame around a portrait screen. */
+.dash-backdrop {
+  position: absolute;
+  inset: -24px;
+  width: calc(100% + 48px);
+  height: calc(100% + 48px);
+  object-fit: cover;
+  filter: blur(22px) brightness(0.55) saturate(1.2);
+  opacity: 0.9;
+}
+
+.dash-shot > .dash-img {
+  /* Keep the bottom of the screen clear of most of the overlay. */
+  inset: 0 0 56px;
+  height: calc(100% - 56px);
+}
+
+/* Name, state, facts and actions on a scrim along the bottom. The scrim lets
+   clicks through to the picture; its controls take them back. */
+.dash-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  padding: 44px 14px 14px;
+  background: linear-gradient(
+    180deg,
+    transparent,
+    color-mix(in srgb, var(--bg) 88%, transparent) 42%,
+    color-mix(in srgb, var(--bg) 96%, transparent)
+  );
+  pointer-events: none;
+}
+
+.dash-overlay button {
+  pointer-events: auto;
+}
+
+.dash-overlay-info {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dash-overlay .dash-state {
+  padding: 0;
+  font-size: 0.76rem;
+  font-weight: 600;
+  text-shadow: none;
+}
+
+.dash-name {
+  font-size: 1.08rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dash-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  font-size: 0.76rem;
+  color: color-mix(in srgb, var(--text) 72%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+
+.dash-meta-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+.dash-meta-btn:hover {
+  color: var(--text);
+}
+
+.dash-actions {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+
+.dash-act {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--text) 14%, transparent);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--surface-2) 82%, transparent);
+  color: var(--text);
+  backdrop-filter: blur(6px);
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, transform 0.08s ease;
+}
+
+.dash-act:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.dash-act:active {
+  transform: scale(0.94);
+}
+
+.dash-hint {
+  margin-top: 4px;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dash-act {
+    transition: none;
+  }
 }

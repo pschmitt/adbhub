@@ -6,7 +6,6 @@ import { dropTarget } from "../apkDrop";
 import { policy, thumbQuery, useLite } from "../connection";
 import { useContextTrigger } from "./ContextMenu";
 import { FloatingNav } from "./FloatingNav";
-import { LiteBadge } from "./LiteBadge";
 import { isStandalone, promptInstall, useInstallable } from "../install";
 import "./Dashboard.css";
 
@@ -401,6 +400,8 @@ function DeviceCard({
   glanceRef.current = glance;
   const trigger = useContextTrigger((x, y, from) => onMenu(device.id, x, y, from, glanceRef.current.screen_on));
   const kind = device.form_factor === "tv" ? "tv" : device.form_factor === "tablet" ? "tablet" : "phone";
+  // The picture shown, blurred, behind itself so a portrait screen fills the card.
+  const backdrop = !device.online || shot.off ? (last?.url ?? null) : loaded ? shot.url : null;
 
   return (
     <article class={`${device.online ? "dash-card online" : "dash-card"}${kind === "tv" ? " tv" : ""}`} {...trigger} {...dropTarget(device)}>
@@ -424,6 +425,7 @@ function DeviceCard({
         title={device.online ? `Open the screen of ${device.label}` : `${device.label} is offline`}
         onClick={() => onOpen(device.id, "screen")}
       >
+        {backdrop && <img class="dash-backdrop" src={backdrop} alt="" aria-hidden="true" />}
         {!device.online && last ? (
           <div class="dash-ph dash-last">
             <img class="dash-img loaded dash-img-off" src={last.url} alt={`Last screen of ${device.label}`} />
@@ -463,77 +465,45 @@ function DeviceCard({
             <span class="dash-shimmer" />
           </div>
         )}
-        <span class="dash-badges">
+      </button>
+      {/* Screen first: name, state and actions sit on a scrim over the picture. */}
+      <div class="dash-overlay">
+        <div class="dash-overlay-info">
           <span class={device.online ? "dash-state online" : "dash-state"}>
             <span class="dash-dot" />
             {device.online ? "Online" : "Offline"}
           </span>
-          {device.online && (
-            <button
-              class="dash-info-btn dash-badge-btn"
-              title="Device info"
-              aria-label={`Info for ${device.label}`}
-              onClick={() => onInfo(device.id)}
-            >
-              <Icon name="info" size={16} />
-            </button>
-          )}
-        </span>
-      </button>
-      <div class="dash-body">
-        <div class="dash-title">
-          <span class="dash-avatar">
-            {device.image_url ? <img src={device.image_url} alt="" /> : <Icon name={kind} size={18} />}
-          </span>
-          <div class="dash-names">
-            <strong>{device.label}</strong>
-            <span>{device.model ?? device.id}</span>
+          <strong class="dash-name" title={device.model ?? device.id}>{device.label}</strong>
+          <div class="dash-meta">
+            {device.online && <BatteryChip glance={glance} />}
+            {glance.temperature !== undefined && device.online && (
+              <span title="Battery temperature">{glance.temperature.toFixed(1)} °C</span>
+            )}
+            {device.online && transports.length > 0 && (
+              <span title="ADB transport">{transports.join(" + ")}</span>
+            )}
+            {device.server && <span title={`Connected to the ${device.server} cluster node`}>via {device.server}</span>}
+            {device.proxy_port && (
+              <button class="dash-meta-btn" title="ADB port: show the adb commands" onClick={() => setShowAdb(true)}>
+                :{device.proxy_port}
+              </button>
+            )}
           </div>
-          {device.online && <BatteryChip glance={glance} />}
-        </div>
-        <div class="dash-chips">
-          {device.online &&
-            transports.map((t) => (
-              <span key={t} class="dash-chip">
-                {renderTransport(t)}
-                {t}
-              </span>
-            ))}
-          {device.server && (
-            <span class="dash-chip" title={`Connected to the ${device.server} cluster node`}>
-              <Icon name="port" size={12} />
-              via {device.server}
-            </span>
-          )}
-          {device.proxy_port && (
-            <button
-              class="dash-chip dash-chip-btn"
-              title="ADB port: show the adb commands"
-              onClick={() => setShowAdb(true)}
-            >
-              <Icon name="port" size={12} />:{device.proxy_port}
-            </button>
-          )}
-          {showAdb && device.proxy_port && (
-            <AdbCommands label={device.label} port={device.proxy_port} onClose={() => setShowAdb(false)} />
-          )}
-          {glance.temperature !== undefined && device.online && (
-            <span class="dash-chip" title="Battery temperature">
-              <Icon name="thermo" size={12} />
-              {glance.temperature.toFixed(1)} °C
-            </span>
+          {!device.online && device.connect_targets.length === 0 && (
+            <span class="dash-hint">Plug in the device over USB to bring it online.</span>
           )}
         </div>
         <div class="dash-actions">
           {device.online ? (
             <>
-              <button class="btn" onClick={() => onOpen(device.id, "shell")}>
-                <Icon name="shell" />
-                Shell
+              <button class="dash-act" title="Device info" aria-label={`Info for ${device.label}`} onClick={() => onInfo(device.id)}>
+                <Icon name="info" size={17} />
               </button>
-              <button class="btn" onClick={() => onOpen(device.id, "apps")}>
-                <Icon name="apps" />
-                Apps
+              <button class="dash-act" title="Shell" aria-label={`Shell on ${device.label}`} onClick={() => onOpen(device.id, "shell")}>
+                <Icon name="shell" size={17} />
+              </button>
+              <button class="dash-act" title="Apps" aria-label={`Apps on ${device.label}`} onClick={() => onOpen(device.id, "apps")}>
+                <Icon name="apps" size={17} />
               </button>
             </>
           ) : device.connect_targets.length > 0 ? (
@@ -541,11 +511,12 @@ function DeviceCard({
               <Icon name="refresh" />
               Reconnect
             </button>
-          ) : (
-            <span class="dash-hint">Plug in the device over USB to bring it online.</span>
-          )}
+          ) : null}
         </div>
       </div>
+      {showAdb && device.proxy_port && (
+        <AdbCommands label={device.label} port={device.proxy_port} onClose={() => setShowAdb(false)} />
+      )}
     </article>
   );
 }
@@ -612,7 +583,6 @@ export function Dashboard({
           <h1 class="dash-heading">Dashboard</h1>
         </div>
         <div class="topbar-right">
-          <LiteBadge />
           <button class="btn icon-only" title="Search actions, apps and devices (Ctrl+K)" onClick={onSearch}>
             <Icon name="search" size={16} />
           </button>

@@ -92,3 +92,13 @@ html.lite .float-nav-panel {
 .modal-backdrop.lite-backdrop {
   z-index: 65;
 }
+
+/* The dashboard card's blurred backdrop and frosted buttons: plain instead. */
+html.lite .dash-backdrop {
+  display: none;
+}
+
+html.lite .dash-act {
+  backdrop-filter: none;
+  background: var(--surface-2);
+}
