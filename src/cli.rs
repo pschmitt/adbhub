@@ -30,18 +30,6 @@ pub struct NodeInfo {
     pub adb_addr: String,
 }
 
-/// The hub's answer to an install request.
-#[derive(Debug, Clone, Deserialize)]
-pub struct InstallResult {
-    pub ok: bool,
-    #[serde(default)]
-    pub message: String,
-    #[serde(default)]
-    pub code: Option<String>,
-    #[serde(default)]
-    pub retry: Option<String>,
-}
-
 #[derive(Clone)]
 pub struct HubClient {
     base: String,
@@ -331,22 +319,18 @@ impl HubClient {
         Ok(Some((body.to_vec(), at.unwrap_or(0))))
     }
 
-    /// Streams the APK at `path` to the hub (`POST /api/devices/{id}/install`);
-    /// `sent` counts the bytes handed to the connection. The answer is the
-    /// hub's structured result (`ok`, `message`, `code`, `retry`).
-    pub async fn install(
-        &self,
-        device: &str,
+    /// A request body that streams the file at `path`; `sent` counts the bytes
+    /// handed to the connection. Returns the body, the file name and its size.
+    async fn file_body(
         path: &std::path::Path,
-        opts: crate::apps::install::InstallOpts,
         sent: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    ) -> Result<InstallResult> {
+    ) -> Result<(reqwest::Body, String, u64)> {
         use std::sync::atomic::Ordering;
-        self.require_http()?;
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
-            .with_context(|| format!("{} has no usable file name", path.display()))?;
+            .with_context(|| format!("{} has no usable file name", path.display()))?
+            .to_owned();
         let file = tokio::fs::File::open(path)
             .await
             .with_context(|| format!("opening {}", path.display()))?;
@@ -366,16 +350,29 @@ impl HubClient {
                 }
             },
         ));
-        let url = format!("{}/api/devices/{device}/install", self.base);
+        Ok((body, name, size))
+    }
+
+    /// Uploads the APK or bundle at `path` to the hub, which reads what it
+    /// holds and keeps it for the install (`POST /api/apk/inspect`). With a
+    /// `device` the answer also says how the app compares with it.
+    pub async fn inspect_upload(
+        &self,
+        device: Option<&str>,
+        path: &std::path::Path,
+        sent: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    ) -> Result<crate::apk::api::UploadInfo> {
+        self.require_http()?;
+        let (body, name, size) = Self::file_body(path, sent).await?;
+        let url = format!("{}/api/apk/inspect", self.base);
+        let mut query = vec![("name", name.as_str())];
+        if let Some(d) = device {
+            query.push(("device", d));
+        }
         let resp = self
             .http
             .post(&url)
-            .query(&[
-                ("name", name),
-                ("replace", if opts.replace { "1" } else { "0" }),
-                ("downgrade", if opts.downgrade { "1" } else { "0" }),
-                ("grant", if opts.grant { "1" } else { "0" }),
-            ])
+            .query(&query)
             .header(reqwest::header::CONTENT_LENGTH, size)
             .body(body)
             .send()
@@ -384,7 +381,88 @@ impl HubClient {
         let status = resp.status();
         let bytes = resp.bytes().await?;
         anyhow::ensure!(status.is_success(), "{}", error_text(&bytes));
-        serde_json::from_slice(&bytes).context("decoding the install response")
+        serde_json::from_slice(&bytes).context("decoding the inspect response")
+    }
+
+    /// Installs the uploads `tokens` on `device`; one result per app.
+    pub async fn install_staged(
+        &self,
+        device: &str,
+        tokens: &[String],
+        opts: crate::apps::install::InstallOpts,
+    ) -> Result<Vec<crate::apk::api::InstallResultInfo>> {
+        self.require_http()?;
+        let url = format!("{}/api/devices/{device}/install", self.base);
+        let mut query: Vec<(&str, &str)> = tokens.iter().map(|t| ("stage", t.as_str())).collect();
+        query.extend([
+            ("replace", if opts.replace { "1" } else { "0" }),
+            ("downgrade", if opts.downgrade { "1" } else { "0" }),
+            ("grant", if opts.grant { "1" } else { "0" }),
+        ]);
+        let resp = self
+            .http
+            .post(&url)
+            .query(&query)
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        anyhow::ensure!(status.is_success(), "{}", error_text(&bytes));
+        let parsed: crate::apk::api::InstallResponse =
+            serde_json::from_slice(&bytes).context("decoding the install response")?;
+        Ok(parsed.results)
+    }
+
+    /// Drops an upload that will not be installed.
+    pub async fn discard_upload(&self, token: &str) -> Result<()> {
+        self.require_http()?;
+        let url = format!("{}/api/apk/inspect/{token}", self.base);
+        self.http
+            .delete(&url)
+            .send()
+            .await
+            .with_context(|| format!("DELETE {url}"))?
+            .error_for_status()?;
+        Ok(())
+    }
+
+    /// Every installed package with its version and enabled state.
+    pub async fn inventory(&self, device: &str) -> Result<Vec<crate::apps::inventory::AppFacts>> {
+        self.require_http()?;
+        let url = format!("{}/api/devices/{device}/apps/inventory", self.base);
+        let resp = self
+            .http
+            .get(&url)
+            .send()
+            .await
+            .with_context(|| format!("GET {url}"))?;
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        anyhow::ensure!(status.is_success(), "{}", error_text(&bytes));
+        serde_json::from_slice(&bytes).context("decoding the app inventory")
+    }
+
+    /// Runs an admin action (`force_stop`, `uninstall`, ...) on apps.
+    pub async fn app_action(
+        &self,
+        device: &str,
+        action: &str,
+        packages: &[String],
+    ) -> Result<Vec<crate::apps::admin::AppActionResult>> {
+        self.require_http()?;
+        let url = format!("{}/api/devices/{device}/apps/actions", self.base);
+        let resp = self
+            .http
+            .post(&url)
+            .json(&serde_json::json!({ "action": action, "packages": packages }))
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        anyhow::ensure!(status.is_success(), "{}", error_text(&bytes));
+        serde_json::from_slice(&bytes).context("decoding the app action response")
     }
 
     pub async fn declaroid_stream(&self, device: &str, apply: bool, enforce: bool) -> Result<()> {

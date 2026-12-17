@@ -166,7 +166,7 @@ Disable) that reports ok or the error per app. Clear data, Disable and Uninstall
 ask for confirmation first.
 
 - `POST /api/devices/<device>/apps/actions` with
-  `{"action": "force_stop|clear_cache|clear_data|uninstall|disable|enable|app_info", "packages": ["com.example.app"]}`
+  `{"action": "launch|force_stop|clear_cache|clear_data|uninstall|uninstall_user|disable|enable|app_info", "packages": ["com.example.app"]}`
   returns `[{"package", "ok", "output"}]`. Package names are validated strictly.
 - Clear cache uses `pm clear --cache-only` and reports an error on devices that
   do not support it; it never falls back to clearing data.
@@ -174,30 +174,86 @@ ask for confirmation first.
 - After uninstall, disable or enable the cached app list is dropped and the UI
   reloads it.
 
-## Installing APKs
+## Installing APKs and split bundles
 
-Drop one or more `.apk` files on a device to install them: on its card in the
+Drop one or more files on a device to install them: on its card in the
 dashboard, its row in the sidebar, the Apps tab or the Screen view. The target
 lights up ("Drop to install on <device>") while files are dragged over it; only
-drags that carry files react. A dialog lists the files and the device and asks
-for confirmation; "Don't ask again" skips it for this session or for good (kept
-in the browser, undo it under **Settings > Install by drag and drop**). The
-files install one after the other with a progress list (uploading, installing,
-done or the failure in plain words, such as "older than the installed version"
-with an **Allow downgrade** retry). Dropped files that are not APKs (and split
-bundles: `.apks`, `.xapk`, `.apkm`) are reported, never silently ignored. The
-app list refreshes after a success. Nothing is installed without the drop.
+drags that carry files react. Accepted are plain `.apk` files, split bundles
+(`.apks` from bundletool and SAI, `.xapk` with its `manifest.json` and expansion
+files, `.apkm`) and several loose split APKs of one app dropped together (a base
+and its `split_config.*.apk`, grouped by package). Anything else is reported,
+never silently ignored.
 
-The TUI has no apps view, so it has no install prompt; use the CLI:
+Each file goes up **once**, to the hub, which spools it, reads it and answers what
+it is. The dialog then shows, per app, the launcher icon, label, package, version,
+what it means for this device (**New install**, **Update 1.1 (40) → 1.2 (42)**,
+**Downgrade ...**, **Same version**), the APKs that will be installed (and the
+splits skipped), the size, and warnings: a `minSdkVersion` above the device's
+Android version, native code for ABIs the device does not run, an installed newer
+version. A problem that cannot work (no base APK, no standalone variant for the
+device) is red and disables **Install**. The dialog has switches for **Grant all
+permissions** and, for a downgrade, **Allow downgrade**; "Don't ask again" skips
+the question for this session or for good (kept in the browser, undo it under
+**Settings > Install by drag and drop**) and installs straight away, still showing
+the parsed information in the progress list. A refused downgrade offers **Allow
+downgrade**; the retry installs from what the hub kept, without uploading again.
+The app list refreshes after a success. Nothing is installed without the drop.
 
-- `adbhub install <device> FILE.apk... [--no-replace] [-d|--downgrade] [-g|--grant]`
-  installs each file in turn (update in place by default, like `adb install -r`)
-  and exits non-zero when one failed. It needs the hub's HTTP API.
+Bundles install through a package-install session (`pm install-create -S <total>`,
+`pm install-write` per APK, `pm install-commit`; abandoned on failure). The splits
+are chosen like bundletool and SAI do it, from the device's ABIs
+(`ro.product.cpu.abilist`, the best match only), screen density (`wm density`
+override honoured) and languages; feature splits are always installed. `.xapk`
+expansion files (`Android/obb/<package>/`) are pushed to `/sdcard/Android/obb/`
+after the install (a failure there is a warning, the app is installed). A
+plain single APK without expansion files streams straight into
+`cmd package install -S <size>` as before. The `.apkm` format has an encrypted
+variant (Android App Bundle, "APKM encrypted"): it is recognised and refused with a
+clear message; the unencrypted `.apkm` works.
+
+The hub keeps uploads in `<cache dir>/install-spool/` (a temp file per upload, the
+zip directory needs random access), checks the free space (twice the size plus 64 MiB)
+before it reads a byte, caps the size at `web.max_install_mb` (default 2048), keeps
+at most 8 at a time and drops each after 30 minutes, when the install succeeded, or
+when the client discards it. The spool is emptied at startup.
+
+### Command line and TUI
+
+- `adbhub install <device> FILE... [--no-replace] [-d|--downgrade] [-g|--grant] [-n|--dry-run]`
+  uploads each file (progress on a terminal), prints what it is and how it
+  compares with the device, and installs everything once (splits given as separate
+  files are one app). `--dry-run` stops after the report. Exits non-zero when
+  anything failed. It needs the hub's HTTP API.
+- `adbhub apk inspect FILE... [--json] [--icon FILE.png]` reads files locally,
+  without a hub or a device, and prints package, version, label, SDK range,
+  native code, permissions and the splits; `--icon` saves the launcher icon.
+- `adbhub apps <device>` and `adbhub app <device> <package> launch|stop|uninstall|remove-user|disable|enable|clear|clear-cache|info`
+  list and manage apps (see [CLI and TUI](cli.md#the-apps-view)).
+- The TUI has an apps view (`A`) with **I** to install from a path, path completion
+  and the same review as the web dialog.
+
+### API
+
+- `POST /api/apk/inspect?name=<file>[&device=<id>]` with the raw file as the body
+  (and its `Content-Length`) answers
+  `{"token", "name", "size", "packages": [{"package", "label", "version_name", "version_code", "min_sdk", "target_sdk", "abis", "permissions", "kind", "icon" (a PNG data URL), "parts", "obbs", "notes", "device": {"relation", "installed", "warnings", "problems", "plan"}}]}`.
+  `device` is present when the query names one.
+- `GET /api/apk/plan?device=<id>&stage=<token>...` answers the same `packages`
+  for what several uploads make together.
+- `POST /api/devices/<device>/install?stage=<token>[&stage=<token>...][&replace=0][&downgrade=1][&grant=1]`
+  installs the staged uploads and answers `{"results": [{"package", "label", "ok", "message", "code", "output", "retry", "warnings", "parts"}]}`.
+  An upload kept after a failure can be installed again; the hub drops what it installed. 410: the upload expired.
+- `DELETE /api/apk/inspect/<token>` drops an upload.
 - `POST /api/devices/<device>/install?name=<file.apk>[&replace=0][&downgrade=1][&grant=1]`
-  with the raw APK as the body and its `Content-Length`. The hub streams the
-  bytes to `cmd package install -S <size>` on the device (nothing is buffered
-  in memory or written to a temp file on the hub) and answers
-  `{"ok", "message", "code", "output", "retry", "name", "size"}`; an install the
-  device refused is a 200 with `ok: false`. Refusals before the upload: 415 (not
-  an APK), 411 (no Content-Length), 413 (above `web.max_install_mb`, default
-  2048), 409 (device offline).
+  streams one plain APK straight to the device with nothing spooled and answers
+  `{"ok", "message", "code", "output", "retry", "name", "size"}`; bundles get a 415 that
+  points at the staged flow. Refusals before the upload: 415 (not an APK or bundle), 411 (no
+  Content-Length), 413 (above `web.max_install_mb`), 507 (not enough free space on the hub),
+  429 (too many uploads waiting), 409 (device offline).
+- `GET /api/devices/<device>/apps/inventory` answers
+  `[{"package", "version_name", "version_code", "enabled", "system"}]` for every installed package.
+- `POST /api/devices/<device>/apps/actions` also accepts `"launch"`.
+
+The readers (binary XML, `resources.arsc`, zip) are the hub's own; see `src/apk/mod.rs`
+for why no crate is used.

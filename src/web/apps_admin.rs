@@ -55,3 +55,25 @@ pub(super) async fn app_actions(
     }
     Json(results).into_response()
 }
+
+/// `GET /api/devices/{id}/apps/inventory`: every installed package with its
+/// version and whether it is enabled.
+pub(super) async fn app_inventory(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let dev = match state.registry.resolve(&id).await {
+        Ok(d) => d,
+        Err(err) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    match crate::apps::inventory::fetch(state.registry.adb_for(&dev), &dev.serial).await {
+        Ok(facts) => Json(facts).into_response(),
+        Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": err }))).into_response(),
+    }
+}

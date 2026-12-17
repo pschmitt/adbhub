@@ -2,9 +2,10 @@
 //! `cmd package install -S <size>` (what `adb install` does), so nothing is
 //! buffered in memory or written to a temp file on the hub.
 //!
-//! Split bundles (`.apks`, `.xapk`, `.apkm`) are not supported: they would
-//! have to be unpacked (a zip needs random access) and installed in a
-//! session; `accept_name` rejects them with a clear message.
+//! Split bundles (`.apks`, `.xapk`, `.apkm`) and split APKs go through
+//! `session` (a package-install session); this file holds what both share:
+//! the flags, the outcome, the streaming of bytes into an `adb` service and
+//! the reading of `pm`'s answers.
 
 use std::time::Duration;
 
@@ -33,7 +34,7 @@ pub struct InstallOpts {
 }
 
 impl InstallOpts {
-    fn args(self) -> String {
+    pub fn args(self) -> String {
         let mut out = String::new();
         for (on, flag) in [
             (self.replace, " -r"),
@@ -62,6 +63,10 @@ pub struct InstallOutcome {
     /// A flag that would likely fix the failure (`downgrade`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry: Option<&'static str>,
+    /// Things that went wrong without failing the install (an expansion file
+    /// that could not be copied).
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub warnings: Vec<String>,
 }
 
 /// Why an upload is refused before it starts.
@@ -79,24 +84,21 @@ impl Refusal {
     }
 }
 
-/// Whether `name` is an installable APK; split bundles get their own message.
+/// Whether `name` is an APK or a split bundle.
 pub fn accept_name(name: &str) -> Result<(), Refusal> {
     let lower = name.to_ascii_lowercase();
     if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains('\0') {
         return Err(Refusal::Name("invalid file name".into()));
     }
-    if lower.ends_with(".apk") {
-        return Ok(());
-    }
-    if [".apks", ".xapk", ".apkm"]
+    if [".apk", ".apks", ".xapk", ".apkm"]
         .iter()
         .any(|e| lower.ends_with(e))
     {
-        return Err(Refusal::Name(format!(
-            "{name} is a split bundle: unpack it and install the .apk files it holds (bundles are not supported)"
-        )));
+        return Ok(());
     }
-    Err(Refusal::Name(format!("{name} is not an APK")))
+    Err(Refusal::Name(format!(
+        "{name} is not an APK or a split bundle (.apks, .xapk, .apkm)"
+    )))
 }
 
 /// Checks the announced size against the configured maximum.
@@ -125,16 +127,30 @@ pub async fn install_stream<S>(
     serial: &str,
     size: u64,
     opts: InstallOpts,
-    mut data: S,
+    data: S,
 ) -> Result<InstallOutcome, String>
 where
     S: Stream<Item = std::io::Result<Bytes>> + Unpin,
 {
+    let service = format!("exec:cmd package install -S {size}{}", opts.args());
+    let out = run_streamed(adb, serial, &service, size, data).await?;
+    Ok(parse_output(&out))
+}
+
+/// Opens `service`, sends `data` (exactly `size` bytes) to it and returns
+/// what the service printed.
+pub async fn run_streamed<S>(
+    adb: &AdbClient,
+    serial: &str,
+    service: &str,
+    size: u64,
+    mut data: S,
+) -> Result<String, String>
+where
+    S: Stream<Item = std::io::Result<Bytes>> + Unpin,
+{
     let mut stream = adb
-        .open_device_service(
-            serial,
-            &format!("exec:cmd package install -S {size}{}", opts.args()),
-        )
+        .open_device_service(serial, service)
         .await
         .map_err(|e| e.to_string())?;
     let mut sent = 0u64;
@@ -166,7 +182,7 @@ where
     {
         return Err(e.to_string());
     }
-    Ok(parse_output(&String::from_utf8_lossy(&out)))
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 /// Reads the `Success` / `Failure [CODE: detail]` output of `pm install`.
@@ -179,6 +195,7 @@ pub fn parse_output(raw: &str) -> InstallOutcome {
             output,
             code: None,
             retry: None,
+            warnings: Vec::new(),
         };
     }
     let code = output
@@ -204,6 +221,7 @@ pub fn parse_output(raw: &str) -> InstallOutcome {
         code,
         message,
         retry,
+        warnings: Vec::new(),
     }
 }
 
@@ -244,18 +262,14 @@ mod tests {
     #[test]
     fn names() {
         assert!(accept_name("a.APK").is_ok());
-        assert!(
-            accept_name("x.apks")
-                .unwrap_err()
-                .message()
-                .contains("split bundle")
-        );
-        assert!(accept_name("x.xapk").is_err());
+        assert!(accept_name("x.apks").is_ok());
+        assert!(accept_name("x.xapk").is_ok());
+        assert!(accept_name("x.apkm").is_ok());
         assert!(
             accept_name("notes.txt")
                 .unwrap_err()
                 .message()
-                .contains("not an APK")
+                .contains("not an APK or a split bundle")
         );
         assert!(accept_name("../a.apk").is_err());
         assert!(accept_name("").is_err());

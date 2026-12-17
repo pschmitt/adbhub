@@ -10,7 +10,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, Uri, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use rust_embed::Embed;
@@ -215,6 +215,8 @@ pub struct AppState {
     pub config: Config,
     pub registry: Arc<DeviceRegistry>,
     pub apps: AppCatalog,
+    /// Uploaded APKs and bundles waiting to be installed.
+    pub staging: crate::apk::stage::Stage,
     pub qr_sessions: RwLock<HashMap<String, QrPairSession>>,
     pub push: Arc<Push>,
     /// Network scan; `None` when switched off (`scan.enable`).
@@ -282,7 +284,14 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/devices/{id}/apps/actions",
             post(apps_admin::app_actions),
         )
+        .route(
+            "/api/devices/{id}/apps/inventory",
+            get(apps_admin::app_inventory),
+        )
         .route("/api/devices/{id}/install", post(install::install))
+        .route("/api/apk/inspect", post(install::inspect))
+        .route("/api/apk/inspect/{token}", delete(install::discard))
+        .route("/api/apk/plan", get(install::plan))
         .route("/api/devices/{id}/apps/{pkg}/icon.png", get(app_icon))
         .route(
             "/api/devices/{id}/apps/{pkg}/details",
@@ -1971,6 +1980,7 @@ mod confirm_tests {
         );
         let state = Arc::new(AppState {
             apps: AppCatalog::new(dir.clone(), None),
+            staging: crate::apk::stage::Stage::new(dir.join("install-spool")),
             push: crate::push::Push::load(&dir).unwrap(),
             scan: None,
             qr_sessions: Default::default(),

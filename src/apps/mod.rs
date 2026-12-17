@@ -1,6 +1,10 @@
 pub mod admin;
 pub mod install;
+pub mod installed;
+pub mod inventory;
+pub mod list;
 pub mod secure;
+pub mod session;
 pub mod system;
 
 use std::collections::BTreeMap;

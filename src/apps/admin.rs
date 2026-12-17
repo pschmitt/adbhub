@@ -15,9 +15,11 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 /// Upper bound of packages per request.
 pub const MAX_PACKAGES: usize = 200;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppAction {
+    /// Start the app on the device (its launcher activity).
+    Launch,
     ForceStop,
     ClearCache,
     ClearData,
@@ -30,6 +32,47 @@ pub enum AppAction {
 }
 
 impl AppAction {
+    /// The name the API uses (`force_stop`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Launch => "launch",
+            Self::ForceStop => "force_stop",
+            Self::ClearCache => "clear_cache",
+            Self::ClearData => "clear_data",
+            Self::Uninstall => "uninstall",
+            Self::UninstallUser => "uninstall_user",
+            Self::Disable => "disable",
+            Self::Enable => "enable",
+            Self::AppInfo => "app_info",
+        }
+    }
+
+    /// The question asked before an action that deletes or hides something.
+    pub fn confirm_question(self) -> Option<&'static str> {
+        match self {
+            Self::Uninstall => Some("Uninstall"),
+            Self::UninstallUser => Some("Remove for the current user"),
+            Self::Disable => Some("Disable"),
+            Self::ClearData => Some("Delete all data of"),
+            _ => None,
+        }
+    }
+
+    /// What was done, for a message after it worked.
+    pub fn done_text(self) -> &'static str {
+        match self {
+            Self::Launch => "started",
+            Self::ForceStop => "stopped",
+            Self::Uninstall => "uninstalled",
+            Self::UninstallUser => "removed for the user",
+            Self::Disable => "disabled",
+            Self::Enable => "enabled",
+            Self::ClearData => "data cleared",
+            Self::ClearCache => "cache cleared",
+            Self::AppInfo => "app info opened",
+        }
+    }
+
     /// Whether the action changes the installed app list.
     pub fn changes_catalog(self) -> bool {
         matches!(
@@ -41,6 +84,9 @@ impl AppAction {
     /// The device shell command; `package` must already be validated.
     pub fn command(self, package: &str) -> String {
         match self {
+            Self::Launch => {
+                format!("monkey -p {package} -c android.intent.category.LAUNCHER 1 2>&1")
+            }
             Self::ForceStop => format!("am force-stop {package}"),
             Self::ClearCache => format!("pm clear --cache-only {package}"),
             Self::ClearData => format!("pm clear {package}"),
@@ -59,6 +105,11 @@ impl AppAction {
     pub fn succeeded(self, output: &str) -> bool {
         let out = output.trim();
         match self {
+            Self::Launch => {
+                !out.contains("No activities found")
+                    && !out.contains("Error:")
+                    && !out.contains("Aborted")
+            }
             Self::ForceStop => !out.to_ascii_lowercase().contains("error"),
             Self::ClearCache | Self::ClearData | Self::Uninstall | Self::UninstallUser => {
                 out.contains("Success")
@@ -76,7 +127,7 @@ pub struct AppActionRequest {
     pub packages: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppActionResult {
     pub package: String,
     pub ok: bool,
@@ -199,6 +250,11 @@ mod tests {
     #[test]
     fn command_building() {
         assert_eq!(AppAction::ForceStop.command("a.b"), "am force-stop a.b");
+        assert!(
+            AppAction::Launch
+                .command("a.b")
+                .starts_with("monkey -p a.b -c android.intent.category.LAUNCHER")
+        );
         assert_eq!(
             AppAction::ClearCache.command("a.b"),
             "pm clear --cache-only a.b"
@@ -227,10 +283,37 @@ mod tests {
         assert!(!AppAction::ClearCache.succeeded("Error: Unknown option: --cache-only"));
         assert!(!AppAction::Uninstall.succeeded("Failure [DELETE_FAILED_INTERNAL_ERROR]"));
         assert!(AppAction::UninstallUser.succeeded("Success"));
+        assert!(
+            AppAction::Launch.succeeded("Events injected: 1\n## Network stats: elapsed time=5ms")
+        );
+        assert!(!AppAction::Launch.succeeded("** No activities found to run, monkey aborted."));
         assert!(!AppAction::UninstallUser.succeeded("Failure [DELETE_FAILED_INTERNAL_ERROR]"));
         assert!(AppAction::Disable.succeeded("Package a.b new state: disabled-user"));
         assert!(AppAction::Enable.succeeded("Package a.b new state: enabled"));
         assert!(!AppAction::Enable.succeeded("Error: Unknown package"));
+    }
+
+    #[test]
+    fn names_match_the_api() {
+        for a in [
+            AppAction::Launch,
+            AppAction::ForceStop,
+            AppAction::ClearCache,
+            AppAction::ClearData,
+            AppAction::Uninstall,
+            AppAction::UninstallUser,
+            AppAction::Disable,
+            AppAction::Enable,
+            AppAction::AppInfo,
+        ] {
+            let req = format!(r#"{{"action":"{}","packages":["a.b"]}}"#, a.as_str());
+            assert_eq!(
+                serde_json::from_str::<AppActionRequest>(&req)
+                    .unwrap()
+                    .action,
+                a
+            );
+        }
     }
 
     #[test]

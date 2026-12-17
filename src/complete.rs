@@ -397,9 +397,20 @@ pub fn device_from_args(args: &[String], sub: &str) -> Option<String> {
 
 /// Completer of `--app`: the packages and labels of the DEVICE on the command line.
 pub fn app(current: &OsStr) -> Vec<CompletionCandidate> {
+    catalog_candidates(current, "logcat")
+}
+
+/// Completer of the PACKAGE of `adbhub app DEVICE PACKAGE ACTION`: the
+/// device's launchable apps and its disabled ones.
+pub fn package(current: &OsStr) -> Vec<CompletionCandidate> {
+    catalog_candidates(current, "app")
+}
+
+/// The apps of the DEVICE named after `sub` on the command line, starting with `current`.
+fn catalog_candidates(current: &OsStr, sub: &str) -> Vec<CompletionCandidate> {
     let prefix = current.to_string_lossy().into_owned();
     let args: Vec<String> = std::env::args().collect();
-    let device = device_from_args(&args, "logcat");
+    let device = device_from_args(&args, sub);
     let url = std::env::var("ADBHUB_URL").unwrap_or_else(|_| crate::cli::default_url());
     let token =
         std::env::var("ADBHUB_TOKEN_FILE").unwrap_or_else(|_| "/run/adbhub/api-token".to_owned());
@@ -447,7 +458,22 @@ pub fn app(current: &OsStr) -> Vec<CompletionCandidate> {
                 let picked = crate::matching::resolve(&devices, &[], &query, false).ok()?;
                 let id = devices.get(picked.index)?.id.clone();
                 let apps = client.apps(&id, false).await.ok()?;
-                Some(apps.into_iter().map(|a| (a.label, a.package)).collect())
+                let mut list: Vec<(String, String)> =
+                    apps.into_iter().map(|a| (a.label, a.package)).collect();
+                // Disabled apps leave the launcher but are what `enable` needs.
+                if sub == "app"
+                    && let Ok(facts) = client.inventory(&id).await
+                {
+                    for f in facts.into_iter().filter(|f| !f.enabled) {
+                        if !list.iter().any(|(_, p)| *p == f.package) {
+                            list.push((
+                                crate::apps::friendly_label_from_package(&f.package),
+                                f.package,
+                            ));
+                        }
+                    }
+                }
+                Some(list)
             }
         })
         .await
@@ -513,6 +539,82 @@ mod tests {
             "com.android.settings"
         );
         assert!(values("zzz").is_empty());
+    }
+
+    #[test]
+    fn the_device_of_the_app_command_is_found() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            device_from_args(&a(&["adbhub", "app", "gk4", ""]), "app").as_deref(),
+            Some("gk4")
+        );
+    }
+
+    #[test]
+    fn app_and_apk_arguments_parse_and_complete() {
+        use clap::{CommandFactory, Parser};
+        let cli =
+            crate::Cli::try_parse_from(["adbhub", "app", "p11", "org.x.app", "remove-user", "-y"])
+                .unwrap();
+        let crate::Commands::App {
+            device,
+            package,
+            yes,
+            ..
+        } = cli.command
+        else {
+            panic!("not app");
+        };
+        assert_eq!(
+            (device.as_str(), package.as_str(), yes),
+            ("p11", "org.x.app", true)
+        );
+        assert!(
+            crate::Cli::try_parse_from(["adbhub", "app", "p11", "org.x.app", "explode"]).is_err()
+        );
+        let mut cmd = crate::Cli::command();
+        let complete = |cmd: &mut clap::Command, words: &[&str]| -> Vec<String> {
+            let args: Vec<std::ffi::OsString> = words.iter().map(Into::into).collect();
+            let last = args.len() - 1;
+            clap_complete::engine::complete(cmd, args, last, None)
+                .unwrap()
+                .iter()
+                .map(|c| c.get_value().to_string_lossy().into_owned())
+                .collect()
+        };
+        let verbs = complete(&mut cmd, &["adbhub", "app", "p11", "org.x.app", ""]);
+        for want in [
+            "launch",
+            "stop",
+            "uninstall",
+            "remove-user",
+            "disable",
+            "enable",
+            "clear",
+            "clear-cache",
+            "info",
+        ] {
+            assert!(verbs.iter().any(|v| v == want), "{want} in {verbs:?}");
+        }
+        let flags = complete(&mut cmd, &["adbhub", "apps", "p11", "--"]);
+        for want in [
+            "--all",
+            "--user",
+            "--system",
+            "--filter",
+            "--json",
+            "--refresh",
+        ] {
+            assert!(flags.iter().any(|v| v == want), "{want} in {flags:?}");
+        }
+        let flags = complete(&mut cmd, &["adbhub", "install", "p11", "--"]);
+        assert!(flags.iter().any(|v| v == "--dry-run"), "{flags:?}");
+        let subs = complete(&mut cmd, &["adbhub", "apk", ""]);
+        assert!(subs.iter().any(|v| v == "inspect"), "{subs:?}");
+        let flags = complete(&mut cmd, &["adbhub", "apk", "inspect", "--"]);
+        for want in ["--json", "--icon"] {
+            assert!(flags.iter().any(|v| v == want), "{want} in {flags:?}");
+        }
     }
 
     #[test]
@@ -856,6 +958,7 @@ mod tests {
             no_replace,
             downgrade,
             grant,
+            dry_run: _,
         } = cli.command
         else {
             panic!("not install");

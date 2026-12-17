@@ -112,22 +112,123 @@ pub fn devices_table(
     out
 }
 
-/// `adbhub apps`: label bold, package dim.
-pub fn apps_table(apps: &[(String, String)], st: &Style) -> String {
-    let width = apps
-        .iter()
-        .map(|(l, _)| visible_width(l))
-        .max()
-        .unwrap_or(0);
-    apps.iter()
-        .map(|(label, package)| {
+/// `adbhub apps`: label bold, package dim, version, then the flags.
+pub fn apps_rows_table(rows: &[crate::apps::list::AppRow], st: &Style) -> String {
+    let width =
+        |f: &dyn Fn(&crate::apps::list::AppRow) -> usize| rows.iter().map(f).max().unwrap_or(0);
+    let (lw, pw, vw) = (
+        width(&|r| visible_width(&r.label)),
+        width(&|r| visible_width(&r.package)),
+        width(&|r| visible_width(&r.version())),
+    );
+    rows.iter()
+        .map(|r| {
+            let mut flags = Vec::new();
+            if r.system {
+                flags.push(st.paint(Paint::Dim, "system"));
+            }
+            if !r.enabled {
+                flags.push(st.paint(Paint::Yellow, "disabled"));
+            }
+            if !r.launchable {
+                flags.push(st.paint(Paint::Dim, "no launcher"));
+            }
             format!(
-                "{}  {}\n",
-                pad(&st.paint(Paint::Bold, label), width),
-                st.paint(Paint::Dim, package)
+                "{}  {}  {}  {}\n",
+                pad(&st.paint(Paint::Bold, &r.label), lw),
+                pad(&st.paint(Paint::Dim, &r.package), pw),
+                pad(&r.version(), vw),
+                flags.join(" ")
             )
+            .trim_end()
+            .to_owned()
+                + "\n"
         })
         .collect()
+}
+
+/// The JSON of `adbhub apps --json`.
+pub fn apps_json(rows: &[crate::apps::list::AppRow]) -> serde_json::Value {
+    rows.iter()
+        .map(|r| {
+            serde_json::json!({
+                "label": r.label,
+                "package": r.package,
+                "version_name": r.version_name,
+                "version_code": r.version_code,
+                "system": r.system,
+                "enabled": r.enabled,
+                "launchable": r.launchable,
+                "uninstallable": r.uninstallable,
+            })
+        })
+        .collect()
+}
+
+/// What an APK or bundle is: the title, how it compares with the device,
+/// and the facts of the manifest. Problems are red, warnings yellow.
+pub fn package_report(p: &crate::apk::api::PackageInfo, st: &Style) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    let _ = writeln!(out, "{}", st.paint(Paint::Bold, &p.title()));
+    let mut row = |k: &str, v: &str| {
+        let _ = writeln!(out, "  {}  {v}", st.paint(Paint::Dim, &format!("{k:<9}")));
+    };
+    row("version", &p.version_text());
+    if let Some(r) = p.relation_text() {
+        row("device", &r);
+    }
+    let sdk = match (p.min_sdk, p.target_sdk) {
+        (Some(m), Some(t)) => format!("min {m}, target {t}"),
+        (Some(m), None) => format!("min {m}"),
+        (None, Some(t)) => format!("target {t}"),
+        _ => "unknown".to_owned(),
+    };
+    row("API", &sdk);
+    row("contains", &p.contents_text());
+    if !p.abis.is_empty() {
+        row("native", &p.abis.join(", "));
+    }
+    if !p.permissions.is_empty() {
+        row("asks for", &format!("{} permissions", p.permissions.len()));
+    }
+    for part in p
+        .parts
+        .iter()
+        .filter(|x| p.parts.len() > 1 && x.split.is_none())
+    {
+        row(
+            "base",
+            &format!("{} ({})", part.name, crate::render::size(part.size)),
+        );
+    }
+    if let Some(d) = &p.device {
+        for s in &d.plan.skipped {
+            row("skipped", &format!("{}: {}", s.name, s.reason));
+        }
+    }
+    for n in &p.notes {
+        row("note", n);
+    }
+    if let Some(d) = &p.device {
+        for m in &d.problems {
+            let _ = writeln!(out, "  {}", st.paint(Paint::Red, m));
+        }
+        for m in &d.warnings {
+            let _ = writeln!(out, "  {}", st.paint(Paint::Yellow, m));
+        }
+    }
+    out
+}
+
+/// `12 KB`, `3.4 MB`.
+pub fn size(n: u64) -> String {
+    match n {
+        0..=1023 => format!("{n} B"),
+        1024..=1_048_575 => format!("{} KB", n / 1024),
+        1_048_576..=1_073_741_823 => format!("{:.1} MB", n as f64 / 1_048_576.0),
+        _ => format!("{:.1} GB", n as f64 / 1_073_741_824.0),
+    }
 }
 
 /// "just now", "5m ago", "2h ago", "3d ago".
@@ -344,25 +445,27 @@ pub(crate) mod tests {
 
     #[test]
     fn apps_are_aligned_on_the_label() {
-        let apps = vec![
-            ("A".to_owned(), "pkg.a".to_owned()),
-            ("Long".to_owned(), "pkg.b".to_owned()),
+        use crate::apps::list::AppRow;
+        let row = |label: &str, package: &str, system: bool, enabled: bool| AppRow {
+            label: label.into(),
+            package: package.into(),
+            version_name: Some("1.0".into()),
+            system,
+            enabled,
+            launchable: true,
+            ..Default::default()
+        };
+        let rows = vec![
+            row("A", "pkg.a", false, true),
+            row("Long", "pkg.b", true, false),
         ];
-        let out = apps_table(
-            &apps,
-            &Style {
-                color: true,
-                icons: false,
-            },
-        );
-        let widths: Vec<usize> = out
-            .lines()
-            .map(|l| {
-                l.find("pkg")
-                    .map_or(0, |_| visible_width(l.split("\x1b[2m").next().unwrap()))
-            })
-            .collect();
-        assert_eq!(widths[0], widths[1]);
+        let out = apps_rows_table(&rows, &Style::plain());
+        let cols: Vec<usize> = out.lines().map(|l| l.find("pkg").unwrap()).collect();
+        assert_eq!(cols[0], cols[1], "{out}");
+        assert!(out.contains("system") && out.contains("disabled"), "{out}");
+        let json = apps_json(&rows);
+        assert_eq!(json[1]["package"], "pkg.b");
+        assert_eq!(json[1]["enabled"], false);
     }
 
     pub(crate) fn scan_row(
@@ -387,6 +490,12 @@ pub(crate) mod tests {
             device_kind: device.map(|_| "phone".to_owned()),
             connected: false,
         }
+    }
+
+    #[test]
+    fn package_reports_and_sizes() {
+        assert_eq!(size(512), "512 B");
+        assert_eq!(size(5 * 1024 * 1024), "5.0 MB");
     }
 
     #[test]

@@ -69,6 +69,7 @@ let
       ../Cargo.toml
       ../Cargo.lock
       ../src
+      ../tests/fixtures
       ../assets/logo.svg
       ../assets/badge.png
       ../assets/icon-192.png

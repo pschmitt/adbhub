@@ -15,6 +15,7 @@ dependencies = [
  "clap_complete",
  "console-core",
  "crossterm",
+ "flate2",
  "futures-util",
  "hmac 0.12.1",
  "image",

@@ -1,4 +1,5 @@
 mod adb;
+mod apk;
 mod apps;
 mod auth;
 mod cli;
@@ -37,7 +38,7 @@ mod web;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueHint};
 use clap_complete::engine::ArgValueCompleter;
 use tokio::net::TcpListener;
@@ -139,7 +140,8 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// List launchable apps on a device.
+    /// List the apps of a device with their version and state (launchable
+    /// apps and disabled ones; `--all` every installed package).
     Apps {
         #[arg(add = ArgValueCompleter::new(complete::device))]
         device: Option<String>,
@@ -147,6 +149,36 @@ enum Commands {
         refresh: bool,
         #[arg(long)]
         json: bool,
+        /// Every installed package, not only launchable and disabled apps.
+        #[arg(long)]
+        all: bool,
+        /// Only apps the user installed.
+        #[arg(long, conflicts_with = "system")]
+        user: bool,
+        /// Only preinstalled (system) apps.
+        #[arg(long)]
+        system: bool,
+        /// Only apps whose label or package contains TEXT.
+        #[arg(short, long, value_name = "TEXT")]
+        filter: Option<String>,
+    },
+    /// Do something with an installed app: start, stop, uninstall, disable,
+    /// enable, clear its data or open its app info.
+    App {
+        #[arg(add = ArgValueCompleter::new(complete::device))]
+        device: String,
+        #[arg(add = ArgValueCompleter::new(complete::package))]
+        package: String,
+        #[arg(value_enum)]
+        action: AppVerb,
+        /// Do not ask before something is deleted or disabled.
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Read APK files and split bundles without a device.
+    Apk {
+        #[command(subcommand)]
+        action: ApkCommand,
     },
     /// Run declaroid operations against a device.
     Declaroid {
@@ -274,15 +306,16 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Install APK files on a device, one after the other. The hub streams
-    /// each file to the device's package manager (an update replaces the
-    /// installed app, like `adb install -r`). Split bundles (.apks, .xapk)
-    /// are not supported.
+    /// Install APKs and split bundles (.apks, .xapk, .apkm, or the loose
+    /// split APKs of one app) on a device. The hub reads each file, shows what
+    /// it is next to what is installed, picks the splits that fit the device
+    /// and installs the app (an update replaces the installed one, like
+    /// `adb install -r`).
     Install {
         #[arg(add = ArgValueCompleter::new(complete::device))]
         device: String,
-        /// The APK files to install.
-        #[arg(required = true, value_name = "FILE.apk", value_hint = ValueHint::FilePath)]
+        /// The APK files and bundles to install.
+        #[arg(required = true, value_name = "FILE", value_hint = ValueHint::FilePath)]
         files: Vec<PathBuf>,
         /// Fail when the app is already installed instead of updating it.
         #[arg(long)]
@@ -293,6 +326,9 @@ enum Commands {
         /// Grant all runtime permissions the app asks for (`-g`).
         #[arg(short = 'g', long)]
         grant: bool,
+        /// Only show what would be installed; install nothing.
+        #[arg(short = 'n', long)]
+        dry_run: bool,
     },
     /// Show the device log (logcat), filtered by app, level, tag, text and time.
     Logcat {
@@ -427,6 +463,62 @@ struct ScanArgs {
     json: bool,
     #[command(subcommand)]
     action: Option<ScanAction>,
+}
+
+/// What `adbhub app` does with an app.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum AppVerb {
+    /// Start the app on the device
+    Launch,
+    /// Force stop it
+    Stop,
+    /// Uninstall it (not possible for system apps without root)
+    Uninstall,
+    /// Remove it for the current user only (undo: cmd package install-existing)
+    RemoveUser,
+    /// Disable it until it is enabled again
+    Disable,
+    /// Enable a disabled app
+    Enable,
+    /// Delete its data: accounts, settings, files
+    Clear,
+    /// Delete only its cache
+    ClearCache,
+    /// Open Android's app info page on the device
+    Info,
+}
+
+impl AppVerb {
+    fn action(self) -> apps::admin::AppAction {
+        use apps::admin::AppAction as A;
+        match self {
+            Self::Launch => A::Launch,
+            Self::Stop => A::ForceStop,
+            Self::Uninstall => A::Uninstall,
+            Self::RemoveUser => A::UninstallUser,
+            Self::Disable => A::Disable,
+            Self::Enable => A::Enable,
+            Self::Clear => A::ClearData,
+            Self::ClearCache => A::ClearCache,
+            Self::Info => A::AppInfo,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum ApkCommand {
+    /// Print what an APK, a split bundle or loose split APKs hold: package,
+    /// version, label, SDK range, native code, permissions, splits and the
+    /// launcher icon.
+    Inspect {
+        #[arg(required = true, value_name = "FILE", value_hint = ValueHint::FilePath)]
+        files: Vec<PathBuf>,
+        #[arg(long)]
+        json: bool,
+        /// Save the launcher icon as a PNG.
+        #[arg(long, value_name = "FILE.png", value_hint = ValueHint::FilePath)]
+        icon: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -676,18 +768,54 @@ async fn run() -> Result<()> {
             device,
             refresh,
             json,
+            all,
+            user,
+            system,
+            filter,
         } => {
             let client = HubClient::new(&url, &cli.token_file);
             let device = pick(&client, device, cli.strict, &tools).await?;
             let apps = client.apps(&device, refresh).await?;
+            let facts = match client.inventory(&device).await {
+                Ok(f) => f,
+                Err(err) => {
+                    style::warn(&format!("versions and states are not available: {err:#}"));
+                    Vec::new()
+                }
+            };
+            let kind = match (user, system) {
+                (true, _) => apps::list::Kind::User,
+                (_, true) => apps::list::Kind::System,
+                _ => apps::list::Kind::All,
+            };
+            let mut rows = apps::list::merge(&apps, &facts, all);
+            rows.retain(|r| kind.allows(r) && r.matches(filter.as_deref().unwrap_or_default()));
+            apps::list::Sort::Label.apply(&mut rows);
             if json {
-                println!("{}", serde_json::to_string_pretty(&apps)?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&render::apps_json(&rows))?
+                );
             } else {
-                let rows: Vec<_> = apps.into_iter().map(|a| (a.label, a.package)).collect();
-                print!("{}", render::apps_table(&rows, &out));
+                print!("{}", render::apps_rows_table(&rows, &out));
             }
             Ok(())
         }
+        Commands::App {
+            device,
+            package,
+            action,
+            yes,
+        } => {
+            let client = HubClient::new(&url, &cli.token_file);
+            let id = pick(&client, Some(device), cli.strict, &tools).await?;
+            app_command(&client, &id, &package, action, yes).await
+        }
+        Commands::Apk { action } => match action {
+            ApkCommand::Inspect { files, json, icon } => {
+                apk_inspect_command(&files, json, icon.as_deref(), &out)
+            }
+        },
         Commands::Declaroid { action } => {
             let client = HubClient::new(&url, &cli.token_file);
             match action {
@@ -848,6 +976,7 @@ async fn run() -> Result<()> {
             no_replace,
             downgrade,
             grant,
+            dry_run,
         } => {
             let client = HubClient::new(&url, &cli.token_file);
             let id = pick(&client, Some(device), cli.strict, &tools).await?;
@@ -856,7 +985,7 @@ async fn run() -> Result<()> {
                 downgrade,
                 grant,
             };
-            install_command(&client, &id, &files, opts).await
+            install_command(&client, &id, &files, opts, dry_run, &out).await
         }
         Commands::Lastshot {
             device,
@@ -1140,19 +1269,30 @@ fn print_scan_rows(rows: &[scan::store::Row], show_connected: bool, out: &style:
 }
 
 /// `adbhub lastshot`: save the hub's stored last screen-on picture of `id`.
-/// Install `files` one by one, with a progress line per file on a terminal.
-/// Fails when any of them did.
+/// What an app is and how it compares with the device, for the terminal.
+fn print_upload(up: &apk::api::UploadInfo, out: &style::Style) {
+    for p in &up.packages {
+        print!("{}", render::package_report(p, out));
+    }
+}
+
+/// Uploads `files` (the hub reads and keeps them), shows what they are and
+/// installs the apps they make up. Fails when any install did.
 async fn install_command(
     client: &HubClient,
     id: &str,
     files: &[PathBuf],
     opts: apps::install::InstallOpts,
+    dry_run: bool,
+    out: &style::Style,
 ) -> Result<()> {
     use std::io::IsTerminal;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
     let live = std::io::stderr().is_terminal();
-    let mut failed = 0;
+    let mut tokens: Vec<String> = Vec::new();
+    let mut apps_seen: Vec<apk::api::PackageInfo> = Vec::new();
+    let mut failed = 0usize;
     for path in files {
         let name = path.display().to_string();
         let size = std::fs::metadata(path).map_or(0, |m| m.len());
@@ -1163,26 +1303,21 @@ async fn install_command(
                 loop {
                     let done = sent.load(Ordering::Relaxed);
                     let pct = (done * 100).checked_div(size).unwrap_or(0);
-                    eprint!("\r\x1b[2Kinstalling {name}: {pct}%");
+                    eprint!("\r\x1b[2Kuploading {name}: {pct}%");
                     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
                 }
             })
         });
-        let result = client.install(id, path, opts, sent).await;
+        let result = client.inspect_upload(Some(id), path, sent).await;
         if let Some(t) = ticker {
             t.abort();
             eprint!("\r\x1b[2K");
         }
         match result {
-            Ok(r) if r.ok => style::success(&format!("{name}: installed on {id}")),
-            Ok(r) => {
-                failed += 1;
-                let hint = match r.retry.as_deref() {
-                    Some("downgrade") => " (retry with --downgrade)",
-                    _ => "",
-                };
-                let code = r.code.map(|c| format!(" [{c}]")).unwrap_or_default();
-                style::error(&format!("{name}: {}{code}{hint}", r.message));
+            Ok(up) => {
+                print_upload(&up, out);
+                apps_seen.extend(up.packages.iter().cloned());
+                tokens.push(up.token);
             }
             Err(err) => {
                 failed += 1;
@@ -1190,10 +1325,149 @@ async fn install_command(
             }
         }
     }
-    anyhow::ensure!(failed == 0, "{failed} of {} installs failed", files.len());
+    let discard_all = |tokens: Vec<String>| async move {
+        for t in tokens {
+            let _ = client.discard_upload(&t).await;
+        }
+    };
+    // Splits given as separate files are one app: the hub groups them by package.
+    let blocked: Vec<String> = apps_seen
+        .iter()
+        .filter(|p| p.blocked())
+        .map(|p| {
+            format!(
+                "{}: {}",
+                p.title(),
+                p.issues().first().cloned().unwrap_or_default()
+            )
+        })
+        .collect();
+    if tokens.is_empty() || dry_run || !blocked.is_empty() {
+        discard_all(tokens).await;
+        for b in &blocked {
+            style::error(b);
+        }
+        anyhow::ensure!(failed == 0 && blocked.is_empty(), "nothing was installed");
+        return Ok(());
+    }
+    let results = client.install_staged(id, &tokens, opts).await?;
+    for r in &results {
+        if r.ok {
+            style::success(&format!(
+                "{}: installed on {id}",
+                r.label.as_deref().unwrap_or(&r.package)
+            ));
+            for w in &r.warnings {
+                style::warn(w);
+            }
+        } else {
+            failed += 1;
+            let hint = match r.retry.as_deref() {
+                Some("downgrade") if !opts.downgrade => " (retry with --downgrade)",
+                _ => "",
+            };
+            let code = r
+                .code
+                .as_ref()
+                .map(|c| format!(" [{c}]"))
+                .unwrap_or_default();
+            style::error(&format!(
+                "{}: {}{code}{hint}",
+                r.label.as_deref().unwrap_or(&r.package),
+                r.message
+            ));
+        }
+    }
+    discard_all(tokens).await;
+    anyhow::ensure!(failed == 0, "{failed} install(s) failed");
     Ok(())
 }
 
+/// `adbhub apk inspect`: read files locally and print what they hold.
+fn apk_inspect_command(
+    files: &[PathBuf],
+    json: bool,
+    icon: Option<&std::path::Path>,
+    out: &style::Style,
+) -> Result<()> {
+    let scratch = apk::stage::user_cache_dir().join(format!("inspect-{}", std::process::id()));
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(scratch.clone());
+    let mut all = Vec::new();
+    for (n, f) in files.iter().enumerate() {
+        let name = f
+            .file_name()
+            .and_then(|n| n.to_str())
+            .with_context(|| format!("{} has no usable file name", f.display()))?;
+        all.extend(
+            apk::bundle::load(f, name, &scratch.join(n.to_string()))
+                .with_context(|| f.display().to_string())?,
+        );
+    }
+    let packages = apk::bundle::merge(all);
+    if let Some(path) = icon {
+        let png = packages
+            .iter()
+            .find_map(|p| p.icon.as_ref())
+            .context("the APK has no launcher icon to extract")?;
+        std::fs::write(path, png).with_context(|| format!("writing {}", path.display()))?;
+    }
+    let infos: Vec<_> = packages
+        .iter()
+        .map(|p| apk::api::describe(p, None, None))
+        .collect();
+    if json {
+        println!("{}", serde_json::to_string_pretty(&infos)?);
+    } else {
+        for i in &infos {
+            print!("{}", render::package_report(i, out));
+        }
+    }
+    Ok(())
+}
+
+/// `adbhub app DEVICE PACKAGE ACTION`.
+async fn app_command(
+    client: &HubClient,
+    id: &str,
+    package: &str,
+    verb: AppVerb,
+    yes: bool,
+) -> Result<()> {
+    use std::io::IsTerminal;
+    anyhow::ensure!(
+        apps::admin::is_valid_package(package),
+        "{package:?} is not a package name (see `adbhub apps {id}`)"
+    );
+    if let Some(warning) = verb.action().confirm_question()
+        && !yes
+    {
+        anyhow::ensure!(
+            std::io::stdin().is_terminal(),
+            "{} {package} needs --yes when there is no terminal to ask on",
+            warning
+        );
+        eprint!("{warning} {package} on {id}? [y/N] ");
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        anyhow::ensure!(
+            matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"),
+            "cancelled"
+        );
+    }
+    let results = client
+        .app_action(id, verb.action().as_str(), &[package.to_owned()])
+        .await?;
+    let r = results.first().context("the hub answered nothing")?;
+    anyhow::ensure!(r.ok, "{}", r.output.trim());
+    style::success(&format!("{package} on {id}: {}", verb.action().done_text()));
+    Ok(())
+}
 async fn lastshot_command(
     client: &HubClient,
     id: &str,
@@ -1388,6 +1662,7 @@ async fn run_server(cfg: Config) -> Result<()> {
         config: cfg.clone(),
         registry,
         apps,
+        staging: apk::stage::Stage::new(cfg.cache_dir.join("install-spool")),
         qr_sessions: Default::default(),
         push: push::Push::load(&cfg.cache_dir)?,
         scan,
