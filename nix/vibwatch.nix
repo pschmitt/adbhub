@@ -1,7 +1,8 @@
-# VibWatch and TaskWatch (helper/vibwatch/): the programs adbhub runs with
-# app_process on a device to learn when it vibrates and when an app's task
-# changes. It uses reflection only, so javac needs
-# nothing but android.jar, and d8 turns the classes into a dex jar.
+# VibWatch, TaskWatch and PkgWatch (helper/vibwatch/): the programs adbhub runs
+# with app_process on a device to learn when it vibrates, when an app's task
+# changes and when a package is installed, removed or updated. They use
+# reflection only, so javac needs nothing but android.jar, and d8 turns the
+# classes into a dex jar.
 #
 # Like the helper APK it builds on x86_64 only (Android's build-tools) and the
 # result is committed as helper/vibwatch.jar (`nix run .#update-helper`); the

@@ -1,6 +1,7 @@
 mod adb;
 mod apk;
 mod apps;
+mod appsync;
 mod auth;
 mod cli;
 mod cluster;
@@ -20,6 +21,7 @@ mod mdns;
 mod notifcmd;
 mod notifications;
 mod notify;
+mod pkgwatch;
 mod proxy;
 mod push;
 mod render;
@@ -1674,6 +1676,13 @@ async fn run_server(cfg: Config) -> Result<()> {
     keepawake::spawn_recovery(state.clone());
     unmute::spawn_recovery(state.clone());
     notify::spawn(state.clone());
+    appsync::spawn(
+        state.clone(),
+        match cfg.apps.refresh_interval.as_deref() {
+            Some(text) => scan::periodic::parse_interval_named("apps.refresh_interval", text)?,
+            None => Some(appsync::DEFAULT_INTERVAL),
+        },
+    );
     if let Some(scan) = &state.scan {
         if let Some(ctx) = &hub_ctx {
             scan.spawn_node_reports(ctx);

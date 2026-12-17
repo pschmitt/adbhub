@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "check": "tsc --noEmit",
-    "test": "node --test src/ansi.test.ts src/apkDrop.test.ts"
+    "test": "node --test src/ansi.test.ts src/apkDrop.test.ts src/appsLive.test.ts"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",

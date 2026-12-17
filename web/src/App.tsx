@@ -41,6 +41,7 @@ import { ShellPane } from "./components/ShellPane";
 import { ScreenshotDialog, type ShotMode } from "./components/Screenshot";
 import { toast, withToast } from "./toast";
 import { APPS_CHANGED, dropTarget } from "./apkDrop";
+import { affects, appIconUrl, appToastsOn, bumpIcons, setAppToasts, toastsFor, type AppsEvent } from "./appsLive";
 import { StreamStart } from "./components/StreamStart";
 import { loadAutoStream, saveAutoStream } from "./autoStream";
 import { usePortalRoot } from "./portal";
@@ -989,6 +990,7 @@ export function App() {
   const [showSystemApps, setShowSystemApps] = useState(
     () => localStorage.getItem("adbhub.showSystemApps") !== "0",
   );
+  const [appToasts, setAppToastsState] = useState(appToastsOn);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedApps, setSelectedApps] = useState<Set<string>>(new Set());
   const [adminRequest, setAdminRequest] = useState<AdminRequest | null>(null);
@@ -1081,6 +1083,15 @@ export function App() {
           const list = msg.devices as DeviceView[];
           setDevices(list);
           setSelectedId((prev) => prev ?? list.find((d) => d.online)?.id ?? list[0]?.id ?? null);
+        } else if (msg.type === "apps") {
+          // The hub saw apps come or go on a device: its list is current.
+          const ev = msg as AppsEvent;
+          bumpIcons(ev.device ?? "", [...(ev.added ?? []), ...(ev.updated ?? [])]);
+          if (affects(ev, selectedIdRef.current)) void loadAppsRef.current(selectedIdRef.current!, false);
+          if (appToastsOn()) {
+            const label = devicesRef.current.find((d) => d.id === ev.device)?.label ?? ev.device ?? "";
+            for (const text of toastsFor(ev, label)) toast(text, "info");
+          }
         } else if (msg.type === "scan") {
           // A background scan found devices nobody has seen yet.
           setScanNew(msg.new as number);
@@ -1176,6 +1187,10 @@ export function App() {
   }, []);
   const apps = appsState && appsState.device === selectedId ? appsState.apps : [];
 
+  const loadAppsRef = useRef<(deviceId: string, refresh?: boolean) => Promise<void>>(async () => {});
+  const devicesRef = useRef<DeviceView[]>([]);
+  devicesRef.current = devices;
+
   const loadApps = async (deviceId: string, refresh = false) => {
     setAppsLoading(true);
     try {
@@ -1190,6 +1205,8 @@ export function App() {
       setAppsLoading(false);
     }
   };
+
+  loadAppsRef.current = loadApps;
 
   // Keep the URL in step with device, tab and opened app, so a reload lands
   // on the same view. Opening an app pushes a history entry (Back closes it).
@@ -1582,7 +1599,7 @@ export function App() {
           icon: (
             <img
               class="palette-app-icon"
-              src={`/api/devices/${encodeURIComponent(dev.id)}/apps/${encodeURIComponent(app.package)}/icon.png?v=3`}
+              src={appIconUrl(dev.id, app.package)}
               alt=""
               loading="lazy"
             />
@@ -2195,6 +2212,25 @@ export function App() {
                       <Switch on={showSystemApps} />
                       <span>System apps</span>
                     </button>
+                    <button
+                      class="btn apps-system-toggle"
+                      role="switch"
+                      aria-checked={appToasts}
+                      title={
+                        appToasts
+                          ? "Stop announcing apps installed or removed on devices"
+                          : "Announce apps installed or removed on devices"
+                      }
+                      onClick={() => {
+                        const next = !appToasts;
+                        setAppToastsState(next);
+                        setAppToasts(next);
+                        toast(next ? "Announcing installed and removed apps" : "Not announcing apps", "info");
+                      }}
+                    >
+                      <Switch on={appToasts} />
+                      <span>Announce changes</span>
+                    </button>
                     <span class="apps-count">
                       {filteredApps.length} apps
                       {!showSystemApps && systemAppCount > 0 && ` · ${systemAppCount} system hidden`}
@@ -2259,7 +2295,7 @@ export function App() {
                         >
                           <img
                             class="app-icon"
-                            src={`/api/devices/${encodeURIComponent(selected.id)}/apps/${encodeURIComponent(app.package)}/icon.png?v=3`}
+                            src={appIconUrl(selected.id, app.package)}
                             alt={app.label}
                             loading="lazy"
                           />

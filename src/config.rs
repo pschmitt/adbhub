@@ -37,6 +37,8 @@ pub struct Config {
     pub web: WebConfig,
     /// Network scan for ADB devices (`adbhub scan`).
     pub scan: ScanConfig,
+    /// Keeping the apps lists current (see `docs/remote-apps.md`).
+    pub apps: AppsConfig,
     /// The notification manager's views (see `docs/notifications.md`).
     pub notifications: NotificationsConfig,
     /// Default bind address of the per-device ADB TCP proxies (a device's own
@@ -103,6 +105,17 @@ impl Default for ScanConfig {
             interval: None,
         }
     }
+}
+
+/// How the app lists of the devices are kept current.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppsConfig {
+    /// How often to check whether a device's packages changed in ways the
+    /// package watcher on the device did not report, and read its app list
+    /// again if so (`15m`, `1h`; `off` or `0` disables it). Unset: every 15
+    /// minutes.
+    pub refresh_interval: Option<String>,
 }
 
 /// Port the cluster peer listener uses when an address has none.
@@ -269,6 +282,7 @@ impl Default for Config {
             cluster: ClusterConfig::default(),
             web: WebConfig::default(),
             scan: ScanConfig::default(),
+            apps: AppsConfig::default(),
             notifications: NotificationsConfig::default(),
             proxy_listen: None,
             devices: BTreeMap::new(),

@@ -280,6 +280,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/devices/{id}/key", post(press_keys))
         .route("/api/devices/{id}/volume", get(get_volume).post(set_volume))
         .route("/api/devices/{id}/apps", get(list_apps))
+        .route("/api/devices/{id}/apps/generation", get(apps_generation))
         .route(
             "/api/devices/{id}/apps/actions",
             post(apps_admin::app_actions),
@@ -1210,6 +1211,12 @@ async fn list_apps(
     }
 }
 
+/// How often the app list of the device changed since the hub started: what
+/// the TUI polls to reload its list when it did (the web UI gets an event).
+async fn apps_generation(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    Json(json!({ "generation": state.apps.generation(&id) })).into_response()
+}
+
 #[derive(Deserialize)]
 struct IconQuery {
     badge: Option<bool>,
@@ -1459,8 +1466,28 @@ async fn handle_ws_events(mut socket: WebSocket, state: Arc<AppState>) {
 
     let mut rx = state.registry.subscribe();
     let mut scan_rx = state.scan.as_ref().map(|s| s.subscribe());
+    let mut apps_rx = state.apps.subscribe();
     loop {
         tokio::select! {
+            changed = apps_rx.recv() => {
+                match changed {
+                    Ok(ev) => {
+                        // `{"type":"apps","device":..,"generation":..,"added":[{package,label}],"removed":[..],"updated":[..]}`
+                        let mut msg = serde_json::to_value(&ev).unwrap_or_default();
+                        msg["type"] = json!("apps");
+                        if socket.send(Message::Text(msg.to_string().into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    // Missed some: the viewers reload everything.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if socket.send(Message::Text(json!({ "type": "apps", "device": null }).to_string().into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
             notice = async {
                 match scan_rx.as_mut() {
                     Some(r) => r.recv().await,

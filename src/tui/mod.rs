@@ -274,6 +274,11 @@ enum AppsMsg {
     Installed(Result<Vec<crate::apk::api::InstallResultInfo>, String>),
     Notice(Level, String),
     Reload,
+    /// The hub's refresh count of a device's app list.
+    Generation {
+        device: String,
+        generation: Option<u64>,
+    },
 }
 
 struct App {
@@ -1206,8 +1211,36 @@ impl App {
                 }
                 AppsMsg::Notice(level, text) => self.m.notify(level, text),
                 AppsMsg::Reload => self.load_apps(false),
+                AppsMsg::Generation { device, generation } => {
+                    let Some(v) = self.m.apps.as_mut().filter(|v| v.device == device) else {
+                        continue;
+                    };
+                    // An app was installed, removed or updated on the device:
+                    // the hub refreshed its list, fetch it.
+                    match generation {
+                        Some(g) if v.generation_seen(g) => self.load_apps(false),
+                        Some(_) => {}
+                        None => v.generation_pending = false,
+                    }
+                }
             }
         }
+        self.ask_apps_generation();
+    }
+
+    /// Asks the hub now and then whether the open app list changed.
+    fn ask_apps_generation(&mut self) {
+        let now = Instant::now();
+        let Some(v) = self.m.apps.as_mut().filter(|v| v.generation_due(now)) else {
+            return;
+        };
+        v.generation_asked = Some(now);
+        v.generation_pending = true;
+        let (client, tx, device) = (self.client.clone(), self.apps_tx.clone(), v.device.clone());
+        tokio::spawn(async move {
+            let generation = client.apps_generation(&device).await.ok();
+            let _ = tx.send(AppsMsg::Generation { device, generation });
+        });
     }
 
     /// A key in the app view.

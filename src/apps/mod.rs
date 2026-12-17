@@ -3,6 +3,7 @@ pub mod install;
 pub mod installed;
 pub mod inventory;
 pub mod list;
+pub mod refresh;
 pub mod secure;
 pub mod session;
 pub mod system;
@@ -69,6 +70,13 @@ pub struct AppCatalog {
     system_cache: std::sync::Mutex<
         std::collections::HashMap<String, (system::SystemInfo, std::time::Instant)>,
     >,
+    /// Tells the viewers that a device's list changed (see `refresh`).
+    events: tokio::sync::broadcast::Sender<refresh::AppsEvent>,
+    /// device -> how often its list changed.
+    generations: std::sync::Mutex<std::collections::HashMap<String, u64>>,
+    /// device -> serializes refreshes of its list.
+    locks:
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl AppCatalog {
@@ -78,6 +86,9 @@ impl AppCatalog {
             scrcpy_jar,
             module_cache: Default::default(),
             system_cache: Default::default(),
+            events: tokio::sync::broadcast::channel(64).0,
+            generations: Default::default(),
+            locks: Default::default(),
         }
     }
 

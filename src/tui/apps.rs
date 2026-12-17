@@ -148,7 +148,16 @@ pub struct AppsView {
     pub mode: Mode,
     /// The review an install in progress was started from.
     pub pending: Option<Review>,
+    /// The hub's refresh count of this device's list when last asked (the
+    /// hub keeps the list current; a new count means: fetch it again).
+    pub generation: Option<u64>,
+    /// When the hub was asked last, and whether an answer is awaited.
+    pub generation_asked: Option<std::time::Instant>,
+    pub generation_pending: bool,
 }
+
+/// How often the hub is asked whether the list changed.
+pub const GENERATION_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
 
 impl AppsView {
     pub fn new(device: &str, label: &str) -> Self {
@@ -157,6 +166,25 @@ impl AppsView {
             label: label.to_owned(),
             ..Self::default()
         }
+    }
+
+    /// Whether it is time to ask the hub for the list's generation (not while
+    /// an answer or the list itself is awaited).
+    pub fn generation_due(&self, now: std::time::Instant) -> bool {
+        self.loaded
+            && !self.generation_pending
+            && self
+                .generation_asked
+                .is_none_or(|t| now.duration_since(t) >= GENERATION_EVERY)
+    }
+
+    /// The hub's generation arrived; true when the list changed since the
+    /// last one seen (the first answer only sets the baseline).
+    pub fn generation_seen(&mut self, generation: u64) -> bool {
+        self.generation_pending = false;
+        let changed = self.generation.is_some_and(|g| g != generation);
+        self.generation = Some(generation);
+        changed
     }
 
     pub fn set(&mut self, catalog: Vec<RemoteApp>, facts: Result<Vec<AppFacts>, String>) {
@@ -1060,6 +1088,31 @@ mod tests {
         assert_eq!(v.sort, Sort::Package);
         assert_eq!(v.visible()[0].package, "com.android.settings");
         assert_eq!(v.handle_key(key('q')), Act::Close);
+    }
+
+    #[test]
+    fn a_new_generation_means_the_list_changed() {
+        let mut v = view();
+        let t0 = std::time::Instant::now();
+        assert!(v.generation_due(t0), "a loaded list is checked");
+        v.generation_asked = Some(t0);
+        v.generation_pending = true;
+        assert!(
+            !v.generation_due(t0 + GENERATION_EVERY),
+            "an answer is awaited"
+        );
+        // The first answer is the baseline, not a change.
+        assert!(!v.generation_seen(4));
+        assert!(!v.generation_due(t0 + GENERATION_EVERY / 2), "not yet");
+        assert!(v.generation_due(t0 + GENERATION_EVERY));
+        assert!(!v.generation_seen(4), "same count: nothing to fetch");
+        assert!(v.generation_seen(5), "an app came or went");
+        assert!(!v.generation_seen(5));
+        v.loaded = false;
+        assert!(
+            !v.generation_due(t0 + GENERATION_EVERY * 9),
+            "not while loading"
+        );
     }
 
     #[test]

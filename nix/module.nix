@@ -350,6 +350,9 @@ let
         inherit (cfg.scan) enable subnets ports;
       }
       // lib.optionalAttrs (cfg.scan.interval != null) { inherit (cfg.scan) interval; };
+      apps = lib.optionalAttrs (cfg.apps.refreshInterval != null) {
+        refresh_interval = cfg.apps.refreshInterval;
+      };
       notifications = {
         extra_system_packages = cfg.notifications.extraSystemPackages;
       }
@@ -627,6 +630,20 @@ in
           demand, and scans in the background when this is set on it). Only devices that are
           new (not known, not dismissed) are surfaced: a badge, a toast and a Web Push for
           browsers that opted in.
+        '';
+      };
+    };
+
+    apps = {
+      refreshInterval = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "1h";
+        description = ''
+          How often to check whether the packages of a device changed in ways its package
+          watcher did not report, and read its app list again if so (`15m`, `1h`; `off` or
+          `0` disables the check). Null: every 15 minutes. Installed, removed and updated
+          apps are picked up at once by the watcher; see docs/remote-apps.md.
         '';
       };
     };

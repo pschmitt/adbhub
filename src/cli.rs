@@ -257,6 +257,26 @@ impl HubClient {
             .context("decoding /api/devices/:id/apps response")
     }
 
+    /// How often the hub refreshed the app list of `device` since it started
+    /// (`GET /api/devices/{id}/apps/generation`): a change means the list
+    /// has to be fetched again.
+    pub async fn apps_generation(&self, device: &str) -> Result<u64> {
+        self.require_http()?;
+        let url = format!("{}/api/devices/{device}/apps/generation", self.base);
+        let v: serde_json::Value = self
+            .http
+            .get(&url)
+            .timeout(Duration::from_secs(4))
+            .send()
+            .await
+            .with_context(|| format!("GET {url}"))?
+            .error_for_status()?
+            .json()
+            .await
+            .context("decoding the app list generation")?;
+        v["generation"].as_u64().context("no generation")
+    }
+
     /// A full-size screenshot taken by the hub (`GET /api/devices/{id}/screenshot`).
     pub async fn screenshot(&self, device: &str, mode: crate::screenshot::Mode) -> Result<Shot> {
         self.require_http()?;

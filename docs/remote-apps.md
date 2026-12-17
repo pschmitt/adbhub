@@ -156,6 +156,37 @@ caches icons on disk. It runs the `Apps` class of its helper APK (`helper/`,
 see [Notifications](notifications.md)) over `app_process` to fetch full app
 labels and adaptive PNG icons directly from the device's `PackageManager`.
 
+## Keeping the app list current
+
+The hub keeps the list of every device it has listed once up to date, so the
+Apps tab, the command palette, the TUI's app view and `adbhub apps` show what
+is on the device now (`src/appsync.rs`):
+
+- **Installed, removed, updated, enabled or disabled apps** are reported by a
+  package watcher on the device (`PkgWatch` in `helper/vibwatch/`, run with
+  `app_process` like the task watcher). It polls the package manager's change
+  log (`getChangedPackages`, Android 8+) every two seconds, which needs no
+  broadcast receiver and so no app context under the shell user. A burst
+  (an update shows as several changes of one package) is batched; then only
+  the affected entries are refreshed and their icons dropped: the other entries
+  and icons stay. The helper service can only list all apps, so an installed or
+  updated package costs one full read; a removed one costs none.
+- **When a device comes online**, and after a watcher that died is started
+  again (15 s, doubling to 30 minutes), the list is read again.
+- **Every `apps.refresh_interval`** (15 minutes; `services.adbhub.apps.refreshInterval`;
+  `off` disables it) a fingerprint of the device's package files and disabled
+  packages is compared with the last one; the list is read again only if it
+  differs. This is the fallback for a device that cannot run the watcher and
+  catches what the watcher cannot see.
+
+Each refresh tells the viewers: the web UI over its events socket
+(`{"type":"apps","device":ID,"generation":N,"added":[{package,label}],"removed":[...],"updated":[...]}`),
+the TUI by polling `GET /api/devices/{id}/apps/generation` every three seconds
+while its app view is open. The web UI reloads its list at once and can
+announce "Installed X on DEVICE" / "Removed X on DEVICE" with the *Announce
+changes* switch in the Apps tab (off by default). `adbhub apps --refresh`
+forces a full read.
+
 ## Managing apps
 
 Every tile in the Apps tab has a three-dot menu: Open, App info (opens the

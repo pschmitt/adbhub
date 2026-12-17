@@ -21,6 +21,11 @@ pub const DEFAULT_HUB_INTERVAL: Duration = Duration::from_secs(3600);
 
 /// Parse `1h`, `30m`, `90s`, `2d`, `1h30m`; `off`, `0` and the empty string mean never.
 pub fn parse_interval(text: &str) -> Result<Option<Duration>> {
+    parse_interval_named("scan.interval", text)
+}
+
+/// [`parse_interval`], naming the setting `what` in its errors.
+pub fn parse_interval_named(what: &str, text: &str) -> Result<Option<Duration>> {
     let text = text.trim().to_lowercase();
     if matches!(
         text.as_str(),
@@ -40,19 +45,19 @@ pub fn parse_interval(text: &str) -> Result<Option<Duration>> {
             'm' => 60,
             'h' => 3600,
             'd' => 86_400,
-            _ => bail!("scan.interval {text:?}: unknown unit {c:?} (use s, m, h or d)"),
+            _ => bail!("{what} {text:?}: unknown unit {c:?} (use s, m, h or d)"),
         };
         if digits.is_empty() {
-            bail!("scan.interval {text:?}: a unit needs a number before it");
+            bail!("{what} {text:?}: a unit needs a number before it");
         }
         total += digits.parse::<u64>()? * unit;
         digits.clear();
     }
     if !digits.is_empty() {
-        bail!("scan.interval {text:?}: the number {digits} needs a unit (s, m, h or d)");
+        bail!("{what} {text:?}: the number {digits} needs a unit (s, m, h or d)");
     }
     if total < 60 {
-        bail!("scan.interval {text:?}: at least one minute, or `off`");
+        bail!("{what} {text:?}: at least one minute, or `off`");
     }
     Ok(Some(Duration::from_secs(total)))
 }

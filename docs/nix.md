@@ -49,6 +49,9 @@
   when interface-bound listeners are configured.
 - `services.adbhub.scan.{enable,subnets,ports,interval}`: the `[scan]` section (see
   [Network scan](scan.md)); `interval` unset means hourly on the hub and off on a node.
+- `services.adbhub.apps.refreshInterval`: the `[apps]` section's `refresh_interval`, how
+  often a device's packages are checked for changes the package watcher missed (default
+  15 minutes; see [Remote apps](remote-apps.md#keeping-the-app-list-current)).
 - `adb-tunnel-<name>` users and `Match User` OpenSSH blocks for devices with
   `reverseTunnel.port` set.
 - Firewall rules for proxy ports with `openFirewall = true`.
