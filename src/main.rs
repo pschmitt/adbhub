@@ -24,6 +24,7 @@ mod notify;
 mod pkgwatch;
 mod proxy;
 mod push;
+mod pwa_icon;
 mod render;
 mod scan;
 mod scrcpy;
@@ -317,6 +318,34 @@ enum Commands {
         #[arg(short, long, value_name = "FILE", value_hint = ValueHint::FilePath)]
         output: Option<PathBuf>,
         /// Print `{device, shot_at, path}` as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Icon settings of the app a device installs as (`/dev/<device>/`), or of
+    /// one remote app (`--app`): the adbhub badge on or off, a picture of your
+    /// own instead of the device photo, and how it is fitted. Without a change
+    /// flag it prints the current settings. Installed apps pick up a changed
+    /// icon on their next manifest update (reinstall if the browser does not).
+    PwaIcon {
+        #[arg(add = ArgValueCompleter::new(complete::device))]
+        device: Option<String>,
+        /// Settings of this remote app (package) instead of the device's.
+        #[arg(short, long, value_name = "PACKAGE", add = ArgValueCompleter::new(complete::pwa_icon_app))]
+        app: Option<String>,
+        /// Show the adbhub badge on the icon (`on`, the default) or not (`off`).
+        #[arg(long, value_enum)]
+        badge: Option<OnOff>,
+        /// How the picture sits in the icon: `contain` (inside the safe area)
+        /// or `cover` (fills it, edges cropped).
+        #[arg(long, value_enum)]
+        fit: Option<pwa_icon::Fit>,
+        /// Use this picture (PNG, JPEG, WebP or GIF, up to 2 MB) as the icon.
+        #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath, conflicts_with = "reset")]
+        image: Option<PathBuf>,
+        /// Drop the custom picture: back to the device photo (or the app's icon).
+        #[arg(long)]
+        reset: bool,
+        /// Print the settings as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -1120,6 +1149,19 @@ async fn run() -> Result<()> {
             };
             install_command(&client, &id, &files, opts, dry_run, &out).await
         }
+        Commands::PwaIcon {
+            device,
+            app,
+            badge,
+            fit,
+            image,
+            reset,
+            json,
+        } => {
+            let client = HubClient::new(&url, &cli.token_file);
+            let id = pick(&client, device, cli.strict, &tools).await?;
+            pwa_icon_command(&client, &id, app.as_deref(), badge, fit, image, reset, json).await
+        }
         Commands::Lastshot {
             device,
             output,
@@ -1399,6 +1441,58 @@ fn print_scan_rows(rows: &[scan::store::Row], show_connected: bool, out: &style:
         print!("{}", render::scan_table(&shown, out));
     }
     hidden
+}
+
+/// A switch given as `on` or `off`.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum OnOff {
+    On,
+    Off,
+}
+
+/// `adbhub pwa-icon`: change (the flags given) and print the icon settings.
+#[allow(clippy::too_many_arguments)]
+async fn pwa_icon_command(
+    client: &HubClient,
+    id: &str,
+    app: Option<&str>,
+    badge: Option<OnOff>,
+    fit: Option<pwa_icon::Fit>,
+    image: Option<PathBuf>,
+    reset: bool,
+    json: bool,
+) -> Result<()> {
+    let patch = pwa_icon::Patch {
+        badge: badge.map(|b| matches!(b, OnOff::On)),
+        fit,
+    };
+    let mut view = client.pwa_icon(id, app).await?;
+    if let Some(path) = image {
+        let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        view = client.pwa_icon_upload(id, app, bytes).await?;
+    }
+    if reset {
+        view = client.pwa_icon_reset(id, app).await?;
+    }
+    if patch.badge.is_some() || patch.fit.is_some() {
+        view = client.pwa_icon_set(id, app, &patch).await?;
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&view)?);
+    } else {
+        let what = app.map_or_else(|| id.to_owned(), |app| format!("{id} / {app}"));
+        println!(
+            "{what}: badge {}, fit {}, picture {}",
+            if view.badge { "on" } else { "off" },
+            if view.fit == pwa_icon::Fit::Cover {
+                "cover"
+            } else {
+                "contain"
+            },
+            if view.custom { "custom" } else { "default" },
+        );
+    }
+    Ok(())
 }
 
 /// `adbhub lastshot`: save the hub's stored last screen-on picture of `id`.

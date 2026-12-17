@@ -347,6 +347,85 @@ impl HubClient {
         Ok(Some((body.to_vec(), at.unwrap_or(0))))
     }
 
+    /// The icon settings of a device's app (or of one remote app, with `pkg`).
+    pub async fn pwa_icon(&self, device: &str, pkg: Option<&str>) -> Result<crate::pwa_icon::View> {
+        self.require_http()?;
+        let resp = self
+            .http
+            .get(self.pwa_icon_url(device, pkg, ""))
+            .send()
+            .await?;
+        Self::pwa_icon_view(resp).await
+    }
+
+    pub async fn pwa_icon_set(
+        &self,
+        device: &str,
+        pkg: Option<&str>,
+        patch: &crate::pwa_icon::Patch,
+    ) -> Result<crate::pwa_icon::View> {
+        self.require_http()?;
+        let resp = self
+            .http
+            .put(self.pwa_icon_url(device, pkg, ""))
+            .json(patch)
+            .send()
+            .await?;
+        Self::pwa_icon_view(resp).await
+    }
+
+    /// Upload the picture; the hub validates it and stores it as a PNG.
+    pub async fn pwa_icon_upload(
+        &self,
+        device: &str,
+        pkg: Option<&str>,
+        image: Vec<u8>,
+    ) -> Result<crate::pwa_icon::View> {
+        self.require_http()?;
+        let resp = self
+            .http
+            .post(self.pwa_icon_url(device, pkg, "/image"))
+            .body(image)
+            .send()
+            .await?;
+        Self::pwa_icon_view(resp).await
+    }
+
+    /// Back to the device photo (or the app's own icon).
+    pub async fn pwa_icon_reset(
+        &self,
+        device: &str,
+        pkg: Option<&str>,
+    ) -> Result<crate::pwa_icon::View> {
+        self.require_http()?;
+        let resp = self
+            .http
+            .delete(self.pwa_icon_url(device, pkg, "/image"))
+            .send()
+            .await?;
+        Self::pwa_icon_view(resp).await
+    }
+
+    fn pwa_icon_url(&self, device: &str, pkg: Option<&str>, tail: &str) -> String {
+        use crate::web::device_pwa::path_segment;
+        let device = path_segment(device);
+        match pkg {
+            Some(pkg) => format!(
+                "{}/api/devices/{device}/apps/{}/pwa-icon{tail}",
+                self.base,
+                path_segment(pkg)
+            ),
+            None => format!("{}/api/devices/{device}/pwa-icon{tail}", self.base),
+        }
+    }
+
+    async fn pwa_icon_view(resp: reqwest::Response) -> Result<crate::pwa_icon::View> {
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        anyhow::ensure!(status.is_success(), "{}", error_text(&bytes));
+        serde_json::from_slice(&bytes).context("decoding the icon settings")
+    }
+
     /// A request body that streams the file at `path`; `sent` counts the bytes
     /// handed to the connection. Returns the body, the file name and its size.
     async fn file_body(

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{StatusCode, Uri, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
@@ -34,12 +34,13 @@ use crate::scrcpy::ScrcpyOptions;
 mod app_details;
 mod apps_admin;
 mod device_info;
-mod device_pwa;
+pub(crate) mod device_pwa;
 mod files;
 mod glance;
 mod install;
 mod logcat;
 mod notifications;
+mod pwa_icon_api;
 mod scan;
 mod stream;
 
@@ -300,6 +301,26 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/apk/inspect/{token}", delete(install::discard))
         .route("/api/apk/plan", get(install::plan))
         .route("/api/devices/{id}/apps/{pkg}/icon.png", get(app_icon))
+        .route(
+            "/api/devices/{id}/pwa-icon",
+            get(pwa_icon_api::device_get).put(pwa_icon_api::device_put),
+        )
+        .route(
+            "/api/devices/{id}/pwa-icon/image",
+            post(pwa_icon_api::device_upload)
+                .delete(pwa_icon_api::device_reset)
+                .layer(DefaultBodyLimit::max(crate::pwa_icon::MAX_UPLOAD + 1024)),
+        )
+        .route(
+            "/api/devices/{id}/apps/{pkg}/pwa-icon",
+            get(pwa_icon_api::app_get).put(pwa_icon_api::app_put),
+        )
+        .route(
+            "/api/devices/{id}/apps/{pkg}/pwa-icon/image",
+            post(pwa_icon_api::app_upload)
+                .delete(pwa_icon_api::app_reset)
+                .layer(DefaultBodyLimit::max(crate::pwa_icon::MAX_UPLOAD + 1024)),
+        )
         .route(
             "/api/devices/{id}/apps/{pkg}/details",
             get(app_details::app_details),
@@ -2174,7 +2195,9 @@ async fn remote_app_manifest(
         .unwrap_or_else(|| crate::apps::friendly_label_from_package(&pkg));
     let scope = format!("/app/{device}/{pkg}/");
     // Versioned: a new URL makes Chrome rebuild installed icons (badge v2, helper icons v3).
-    let icon = format!("/app/{device}/{pkg}/icon.png?v=3");
+    let version = crate::pwa_icon::load(&state.config.cache_dir, &device, Some(&pkg))
+        .version(pwa_icon_api::APP_ICON_VERSION);
+    let icon = format!("/app/{device}/{pkg}/icon.png?v={version}");
     (
         [(header::CONTENT_TYPE, "application/manifest+json")],
         Json(json!({
@@ -2261,7 +2284,15 @@ async fn remote_app_icon(
     State(state): State<Arc<AppState>>,
     Path((device, pkg)): Path<(String, String)>,
 ) -> Response {
-    match state.apps.get_icon_png(&device, &pkg, true).await {
+    let settings = crate::pwa_icon::load(&state.config.cache_dir, &device, Some(&pkg));
+    if settings.custom
+        && let Some(custom) =
+            crate::pwa_icon::custom_image(&state.config.cache_dir, &device, Some(&pkg))
+    {
+        let png = device_pwa::render_icon(Some(&custom), &pkg, settings.badge, settings.fit);
+        return icon_response(png, true);
+    }
+    match state.apps.get_icon_png(&device, &pkg, settings.badge).await {
         Ok((png, real)) => {
             if !real {
                 heal_icons(&state, &device, &pkg);
@@ -2296,7 +2327,10 @@ async fn remote_app_index(
     let manifest_tag = format!(
         r#"<link rel="manifest" href="/app/{device}/{pkg}/manifest.webmanifest" crossorigin="use-credentials" />"#
     );
-    let icon_tag = format!(r#"<link rel="icon" href="/app/{device}/{pkg}/icon.png" />"#);
+    let version = crate::pwa_icon::load(&state.config.cache_dir, &device, Some(&pkg))
+        .version(pwa_icon_api::APP_ICON_VERSION);
+    let icon_tag =
+        format!(r#"<link rel="icon" href="/app/{device}/{pkg}/icon.png?v={version}" />"#);
     let sw_meta = format!(r#"<meta name="adbhub-sw" content="/app/{device}/{pkg}/sw.js" />"#);
 
     html = html.replace(

@@ -11,6 +11,8 @@ export const ICON_PATHS = {
   rotateCw: "M21 12a9 9 0 1 1-3-6.7L21 8 M21 3v5h-5",
   trash: "M3 6h18 M8 6V4h8v2 M6 6l1 14h10l1-14 M10 11v5 M14 11v5",
   eraser: "M4 20l7-7 M13 5l6 6-5 5-6-6z M9 15l-4 4",
+  upload: "M12 16V4 M7 9l5-5 5 5 M5 20h14",
+  image: "M3 5h18v14H3z M3 16l5-5 4 4 3-3 6 6 M8.5 8.5h.01",
   download: "M12 4v11 M7 11l5 5 5-5 M5 20h14",
   copy: "M8 8h12v12H8z M4 16V4h12",
   info: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M12 11v5 M12 8h.01",

@@ -72,3 +72,62 @@
   cursor: pointer;
   padding: 8px;
 }
+
+.install-icon-drop {
+  border-radius: 32%;
+  padding: 6px;
+  margin-bottom: 4px;
+  border: 2px dashed transparent;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.install-icon-drop.dragging {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.install-icon-settings {
+  width: 100%;
+  margin-top: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  text-align: left;
+}
+
+.install-icon-settings h2 {
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.install-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.9rem;
+}
+
+.install-icon-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.install-icon-actions .btn {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+
+.install-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.4;
+}

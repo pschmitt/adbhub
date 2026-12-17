@@ -39,6 +39,7 @@ adbhub screen <device> on|off                 # wake the screen or turn it off
 adbhub volume <device> [N|N%|+N|-N|mute|unmute]  # show or change the media volume
 adbhub screenshot [device] [-o FILE|-] [-s|--screencap] [--copy] [--open]  # smart screenshot
 adbhub lastshot [device] [-o FILE|-] [--json]  # the hub's stored last screen-on screenshot (never touches the device)
+adbhub pwa-icon [device] [-a|--app PKG] [--badge on|off] [--fit contain|cover] [--image FILE | --reset] [--json]  # icon of the installed app: badge, own picture (see remote-apps.md)
 adbhub install <device> FILE... [--no-replace] [-d|--downgrade] [-g|--grant] [-n|--dry-run]  # install APKs and split bundles through the hub (see remote-apps.md)
 adbhub logcat <device> [FILTERS]              # the device log, filtered and colored (see logcat.md)
 adbhub notifications [device] [--all|--hidden] [--no-silent] [--no-system] [--keys] [--json]  # the notification manager's list (see notifications.md)

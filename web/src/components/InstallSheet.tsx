@@ -1,6 +1,8 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import "./InstallSheet.css";
 import { BtnIcon } from "../icons";
+import { baseVersion, iconUrl, rejectIcon, settingsUrl, type IconFit, type IconSettings } from "../pwaIcon";
+import { toast, withToast } from "../toast";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>;
@@ -33,9 +35,51 @@ export function InstallSheet({ device, pkg, onOpen }: { device: string; pkg?: st
   const [state, setState] = useState<State>("waiting");
   // A remote app's title is "Label (device)"; a device's is its own name.
   const label = pkg ? document.title.replace(/\s*\([^)]*\)\s*$/, "") || pkg : document.title || device;
-  const icon = pkg
-    ? `/app/${encodeURIComponent(device)}/${encodeURIComponent(pkg)}/icon.png?v=3`
-    : `/dev/${encodeURIComponent(device)}/icon.png?v=2`;
+  const [icon, setIcon] = useState<IconSettings | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const preview = iconUrl(device, pkg, icon?.version ?? baseVersion(pkg));
+
+  useEffect(() => {
+    let live = true;
+    fetch(settingsUrl(device, pkg))
+      .then((r) => (r.ok ? (r.json() as Promise<IconSettings>) : Promise.reject(new Error(r.statusText))))
+      .then((s) => live && setIcon(s))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [device, pkg]);
+
+  /** Run one settings request; its answer holds the new settings (and version). */
+  const change = (what: string, run: () => Promise<Response>) => {
+    setBusy(what);
+    void withToast(
+      `Saving the icon…`,
+      async () => {
+        const r = await run();
+        if (!r.ok) throw new Error((await r.text()) || r.statusText);
+        setIcon((await r.json()) as IconSettings);
+      },
+      () => ({ ok: true, text: "Icon updated" }),
+    ).finally(() => setBusy(null));
+  };
+  const patch = (body: { badge?: boolean; fit?: IconFit }) =>
+    change("settings", () =>
+      fetch(settingsUrl(device, pkg), {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    );
+  const upload = (file: File | undefined) => {
+    if (!file) return;
+    const why = rejectIcon(file);
+    if (why) return void toast(why, "err");
+    change("upload", () => fetch(settingsUrl(device, pkg, "/image"), { method: "POST", body: file }));
+  };
+  const reset = () => change("reset", () => fetch(settingsUrl(device, pkg, "/image"), { method: "DELETE" }));
 
   useEffect(() => {
     const onPrompt = (e: Event) => {
@@ -68,7 +112,21 @@ export function InstallSheet({ device, pkg, onOpen }: { device: string; pkg?: st
   return (
     <div class="install-sheet">
       <div class="install-card">
-        <img class="install-icon" src={icon} alt="" />
+        <div
+          class={dragging ? "install-icon-drop dragging" : "install-icon-drop"}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragging(false);
+            upload(e.dataTransfer?.files?.[0]);
+          }}
+        >
+          <img class="install-icon" src={preview} alt="" />
+        </div>
         <h1>{label}</h1>
         <p class="install-sub">
           {pkg ? `${device} · ${pkg}` : device}
@@ -96,6 +154,67 @@ export function InstallSheet({ device, pkg, onOpen }: { device: string; pkg?: st
               </p>
             )}
           </>
+        )}
+        {state !== "installed" && (
+          <section class="install-icon-settings" aria-label="Icon">
+            <h2>Icon</h2>
+            <label class="install-row">
+              <span>Show adbhub badge</span>
+              <span class="switch">
+                <input
+                  type="checkbox"
+                  checked={icon?.badge ?? true}
+                  disabled={!icon || busy !== null}
+                  onChange={(e) => patch({ badge: e.currentTarget.checked })}
+                />
+                <span class="switch-track" />
+              </span>
+            </label>
+            {(!pkg || icon?.custom) && (
+              <div class="install-row">
+                <span>Picture fit</span>
+                <div class="segmented">
+                  {(["contain", "cover"] as const).map((f) => (
+                    <button
+                      key={f}
+                      class={(icon?.fit ?? "contain") === f ? "seg-btn active" : "seg-btn"}
+                      disabled={!icon || busy !== null}
+                      onClick={() => icon?.fit !== f && patch({ fit: f })}
+                    >
+                      {f === "contain" ? "Contain" : "Cover"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div class="install-icon-actions">
+              <button class="btn" disabled={busy !== null} onClick={() => picker.current?.click()}>
+                <BtnIcon name="upload" busy={busy === "upload"} />
+                Upload icon…
+              </button>
+              {icon?.custom && (
+                <button class="btn" disabled={busy !== null} onClick={reset}>
+                  <BtnIcon name="undo" busy={busy === "reset"} />
+                  {pkg ? "Reset to app icon" : "Reset to device photo"}
+                </button>
+              )}
+              <input
+                ref={picker}
+                type="file"
+                accept="image/*"
+                hidden
+                onChange={(e) => {
+                  upload(e.currentTarget.files?.[0]);
+                  e.currentTarget.value = "";
+                }}
+              />
+            </div>
+            <p class="install-hint">
+              Drop an image on the icon above, too (PNG, JPEG, WebP or GIF, up to 2 MB). Installed apps pick up a
+              changed icon on their next manifest update; Chrome refreshes on its own schedule, so reinstall the app
+              if it does not.
+            </p>
+          </section>
         )}
         <button class="install-link" onClick={onOpen}>
           <BtnIcon name="external" />

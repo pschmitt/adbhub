@@ -315,3 +315,33 @@ when the client discards it. The spool is emptied at startup.
 
 The readers (binary XML, `resources.arsc`, zip) are the hub's own; see `src/apk/mod.rs`
 for why no crate is used.
+
+## Icons of installed apps
+
+The app a device installs as (`/dev/<device>/`) and a single remote app
+(`/app/<device>/<package>/`) each have icon settings, kept by the hub in
+`<cache_dir>/pwa-icons/` (a JSON file per target, 0600 in a 0700 directory;
+the uploaded picture is re-encoded to a PNG of at most 512 px beside it):
+
+- `badge` (default on): the adbhub badge in the lower right, on whichever
+  picture the icon shows (the device photo, the app's icon or an uploaded one).
+- A custom picture replaces the device photo (or the app's own icon). PNG,
+  JPEG, WebP and GIF up to 2 MB; SVG is rejected (nothing here rasterizes it).
+- `fit`: `contain` (default; the picture stays inside the launcher's safe
+  area) or `cover` (it fills the icon, the edges are cropped).
+
+Every change bumps a revision that is part of the icon URL's `v=` in the
+manifest, the `<link rel="icon">` and the sheet's preview, so browsers refetch.
+Chrome refreshes an installed app's icon on its own schedule; reinstall it if
+it does not.
+
+The web UI has these in the "Install as an app" sheet (switch, upload button
+and drop on the icon, reset). The CLI: `adbhub pwa-icon`. The TUI has no
+counterpart: it has no install-as-app flow (installing a PWA is the browser's).
+
+- `GET|PUT /api/devices/<device>/pwa-icon` read or change `{"badge", "fit"}`
+  (PUT takes either, answers `{"badge", "fit", "custom", "version"}`).
+- `POST /api/devices/<device>/pwa-icon/image` takes the raw image as the body
+  (413 above 2 MB, 415 for SVG, 422 for anything that does not decode);
+  `DELETE` drops it.
+- The same under `/api/devices/<device>/apps/<package>/pwa-icon`.

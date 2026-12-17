@@ -349,7 +349,10 @@ pub fn app_candidates(catalog: &[(String, String)], prefix: &str) -> Vec<Complet
 
 /// Flags of `logcat` (and the global ones) that take a value, so it is not
 /// mistaken for the DEVICE argument.
-const VALUE_FLAGS: [&str; 23] = [
+const VALUE_FLAGS: [&str; 26] = [
+    "--badge",
+    "--fit",
+    "--image",
     "--app",
     "--channel",
     "-a",
@@ -404,6 +407,11 @@ pub fn app(current: &OsStr) -> Vec<CompletionCandidate> {
 /// device's launchable apps and its disabled ones.
 pub fn package(current: &OsStr) -> Vec<CompletionCandidate> {
     catalog_candidates(current, "app")
+}
+
+/// Completer of `--app` of `adbhub pwa-icon DEVICE`: the device's apps.
+pub fn pwa_icon_app(current: &OsStr) -> Vec<CompletionCandidate> {
+    catalog_candidates(current, "pwa-icon")
 }
 
 /// Completer of the PACKAGE of `adbhub declaroid show DEVICE PACKAGE`: the
@@ -801,6 +809,7 @@ mod tests {
         unsafe { std::env::set_var("ADBHUB_URL", "http://127.0.0.1:9") };
         assert!(node(OsStr::new("")).is_empty());
         assert!(scan_target(OsStr::new("")).is_empty());
+        assert!(pwa_icon_app(OsStr::new("")).is_empty());
     }
 
     #[test]
@@ -1095,6 +1104,66 @@ mod tests {
         assert!(complete(&["adbhub", "jobs", "--"], 2).contains(&"--json".to_owned()));
         let got = complete(&["adbhub", "app", "p11", "a.b", "uninstall", "--"], 5);
         assert!(got.contains(&"--no-wait".to_owned()), "{got:?}");
+    }
+
+    #[test]
+    fn pwa_icon_completes_its_flags_and_values_and_parses() {
+        use clap::{CommandFactory, Parser};
+        let complete = |args: &[&str], at: usize| {
+            let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+            values(
+                clap_complete::engine::complete(&mut crate::Cli::command(), args, at, None)
+                    .unwrap(),
+            )
+        };
+        assert_eq!(complete(&["adbhub", "pwa-"], 1), ["pwa-icon"]);
+        let flags = complete(&["adbhub", "pwa-icon", "p11", "--"], 3);
+        for want in ["--app", "--badge", "--fit", "--image", "--reset", "--json"] {
+            assert!(flags.iter().any(|s| s == want), "{want} in {flags:?}");
+        }
+        assert_eq!(
+            complete(&["adbhub", "pwa-icon", "p11", "--badge", ""], 4),
+            ["on", "off"]
+        );
+        assert_eq!(
+            complete(&["adbhub", "pwa-icon", "p11", "--fit", ""], 4),
+            ["contain", "cover"]
+        );
+        // The device is found even when a value flag comes first.
+        let args: Vec<String> = ["adbhub", "pwa-icon", "--badge", "off", "p11"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(device_from_args(&args, "pwa-icon").as_deref(), Some("p11"));
+        match crate::Cli::try_parse_from([
+            "adbhub", "pwa-icon", "p11", "--app", "a.b", "--badge", "off", "--fit", "cover",
+        ])
+        .unwrap()
+        .command
+        {
+            crate::Commands::PwaIcon {
+                device,
+                app,
+                badge,
+                fit,
+                image,
+                reset,
+                ..
+            } => {
+                assert_eq!(device.as_deref(), Some("p11"));
+                assert_eq!(app.as_deref(), Some("a.b"));
+                assert!(matches!(badge, Some(crate::OnOff::Off)));
+                assert_eq!(fit, Some(crate::pwa_icon::Fit::Cover));
+                assert!(image.is_none() && !reset);
+            }
+            _ => panic!("not the pwa-icon command"),
+        }
+        assert!(
+            crate::Cli::try_parse_from([
+                "adbhub", "pwa-icon", "p11", "--image", "a.png", "--reset"
+            ])
+            .is_err()
+        );
     }
 
     #[test]
