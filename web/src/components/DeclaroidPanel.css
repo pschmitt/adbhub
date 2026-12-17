@@ -42,12 +42,113 @@
   background: var(--surface-2);
 }
 
-.dp-check {
+.dp-split {
+  position: relative;
   display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.82rem;
+}
+
+.dp-split-main {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.dp-split-caret {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: 1px solid rgba(255, 255, 255, 0.28);
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+.dp-split-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  min-width: min(340px, calc(100vw - 24px));
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+  animation: dp-menu-in 0.12s ease-out;
+}
+
+.dp-split-menu .menu-item {
+  justify-content: flex-start;
+  align-items: flex-start;
+}
+
+.dp-split-menu .menu-item-icon {
+  align-items: flex-start;
+}
+
+.dp-menu-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dp-menu-text small {
   color: var(--muted);
+  font-size: 0.74rem;
+}
+
+.dp-danger-item {
+  color: var(--danger);
+}
+
+.dp-danger-item .menu-item-icon svg {
+  color: var(--danger);
+}
+
+.dp-danger-item[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.dp-danger-item[aria-disabled="true"]:hover {
+  background: transparent;
+}
+
+.dp-enforce-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  max-height: 40vh;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.dp-enforce-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.dp-enforce-list li:last-child {
+  border-bottom: none;
+}
+
+.dp-enforce-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+@keyframes dp-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dp-split-menu {
+    animation: none;
+  }
 }
 
 .dp-danger-btn {
@@ -523,5 +624,13 @@
 
   .dp-actions .btn:not(.icon-only) {
     flex: 1;
+  }
+
+  .dp-actions .dp-split {
+    flex: 1;
+  }
+
+  .dp-actions .dp-split .dp-split-caret {
+    flex: none;
   }
 }

@@ -22,8 +22,8 @@ adbhub devices [--json]                       # list tracked devices and proxy s
 adbhub apps <device> [--refresh] [--all|--user|--system] [-f TEXT] [--json]  # apps with version and state (see below)
 adbhub app <device> <package> launch|stop|uninstall|remove-user|disable|enable|clear|clear-cache|info [-y]  # act on one app
 adbhub apk inspect FILE... [--json] [--icon FILE.png]  # read an APK or bundle locally
-adbhub declaroid diff <device>                # show declaroid drift for a device
-adbhub declaroid apply <device> [--enforce]   # apply declaroid config to a device
+adbhub declaroid diff <device>                    # drift, incl. the apps enforce would remove
+adbhub declaroid apply <device> [--enforce] [-y]  # apply; --enforce lists the removals and asks
 adbhub tui                                    # interactive ratatui dashboard
 adbhub connect <device>                       # put the device on this host's adb server, print its serial
 adbhub disconnect <device>                    # drop the device's network (Wi-Fi/TCP) adb connection on the server that holds it

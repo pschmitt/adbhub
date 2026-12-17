@@ -890,6 +890,29 @@ mod tests {
     }
 
     #[test]
+    fn declaroid_commands_and_flags_complete() {
+        use clap::CommandFactory;
+        let mut cmd = crate::Cli::command();
+        let mut complete = |args: &[&str]| -> Vec<String> {
+            let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+            let last = args.len() - 1;
+            clap_complete::engine::complete(&mut cmd, args, last, None)
+                .unwrap()
+                .iter()
+                .map(|c| c.get_value().to_string_lossy().into_owned())
+                .collect()
+        };
+        let subs = complete(&["adbhub", "declaroid", ""]);
+        for want in ["diff", "apply"] {
+            assert!(subs.iter().any(|s| s == want), "{want} in {subs:?}");
+        }
+        let flags = complete(&["adbhub", "declaroid", "apply", "--"]);
+        for want in ["--enforce", "--yes"] {
+            assert!(flags.iter().any(|s| s == want), "{want} in {flags:?}");
+        }
+    }
+
+    #[test]
     fn vibrations_completes_its_command_and_flags() {
         use clap::CommandFactory;
         let mut cmd = crate::Cli::command();

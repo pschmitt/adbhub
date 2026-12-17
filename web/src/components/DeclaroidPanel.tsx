@@ -2,6 +2,7 @@ import type { ComponentChildren, JSX } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { AnsiSpans } from "../AnsiText";
 import { type AnsiSpan, parseAnsi, stripAnsi } from "../ansi";
+import { isProtectedPkg, planIsStale } from "../declaroidPlan";
 import "./DeclaroidPanel.css";
 
 /* ---- declaroid --json events (see declaroid docs/commands.md) ---- */
@@ -33,6 +34,7 @@ interface GrantRow {
 }
 
 type Phase = "idle" | "planning" | "applying";
+
 type Confirm = null | "apply" | "enforce";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -47,6 +49,7 @@ interface Props {
 const ICONS = {
   refresh: <path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5" />,
   play: <path d="m7 4 13 8-13 8z" />,
+  caret: <path d="m6 9 6 6 6-6" />,
   shield: (
     <>
       <path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z" />
@@ -186,7 +189,8 @@ function toRow(ev: Ev): AppRow {
     label: ev.label ? String(ev.label) : String(ev.package),
     source: ev.source ? String(ev.source) : "",
     status: ev.status ?? "",
-    action: ev.action ?? "keep",
+    // The hub's own helper is "extra" to declaroid but is never removed.
+    action: ev.action === "extra" && isProtectedPkg(String(ev.package)) ? "keep" : (ev.action ?? "keep"),
     installed: ev.installed === true,
     current: ev.current ?? null,
     wanted: ev.wanted ?? null,
@@ -372,7 +376,6 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
   const [modules, setModules] = useState<Record<string, ModuleRow>>({});
   const [grants, setGrants] = useState<Record<string, GrantRow>>({});
   const [phase, setPhase] = useState<Phase>("idle");
-  const [full, setFull] = useState(false);
   const [confirm, setConfirm] = useState<Confirm>(null);
   const [logOpen, setLogOpen] = useState(false);
   const [, setRev] = useState(0);
@@ -381,6 +384,10 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
   const [stick, setStick] = useState(true);
   const [textMode, setTextMode] = useState(false);
   const [planned, setPlanned] = useState(false);
+  const [plannedAt, setPlannedAt] = useState<number | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const splitRef = useRef<HTMLDivElement | null>(null);
+  const caretRef = useRef<HTMLButtonElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const logRef = useRef<HTMLDivElement | null>(null);
@@ -506,7 +513,7 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
   };
 
   /** One declaroid SSE run. Resolves true if it exited with status 0. */
-  const stream = async (url: string, method: string, signal: AbortSignal): Promise<boolean> => {
+  const stream = async (url: string, method: string, signal: AbortSignal, body?: unknown): Promise<boolean> => {
     let ok = true;
     // The in-place updating progress line of this stream, if one is showing.
     let prog: LogLine | null = null;
@@ -522,7 +529,12 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
       }
       appendLog(payload);
     };
-    const res = await fetch(url, { method, signal });
+    const res = await fetch(
+      url,
+      body === undefined
+        ? { method, signal }
+        : { method, signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+    );
     await readSse(res, signal, (payload) => {
       if (payload.startsWith("__MODE__:")) {
         if (payload === "__MODE__:text") setTextMode(true);
@@ -584,29 +596,36 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
     if (found.length === 0) setError(`${what} reported errors, see the log`);
   };
 
-  const refreshPlan = async (keepLog = false) => {
+  /** Re-plans; resolves true when the plan completed without errors. */
+  const refreshPlan = async (keepLog = false): Promise<boolean> => {
     const signal = begin("planning");
     if (!keepLog) clearLog();
     setTextMode(false);
     setApps({});
     setModules({});
     setGrants({});
+    let good = false;
     try {
-      const q = `json=true&full=${full}`;
+      // full=true: the plan always lists the apps that enforce would remove.
+      const q = "json=true&full=true";
       const oks = await Promise.all([
         stream(`/api/devices/${id}/declaroid/diff?${q}`, "GET", signal),
         stream(`/api/devices/${id}/declaroid/modules?json=true`, "GET", signal),
       ]);
       setPlanned(true);
+      good = !signal.aborted && !oks.includes(false);
+      if (good) setPlannedAt(Date.now());
       if (!signal.aborted && oks.includes(false)) reportFailure("declaroid diff");
     } catch (err) {
       if (!signal.aborted) setError(String(err instanceof Error ? err.message : err));
     } finally {
       if (!signal.aborted) setPhase("idle");
     }
+    return good;
   };
 
-  const applyNow = async (enforce: boolean) => {
+  /** Applies; `removals` are the confirmed packages enforce may uninstall (none: remove nothing). */
+  const applyNow = async (removals: string[]) => {
     setConfirm(null);
     const signal = begin("applying");
     clearLog();
@@ -618,7 +637,7 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
     );
     let ok = false;
     try {
-      ok = await stream(`/api/devices/${id}/declaroid/apply?enforce=${enforce}&json=true`, "POST", signal);
+      ok = await stream(`/api/devices/${id}/declaroid/apply?json=true`, "POST", signal, { enforce_only: removals });
     } catch (err) {
       if (!signal.aborted) setError(String(err instanceof Error ? err.message : err));
     }
@@ -626,6 +645,42 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
     setPhase("idle");
     if (!ok) reportFailure("declaroid apply");
     else await refreshPlan(true);
+  };
+
+  /** Opens the enforce confirmation; a stale plan is re-made first so the list is current. */
+  const askEnforce = async () => {
+    setMenuOpen(false);
+    if (planIsStale(plannedAt, Date.now())) {
+      if (!(await refreshPlan())) return;
+    }
+    setConfirm("enforce");
+  };
+
+  // Close the apply menu on an outside press or Escape.
+  useEffect(() => {
+    if (!menuOpen) return;
+    const away = (e: Event) => {
+      if (!splitRef.current?.contains(e.target as Node)) setMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", away);
+    return () => document.removeEventListener("pointerdown", away);
+  }, [menuOpen]);
+
+  const onMenuKey = (e: JSX.TargetedKeyboardEvent<HTMLElement>) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setMenuOpen(false);
+      caretRef.current?.focus();
+      return;
+    }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
+    const items = Array.from(splitRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
+    if (items.length === 0) return;
+    e.preventDefault();
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const next =
+      e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : (at + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+    items[next].focus();
   };
 
   // Plan on first view and whenever the device changes (the parent keys us).
@@ -646,7 +701,7 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
       install: rows.filter((r) => r.action === "install"),
       update: rows.filter((r) => r.action === "update"),
       remove: rows.filter((r) => r.action === "remove"),
-      extra: rows.filter((r) => r.action === "extra"),
+      extra: rows.filter((r) => r.action === "extra" && !isProtectedPkg(r.package)),
       keep: rows.filter((r) => r.action === "keep"),
       failed: rows.filter((r) => r.step === "error").length,
       total: rows.length,
@@ -665,14 +720,17 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
   const pending = groups.install.length + groups.update.length + groups.remove.length;
   const moduleDrift = moduleRows.filter((m) => m.state !== "installed").length;
   const hasRows = groups.total > 0 || moduleRows.length > 0;
+  const enforceCount = groups.extra.length;
+  const enforceBlocked = busy || !online || textMode || enforceCount === 0;
+  const enforceWhy = textMode
+    ? "The installed declaroid cannot preview what enforce removes; update declaroid"
+    : enforceCount === 0
+      ? "Nothing to remove: every app on the device is in the config"
+      : undefined;
 
   return (
     <div class="dp">
       <div class="dp-toolbar">
-        <label class="dp-check">
-          <input type="checkbox" checked={full} disabled={busy} onChange={(e) => setFull(e.currentTarget.checked)} />
-          <span>Include other apps</span>
-        </label>
         <div class="dp-actions">
           <button
             class="btn icon-only"
@@ -683,28 +741,68 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
           >
             {phase === "planning" ? <span class="dp-spin" /> : <DpIcon name="refresh" />}
           </button>
-          <button class="btn primary" disabled={busy || !online} onClick={() => setConfirm("apply")}>
-            {phase === "applying" ? <span class="dp-spin" /> : <DpIcon name="play" />}
-            Apply{pending > 0 ? ` (${pending})` : ""}
-          </button>
-          <button
-            class="btn dp-danger-btn"
-            title="Apply and remove everything that is not in the config"
-            disabled={busy || !online}
-            onClick={() => setConfirm("enforce")}
-          >
-            <DpIcon name="shield" />
-            Apply with enforce
-          </button>
+          <div class="dp-split" ref={splitRef} onKeyDown={onMenuKey}>
+            <button class="btn primary dp-split-main" disabled={busy || !online} onClick={() => setConfirm("apply")}>
+              {phase === "applying" ? <span class="dp-spin" /> : <DpIcon name="play" />}
+              Apply{pending > 0 ? ` (${pending})` : ""}
+            </button>
+            <button
+              ref={caretRef}
+              class="btn primary dp-split-caret"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              aria-label="More apply options"
+              title="More apply options"
+              disabled={busy || !online}
+              onClick={() => setMenuOpen((o) => !o)}
+            >
+              <DpIcon name="caret" size={14} />
+            </button>
+            {menuOpen && (
+              <div class="dp-split-menu" role="menu" aria-label="Apply options">
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="menu-item dp-danger-item"
+                  aria-disabled={enforceBlocked}
+                  title={enforceWhy}
+                  ref={(el) => {
+                    if (el && !enforceBlocked) el.focus();
+                  }}
+                  onClick={() => {
+                    if (!enforceBlocked) void askEnforce();
+                  }}
+                >
+                  <span class="menu-item-icon">
+                    <DpIcon name="shield" />
+                    <span class="dp-menu-text">
+                      Apply with enforce
+                      <small>
+                        {enforceCount > 0
+                          ? `also removes ${enforceCount} app${enforceCount === 1 ? "" : "s"} not in the config`
+                          : "nothing outside the config to remove"}
+                      </small>
+                    </span>
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
       <div class="dp-chips">
         <span class="dp-chip dp-install">Install <b>{groups.install.length}</b></span>
         <span class="dp-chip dp-update">Update <b>{groups.update.length}</b></span>
-        <span class="dp-chip dp-remove">Remove <b>{groups.remove.length}</b></span>
-        {groups.extra.length > 0 && <span class="dp-chip dp-extra">Extra <b>{groups.extra.length}</b></span>}
+        <span class="dp-chip dp-remove" title="Apps the config marks for removal">
+          Remove <b>{groups.remove.length}</b>
+        </span>
         <span class="dp-chip dp-keep">Unchanged <b>{groups.keep.length}</b></span>
+        {enforceCount > 0 && (
+          <span class="dp-chip dp-extra" title="Not in the config: removed only by Apply with enforce">
+            Enforce would remove <b>{enforceCount}</b>
+          </span>
+        )}
         {groups.failed > 0 && <span class="dp-chip dp-remove">Failed <b>{groups.failed}</b></span>}
         {moduleRows.length > 0 && (
           <span class={`dp-chip ${moduleDrift > 0 ? "dp-extra" : "dp-keep"}`}>
@@ -739,11 +837,12 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
               <Section title="To update" kind="update" rows={groups.update} deviceId={deviceId} open />
               <Section title="To remove" kind="remove" rows={groups.remove} deviceId={deviceId} open />
               <Section
-                title="Not in the config"
+                title="Enforce would remove"
                 kind="extra"
                 rows={groups.extra}
                 deviceId={deviceId}
-                hint="removed by Apply with enforce"
+                open
+                hint="Not in the config: removed only by Apply with enforce"
               />
               <Section
                 title="Unchanged"
@@ -840,34 +939,44 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
 
       {confirm && (
         <div class="modal-backdrop" onClick={(e) => e.target === e.currentTarget && setConfirm(null)}>
-          <div class="modal-card">
+          <div class="modal-card" role="dialog" aria-modal="true">
             <div class="modal-header">
               <h2>{confirm === "enforce" ? "Apply with enforce?" : "Apply declaroid config?"}</h2>
             </div>
             <div class="modal-msg">
               {confirm === "enforce" ? (
                 <>
-                  This installs everything that is missing on <b>{deviceLabel}</b> and also{" "}
-                  <b>uninstalls every app that is not in the config</b>
-                  {groups.extra.length > 0 ? ` (${groups.extra.length} found by the last plan)` : ""}. That cannot be
-                  undone.
+                  This installs and updates what the config asks for on <b>{deviceLabel}</b> and{" "}
+                  <b>
+                    uninstalls these {enforceCount} app{enforceCount === 1 ? "" : "s"}
+                  </b>
+                  , which are not in the config. Nothing else is removed. That cannot be undone.
+                  <ul class="dp-enforce-list">
+                    {groups.extra.map((r) => (
+                      <li key={r.package}>
+                        <span class="dp-enforce-name">{r.label}</span>
+                        <span class="dp-pkg">{r.package}</span>
+                      </li>
+                    ))}
+                  </ul>
                 </>
               ) : (
                 <>
                   This installs {pending > 0 ? `${pending} pending change(s)` : "what is missing"} on <b>{deviceLabel}</b>{" "}
-                  and converges its configured state.
+                  and converges its configured state. It removes no app that is not in the config.
                 </>
               )}
             </div>
             <div class="dp-dialog-actions">
-              <button class="btn" onClick={() => setConfirm(null)}>
+              <button class="btn" autoFocus onClick={() => setConfirm(null)}>
                 Cancel
               </button>
               <button
                 class={confirm === "enforce" ? "btn dp-danger-btn" : "btn primary"}
-                onClick={() => void applyNow(confirm === "enforce")}
+                disabled={busy || (confirm === "enforce" && enforceCount === 0)}
+                onClick={() => void applyNow(confirm === "enforce" ? groups.extra.map((r) => r.package) : [])}
               >
-                {confirm === "enforce" ? "Apply and remove extras" : "Apply"}
+                {confirm === "enforce" ? `Apply and remove ${enforceCount} app${enforceCount === 1 ? "" : "s"}` : "Apply"}
               </button>
             </div>
           </div>

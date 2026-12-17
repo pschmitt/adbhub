@@ -14,9 +14,31 @@ override.
 
 ## Operations
 
-- **Diff**: runs `declaroid diff --serial <serial>` and streams the plan output.
-- **Apply**: runs `declaroid apply --yes --serial <serial>` (with optional
-  `--enforce`) and streams live install/uninstall progress over the HTTP/SSE
-  endpoint.
+- **Diff**: runs `declaroid diff --full -d <serial>` and streams the plan. The
+  plan always includes the apps that are not in the config ("enforce would
+  remove"), exactly the rows `declaroid apply --enforce` would uninstall
+  (declaroid's own `list_extra_pkgs`, so system apps, plumbing and
+  `obtainium:` entries are excluded the same way). adbhub's own helper app is
+  never listed. The extra `pm list packages` makes a plan a few seconds
+  slower.
+- **Apply**: runs `declaroid apply --yes --no-enforce -d <serial>`, which
+  installs and updates but removes nothing, even when the config sets
+  `enforce: true`.
+- **Apply with enforce**: the client sends the packages the user confirmed
+  (`POST .../declaroid/apply` with `{"enforce_only": [...]}`) and the hub runs
+  `declaroid apply --yes --enforce-only pkg,pkg`. declaroid removes only those
+  packages, and only if they are still unconfigured at that moment, so nothing
+  outside the confirmed preview can be removed. Modules and su grants are not
+  enforced by this path. The API has no "enforce everything" switch
+  (`?enforce=true` is rejected). It needs a declaroid with `--enforce-only` and
+  `--no-enforce`; older builds get a 409.
+- **Web UI**: the apply button is a split button. The main part is
+  Apply; its menu has "Apply with enforce", which lists the exact packages in
+  a confirmation dialog (and re-plans first when the plan is older than five
+  minutes).
+- **CLI**: `adbhub declaroid diff [device]` prints the changes and the enforce
+  set; `adbhub declaroid apply [device] --enforce [-y]` prints the list and asks
+  before removing exactly those apps. There is no declaroid view in the TUI
+  (it has no app provisioning panel), so there is nothing to mirror there.
 - **Devices**: exposes declaroid's view of attached devices alongside `adbhub`'s
   live ADB device inventory.

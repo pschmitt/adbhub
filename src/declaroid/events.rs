@@ -87,7 +87,7 @@ pub fn parse_event_line(line: &str) -> Option<DeclaroidEvent> {
 
 /// Everything a read-only `diff` plus `modules` run reported, collected from
 /// the event streams (GET /api/devices/{id}/declaroid/plan).
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Plan {
     /// False when the installed declaroid has no `--json`; the UI falls back
     /// to the plain-text streams.
@@ -102,6 +102,26 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// Packages `apply --enforce` would remove: apps not in the config
+    /// (`action: "extra"`), as (package, label), minus adbhub's own helper.
+    pub fn enforce_candidates(&self) -> Vec<(String, String)> {
+        self.apps
+            .iter()
+            .filter_map(|ev| match ev {
+                DeclaroidEvent::App {
+                    package,
+                    label,
+                    action: Some(action),
+                    ..
+                } if action == "extra" && !super::is_protected_pkg(package) => Some((
+                    package.clone(),
+                    label.clone().unwrap_or_else(|| package.clone()),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Feeds the events of one run; `modules_run` selects which summary a
     /// `summary` event belongs to.
     pub fn absorb(&mut self, ev: DeclaroidEvent, modules_run: bool) {
@@ -175,5 +195,26 @@ mod tests {
         assert_eq!(plan.app_summary.unwrap()["missing"], 1);
         assert_eq!(plan.module_summary.unwrap()["installed"], 1);
         assert_eq!(plan.logs, vec!["warn: hm"]);
+    }
+
+    #[test]
+    fn enforce_candidates_are_the_extras_without_the_helper() {
+        let mut plan = Plan::default();
+        for line in [
+            r#"{"event":"app","package":"com.a","label":"A","status":"installed","action":"keep"}"#,
+            r#"{"event":"app","package":"com.x","label":"X","status":"extra","action":"extra"}"#,
+            r#"{"event":"app","package":"com.y","status":"extra","action":"extra"}"#,
+            r#"{"event":"app","package":"dev.pschmitt.adbhub.helper","status":"extra","action":"extra"}"#,
+            r#"{"event":"app","package":"com.gone","status":"unwanted","action":"remove"}"#,
+        ] {
+            plan.absorb(parse_event_line(line).unwrap(), false);
+        }
+        assert_eq!(
+            plan.enforce_candidates(),
+            vec![
+                ("com.x".to_owned(), "X".to_owned()),
+                ("com.y".to_owned(), "com.y".to_owned()),
+            ]
+        );
     }
 }

@@ -8,32 +8,73 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::{OnceCell, mpsc};
 
+mod cmd;
 mod events;
 mod split;
 
-pub use events::{Plan, parse_event_line};
+pub use cmd::{apply_command, diff_command};
+pub use events::{DeclaroidEvent, Plan, parse_event_line};
 use split::LineSplitter;
 pub use split::{FINAL_PREFIX, PROGRESS_PREFIX};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum DeclaroidAction {
-    Diff { full: bool },
+    Diff {
+        full: bool,
+    },
     Modules,
-    Apply { enforce: bool },
+    /// `enforce_only`: the exact packages the user confirmed for removal. Empty
+    /// means remove nothing (`--no-enforce`, which also overrides a config's
+    /// `enforce: true`); there is deliberately no "remove everything" variant.
+    Apply {
+        enforce_only: Vec<String>,
+    },
 }
 
-/// Whether the installed declaroid knows `--json` (JSON Lines events). Probed once
-/// per process from `declaroid --help`: older builds reject the flag.
-pub async fn supports_json(bin: &str) -> bool {
-    static CACHE: OnceCell<bool> = OnceCell::const_new();
-    *CACHE
+/// `declaroid --help`, read once per process.
+async fn help_text(bin: &str) -> &'static str {
+    static CACHE: OnceCell<String> = OnceCell::const_new();
+    CACHE
         .get_or_init(|| async {
             match Command::new(bin).arg("--help").output().await {
-                Ok(out) => String::from_utf8_lossy(&out.stdout).contains("--json"),
-                Err(_) => false,
+                Ok(out) => String::from_utf8_lossy(&out.stdout).into_owned(),
+                Err(_) => String::new(),
             }
         })
         .await
+}
+
+/// Whether the installed declaroid documents `flag`. Older builds reject
+/// unknown flags, so callers probe instead of guessing.
+pub async fn supports_flag(bin: &str, flag: &str) -> bool {
+    help_text(bin).await.contains(flag)
+}
+
+/// Whether the installed declaroid knows `--json` (JSON Lines events).
+pub async fn supports_json(bin: &str) -> bool {
+    supports_flag(bin, "--json").await
+}
+
+/// Whether `apply` can enforce exactly a confirmed list (`--enforce-only`) and
+/// skip a config's own `enforce: true` (`--no-enforce`).
+pub async fn supports_safe_enforce(bin: &str) -> bool {
+    supports_flag(bin, "--enforce-only").await && supports_flag(bin, "--no-enforce").await
+}
+
+/// Package ids that must never be an enforce candidate: adbhub's own helper app.
+pub fn is_protected_pkg(pkg: &str) -> bool {
+    pkg == crate::helper::HELPER_PKG
+}
+
+/// Whether `pkg` looks like an Android package id (letters, digits, `_`, dots).
+pub fn valid_package_id(pkg: &str) -> bool {
+    let mut segs = pkg.split('.');
+    let ok_seg =
+        |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    segs.next()
+        .is_some_and(|f| f.starts_with(|c: char| c.is_ascii_alphabetic()) && ok_seg(f))
+        && pkg.contains('.')
+        && segs.all(ok_seg)
 }
 
 /// How long a child may stay quiet before its unterminated output is shown.
@@ -88,10 +129,12 @@ pub fn spawn_declaroid(
         DeclaroidAction::Modules => {
             cmd.arg("modules");
         }
-        DeclaroidAction::Apply { enforce } => {
+        DeclaroidAction::Apply { enforce_only } => {
             cmd.arg("apply").arg("--yes");
-            if enforce {
-                cmd.arg("--enforce");
+            if enforce_only.is_empty() {
+                cmd.arg("--no-enforce");
+            } else {
+                cmd.arg("--enforce-only").arg(enforce_only.join(","));
             }
         }
     }
@@ -133,4 +176,34 @@ pub fn spawn_declaroid(
     });
 
     Ok(rx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_ids() {
+        assert!(valid_package_id("com.example.app_1"));
+        assert!(valid_package_id("a.b"));
+        for bad in [
+            "",
+            "nodots",
+            "com..x",
+            ".com.x",
+            "com.x.",
+            "1com.x",
+            "com.x;reboot",
+            "com.x y",
+            "a,b.c",
+        ] {
+            assert!(!valid_package_id(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn helper_is_protected() {
+        assert!(is_protected_pkg("dev.pschmitt.adbhub.helper"));
+        assert!(!is_protected_pkg("com.example"));
+    }
 }

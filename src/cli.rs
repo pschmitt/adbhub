@@ -485,20 +485,54 @@ impl HubClient {
         serde_json::from_slice(&bytes).context("decoding the app action response")
     }
 
-    pub async fn declaroid_stream(&self, device: &str, apply: bool, enforce: bool) -> Result<()> {
+    /// GET /api/devices/{id}/declaroid/plan: the parsed read-only plan, with the
+    /// apps `apply --enforce` would remove included.
+    pub async fn declaroid_plan(&self, device: &str) -> Result<crate::declaroid::Plan> {
         self.require_http()?;
-        let resp = if apply {
-            let url = format!(
-                "{}/api/devices/{device}/declaroid/apply?enforce={enforce}",
-                self.base
-            );
-            self.http.post(&url).send().await?
-        } else {
-            let url = format!("{}/api/devices/{device}/declaroid/diff", self.base);
-            self.http.get(&url).send().await?
-        }
-        .error_for_status()?;
+        let url = format!("{}/api/devices/{device}/declaroid/plan", self.base);
+        let resp = self
+            .http
+            .get(&url)
+            .send()
+            .await
+            .with_context(|| format!("GET {url}"))?;
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        anyhow::ensure!(status.is_success(), "{}", error_text(&bytes));
+        serde_json::from_slice(&bytes).context("decoding the declaroid plan")
+    }
 
+    /// Streams `declaroid diff --full` as text (declaroid without `--json`).
+    pub async fn declaroid_diff_text(&self, device: &str) -> Result<()> {
+        self.require_http()?;
+        let url = format!(
+            "{}/api/devices/{device}/declaroid/diff?full=true",
+            self.base
+        );
+        let resp = self.http.get(&url).send().await?.error_for_status()?;
+        self.print_declaroid_stream(resp).await
+    }
+
+    /// Applies the config. Apps not in the config are removed only when listed
+    /// in `enforce_only`; empty removes nothing.
+    pub async fn declaroid_apply(&self, device: &str, enforce_only: &[String]) -> Result<()> {
+        self.require_http()?;
+        let url = format!("{}/api/devices/{device}/declaroid/apply", self.base);
+        let resp = self
+            .http
+            .post(&url)
+            .json(&serde_json::json!({ "enforce_only": enforce_only }))
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let bytes = resp.bytes().await?;
+            anyhow::bail!("{}", error_text(&bytes));
+        }
+        self.print_declaroid_stream(resp).await
+    }
+
+    async fn print_declaroid_stream(&self, resp: reqwest::Response) -> Result<()> {
         let mut stream = resp.bytes_stream();
         let mut buf = String::new();
         // A progress line is on screen without its newline.

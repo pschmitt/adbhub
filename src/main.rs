@@ -618,8 +618,13 @@ enum DeclaroidSubcommand {
     Apply {
         #[arg(add = ArgValueCompleter::new(complete::device))]
         device: Option<String>,
+        /// Also uninstall the apps that are not in the config. The list is shown
+        /// first and needs a confirmation.
         #[arg(long)]
         enforce: bool,
+        /// Do not ask before `--enforce` removes apps.
+        #[arg(short, long)]
+        yes: bool,
     },
 }
 
@@ -823,11 +828,15 @@ async fn run() -> Result<()> {
             match action {
                 DeclaroidSubcommand::Diff { device } => {
                     let device = pick(&client, device, cli.strict, &tools).await?;
-                    client.declaroid_stream(&device, false, false).await
+                    declaroid::diff_command(&client, &device).await
                 }
-                DeclaroidSubcommand::Apply { device, enforce } => {
+                DeclaroidSubcommand::Apply {
+                    device,
+                    enforce,
+                    yes,
+                } => {
                     let device = pick(&client, device, cli.strict, &tools).await?;
-                    client.declaroid_stream(&device, true, enforce).await
+                    declaroid::apply_command(&client, &device, enforce, yes).await
                 }
             }
         }

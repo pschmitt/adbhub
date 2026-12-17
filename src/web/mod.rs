@@ -1257,7 +1257,9 @@ async fn declaroid_diff(
         state,
         id,
         DeclaroidAction::Diff {
-            full: q.full.unwrap_or(false),
+            // The packages `apply --enforce` would remove are part of every
+            // plan; `full=false` is only for callers that want to skip them.
+            full: q.full.unwrap_or(true),
         },
         q.json.unwrap_or(false),
     )
@@ -1279,21 +1281,62 @@ async fn declaroid_modules(
 
 #[derive(Deserialize, Default)]
 struct DeclaroidApplyQuery {
+    /// Removed: "enforce everything" cannot be previewed. Sending it is an error.
     enforce: Option<bool>,
     json: Option<bool>,
 }
 
+#[derive(Deserialize, Default)]
+struct DeclaroidApplyBody {
+    /// The packages the user confirmed for removal (the plan's enforce set).
+    /// Empty or absent: apply installs/updates only and removes nothing.
+    #[serde(default)]
+    enforce_only: Vec<String>,
+}
+
+/// POST /api/devices/{id}/declaroid/apply: apply the config. Apps that are not
+/// in the config are removed only if listed in the body's `enforce_only` (and
+/// declaroid then still checks each is currently unconfigured); a config's own
+/// `enforce: true` is overridden.
 async fn declaroid_apply(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Query(q): Query<DeclaroidApplyQuery>,
+    body: Option<Json<DeclaroidApplyBody>>,
 ) -> Response {
+    let bad =
+        |msg: String| (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response();
+    if q.enforce.unwrap_or(false) {
+        return bad(
+            "enforce=true is not supported: send the confirmed packages as enforce_only".into(),
+        );
+    }
+    let mut enforce_only = body.map(|b| b.0.enforce_only).unwrap_or_default();
+    enforce_only.sort();
+    enforce_only.dedup();
+    if let Some(p) = enforce_only
+        .iter()
+        .find(|p| !crate::declaroid::valid_package_id(p))
+    {
+        return bad(format!("invalid package id: {p}"));
+    }
+    if let Some(p) = enforce_only
+        .iter()
+        .find(|p| crate::declaroid::is_protected_pkg(p))
+    {
+        return bad(format!("{p} is adbhub's own helper and is never removed"));
+    }
+    if !crate::declaroid::supports_safe_enforce(&state.config.declaroid_bin).await {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "the installed declaroid is too old (needs --enforce-only and --no-enforce); update it" })),
+        )
+            .into_response();
+    }
     run_declaroid_sse(
         state,
         id,
-        DeclaroidAction::Apply {
-            enforce: q.enforce.unwrap_or(false),
-        },
+        DeclaroidAction::Apply { enforce_only },
         q.json.unwrap_or(false),
     )
     .await
@@ -1431,7 +1474,7 @@ async fn declaroid_plan(
             &serial,
             adb_socket.as_deref(),
             DeclaroidAction::Diff {
-                full: q.full.unwrap_or(false)
+                full: q.full.unwrap_or(true)
             },
             &mut plan,
         ),
