@@ -35,7 +35,7 @@ export function InstallSheet({ device, pkg, onOpen }: { device: string; pkg?: st
   const label = pkg ? document.title.replace(/\s*\([^)]*\)\s*$/, "") || pkg : document.title || device;
   const icon = pkg
     ? `/app/${encodeURIComponent(device)}/${encodeURIComponent(pkg)}/icon.png?v=3`
-    : `/dev/${encodeURIComponent(device)}/icon.png?v=1`;
+    : `/dev/${encodeURIComponent(device)}/icon.png?v=2`;
 
   useEffect(() => {
     const onPrompt = (e: Event) => {

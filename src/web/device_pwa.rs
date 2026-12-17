@@ -26,7 +26,7 @@ const PHOTO_TIMEOUT: Duration = Duration::from_secs(6);
 const PHOTO_MAX_BYTES: usize = 4 * 1024 * 1024;
 const PHOTO_TTL: Duration = Duration::from_secs(3600);
 /// Versioned: a new URL makes Chrome rebuild installed icons.
-const ICON_VERSION: u32 = 1;
+const ICON_VERSION: u32 = 2;
 const BACKGROUND: [u8; 4] = [15, 23, 42, 255];
 
 /// Percent-encode one URL path segment (device ids hold `:`, `.` and the like).
@@ -154,8 +154,27 @@ fn photo_cache() -> &'static PhotoCache {
     CACHE.get_or_init(Default::default)
 }
 
-/// The device photo's bytes, fetched once an hour (a failure is remembered too).
+/// The bytes of a `data:...;base64,...` URL (how the NixOS module embeds
+/// device photos), None for any other URL or a payload that does not decode.
+fn decode_data_url(url: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let rest = url.strip_prefix("data:")?;
+    let (meta, payload) = rest.split_once(',')?;
+    if !meta.ends_with(";base64") {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(payload.trim())
+        .ok()?;
+    (bytes.len() <= PHOTO_MAX_BYTES).then_some(bytes)
+}
+
+/// The device photo's bytes: decoded from a data URL, or fetched once an hour
+/// (a failure is remembered too).
 async fn fetch_photo(url: &str) -> Option<Vec<u8>> {
+    if url.starts_with("data:") {
+        return decode_data_url(url);
+    }
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return None;
     }
@@ -232,6 +251,20 @@ pub async fn icon_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_url_photos_decode() {
+        use base64::Engine;
+        let png = render_icon(None, "x");
+        let url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&png)
+        );
+        assert_eq!(decode_data_url(&url).as_deref(), Some(png.as_slice()));
+        assert!(decode_data_url("data:image/png,raw").is_none());
+        assert!(decode_data_url("https://example.org/a.png").is_none());
+        assert!(decode_data_url("data:image/png;base64,!!!").is_none());
+    }
 
     #[test]
     fn manifest_scope_start_url_and_icon() {
