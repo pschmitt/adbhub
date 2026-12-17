@@ -622,12 +622,11 @@ interface SidebarRowProps {
   d: DeviceView;
   active: boolean;
   onSelect: () => void;
-  onInfo: () => void;
   onMenu: (x: number, y: number, from: HTMLElement) => void;
 }
 
-/** A device in the sidebar: select, info and the actions menu (right-click, long press, ⋯). */
-function SidebarRow({ d, active, onSelect, onInfo, onMenu }: SidebarRowProps) {
+/** A device in the sidebar: select, and the actions menu (right-click, long press, ⋯), which has Device info. */
+function SidebarRow({ d, active, onSelect, onMenu }: SidebarRowProps) {
   const trigger = useContextTrigger(onMenu);
   return (
     <div class={active ? "device-row active" : "device-row"} {...trigger} {...dropTarget(d)}>
@@ -656,19 +655,6 @@ function SidebarRow({ d, active, onSelect, onInfo, onMenu }: SidebarRowProps) {
           </div>
         </div>
       </button>
-      {d.online && (
-        <button
-          class="device-info-btn shifted"
-          title="Device info"
-          aria-label={`Info for ${d.label}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            onInfo();
-          }}
-        >
-          <MenuIcon name="info" />
-        </button>
-      )}
       <button
         class="device-info-btn device-menu-btn"
         title="Actions (right-click)"
@@ -1796,8 +1782,19 @@ export function App() {
     <div class={sidebarOpen ? "shell" : "shell sidebar-collapsed"}>
       <aside class="sidebar">
         <div class="brand">
-          <BrandLogo state={backend} />
-          <span class="brand-name">adbhub</span>
+          <button
+            class={dashboard && !globalFiles ? "brand-home active" : "brand-home"}
+            title="Dashboard"
+            aria-label={`Dashboard, ${devices.filter((d) => d.online).length} of ${devices.length} devices online`}
+            aria-current={dashboard && !globalFiles ? "page" : undefined}
+            onClick={showDashboard}
+          >
+            <BrandLogo state={backend} />
+            <span class="brand-name">adbhub</span>
+            <span class="brand-online">
+              {devices.filter((d) => d.online).length}/{devices.length}
+            </span>
+          </button>
           {installable && (
             <button
               class="btn icon-only brand-install"
@@ -1819,22 +1816,6 @@ export function App() {
           </button>
         </div>
         <div class="device-list">
-          <button
-            class={dashboard && !globalFiles ? "device-item active" : "device-item"}
-            onClick={showDashboard}
-          >
-            <div class="device-avatar">
-              <MenuIcon name="dashboard" />
-            </div>
-            <div class="device-info">
-              <span class="device-label">Dashboard</span>
-              <div class="device-meta">
-                <span>
-                  {devices.filter((d) => d.online).length}/{devices.length} online
-                </span>
-              </div>
-            </div>
-          </button>
           <button
             class={dashboard && globalFiles ? "device-item active" : "device-item"}
             onClick={() => showGlobalFiles()}
@@ -1858,7 +1839,6 @@ export function App() {
               d={d}
               active={!dashboard && d.id === selectedId}
               onSelect={() => selectDevice(d.id)}
-              onInfo={() => setInfoFor(d.id)}
               onMenu={(x, y, from) => openDeviceMenu(d.id, x, y, from)}
             />
           ))}

@@ -171,6 +171,34 @@ input:focus-visible {
   letter-spacing: -0.02em;
 }
 
+/* Logo and name lead to the dashboard; the count is devices online/known. */
+.brand-home {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin: 0 0 0 -6px;
+  padding: 4px 8px 4px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.brand-home:hover,
+.brand-home:focus-visible {
+  background: var(--surface-2);
+}
+
+.brand-online {
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
 .brand-add {
   position: relative;
   margin-left: auto;
@@ -1782,7 +1810,7 @@ a.menu-item {
   }
 }
 
-/* Device info dialog and the sidebar "i" button */
+/* Device info dialog and the sidebar row's actions button */
 .device-row {
   position: relative;
 }
@@ -1811,11 +1839,6 @@ a.menu-item {
 .device-row.active .device-info-btn,
 .device-info-btn:focus-visible {
   opacity: 1;
-}
-
-/* The info button makes room for the actions button at the row's end. */
-.device-info-btn.shifted {
-  right: 36px;
 }
 
 .device-row:hover .device-menu-btn,
