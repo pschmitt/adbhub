@@ -5,6 +5,7 @@
 //! `adbhub connect` does (local USB or tcp, or the node's relay), so the hub and a
 //! node behave the same.
 
+mod apps;
 mod embed;
 mod keys;
 mod layout;
@@ -18,6 +19,7 @@ mod view;
 
 use std::collections::HashSet;
 use std::io;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -256,7 +258,29 @@ enum NotifMsg {
     Reload,
 }
 
+/// What the app view's background requests send back.
+enum AppsMsg {
+    Loaded {
+        device: String,
+        catalog: Result<Vec<crate::apps::RemoteApp>, String>,
+        facts: Result<Vec<crate::apps::inventory::AppFacts>, String>,
+    },
+    /// The upload of file `index` (of `size` bytes) started.
+    Uploading {
+        index: usize,
+        size: u64,
+    },
+    Staged(Result<Vec<crate::apk::api::UploadInfo>, String>),
+    Installed(Result<Vec<crate::apk::api::InstallResultInfo>, String>),
+    Notice(Level, String),
+    Reload,
+}
+
 struct App {
+    apps_tx: mpsc::UnboundedSender<AppsMsg>,
+    apps_rx: mpsc::UnboundedReceiver<AppsMsg>,
+    /// The running upload of the app view.
+    apps_upload: Option<tokio::task::JoinHandle<()>>,
     scan_tx: mpsc::UnboundedSender<ScanMsg>,
     scan_rx: mpsc::UnboundedReceiver<ScanMsg>,
     notif_tx: mpsc::UnboundedSender<NotifMsg>,
@@ -983,6 +1007,286 @@ impl App {
         }
     }
 
+    /// Open the app view of the selected device.
+    fn open_apps(&mut self) {
+        let Some(d) = self.m.selected_device() else {
+            return;
+        };
+        if !d.online {
+            self.m
+                .notify(Level::Info, format!("{} is offline", d.label));
+            return;
+        }
+        self.m.apps = Some(apps::AppsView::new(&d.id, &d.label));
+        self.m.notice = None;
+        self.load_apps(false);
+    }
+
+    /// Fetch the catalog and the inventory (versions, enabled state). Without
+    /// the inventory the list still shows, minus those columns.
+    fn load_apps(&self, refresh: bool) {
+        let Some(v) = self.m.apps.as_ref() else {
+            return;
+        };
+        let (client, tx, device) = (self.client.clone(), self.apps_tx.clone(), v.device.clone());
+        tokio::spawn(async move {
+            let (catalog, facts) =
+                tokio::join!(client.apps(&device, refresh), client.inventory(&device));
+            let _ = tx.send(AppsMsg::Loaded {
+                device,
+                catalog: catalog.map_err(|e| format!("{e:#}")),
+                facts: facts.map_err(|e| format!("{e:#}")),
+            });
+        });
+    }
+
+    /// Run `request` in the background; its outcome becomes a notice, then maybe a reload.
+    fn apps_request<F>(&self, reload: bool, request: impl FnOnce(HubClient) -> F + Send + 'static)
+    where
+        F: std::future::Future<Output = Result<String>> + Send + 'static,
+    {
+        let (client, tx) = (self.client.clone(), self.apps_tx.clone());
+        tokio::spawn(async move {
+            let msg = match request(client).await {
+                Ok(text) => AppsMsg::Notice(Level::Ok, text),
+                Err(err) => AppsMsg::Notice(Level::Err, format!("{err:#}")),
+            };
+            let _ = tx.send(msg);
+            if reload {
+                let _ = tx.send(AppsMsg::Reload);
+            }
+        });
+    }
+
+    /// Uploads `files` one after the other; the hub reads each and answers
+    /// what it is and how it compares with the device.
+    fn start_upload(&mut self, files: Vec<PathBuf>) {
+        let Some(v) = self.m.apps.as_mut() else {
+            return;
+        };
+        let sent = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let size = files
+            .first()
+            .and_then(|f| std::fs::metadata(f).ok())
+            .map_or(0, |m| m.len());
+        v.mode = apps::Mode::Uploading(apps::Uploading {
+            files: files.clone(),
+            index: 0,
+            sent: sent.clone(),
+            size,
+        });
+        let (client, tx, device) = (self.client.clone(), self.apps_tx.clone(), v.device.clone());
+        if let Some(old) = self.apps_upload.take() {
+            old.abort();
+        }
+        self.apps_upload = Some(tokio::spawn(async move {
+            let mut done = Vec::new();
+            for (index, file) in files.iter().enumerate() {
+                let size = std::fs::metadata(file).map_or(0, |m| m.len());
+                sent.store(0, std::sync::atomic::Ordering::Relaxed);
+                let _ = tx.send(AppsMsg::Uploading { index, size });
+                match client
+                    .inspect_upload(Some(&device), file, sent.clone())
+                    .await
+                {
+                    Ok(up) => done.push(up),
+                    Err(e) => {
+                        for up in &done {
+                            let _ = client.discard_upload(&up.token).await;
+                        }
+                        let _ = tx.send(AppsMsg::Staged(Err(format!(
+                            "{}: {e:#}",
+                            apps::short(file)
+                        ))));
+                        return;
+                    }
+                }
+            }
+            let _ = tx.send(AppsMsg::Staged(Ok(done)));
+        }));
+    }
+
+    fn discard_uploads(&self, tokens: Vec<String>) {
+        if tokens.is_empty() {
+            return;
+        }
+        let client = self.client.clone();
+        tokio::spawn(async move {
+            for t in tokens {
+                let _ = client.discard_upload(&t).await;
+            }
+        });
+    }
+
+    /// Results of the background app requests since the last pass.
+    fn poll_apps(&mut self) {
+        while let Ok(msg) = self.apps_rx.try_recv() {
+            self.dirty = true;
+            match msg {
+                AppsMsg::Loaded {
+                    device,
+                    catalog,
+                    facts,
+                } => {
+                    if let Some(v) = self.m.apps.as_mut().filter(|v| v.device == device) {
+                        match catalog {
+                            Ok(c) => v.set(c, facts),
+                            Err(e) => v.error = Some(e),
+                        }
+                    }
+                }
+                AppsMsg::Uploading { index, size } => {
+                    if let Some(apps::Mode::Uploading(u)) =
+                        self.m.apps.as_mut().map(|v| &mut v.mode)
+                    {
+                        u.index = index;
+                        u.size = size;
+                    }
+                }
+                AppsMsg::Staged(result) => {
+                    self.apps_upload = None;
+                    let Some(v) = self.m.apps.as_mut() else {
+                        // The view closed meanwhile: drop what arrived.
+                        if let Ok(ups) = result {
+                            self.discard_uploads(ups.into_iter().map(|u| u.token).collect());
+                        }
+                        continue;
+                    };
+                    if !matches!(v.mode, apps::Mode::Uploading(_)) {
+                        if let Ok(ups) = result {
+                            self.discard_uploads(ups.into_iter().map(|u| u.token).collect());
+                        }
+                        continue;
+                    }
+                    match result {
+                        Ok(uploads) => {
+                            v.mode = apps::Mode::Review(apps::Review {
+                                uploads,
+                                opts: crate::apps::install::InstallOpts {
+                                    replace: true,
+                                    downgrade: false,
+                                    grant: false,
+                                },
+                            });
+                        }
+                        Err(e) => {
+                            v.mode = apps::Mode::List;
+                            self.m.notify(Level::Err, e);
+                        }
+                    }
+                }
+                AppsMsg::Installed(result) => {
+                    let Some(v) = self.m.apps.as_mut() else {
+                        continue;
+                    };
+                    let review = match std::mem::take(&mut v.mode) {
+                        apps::Mode::Installing => v.pending.take(),
+                        _ => None,
+                    };
+                    match (result, review) {
+                        (Ok(results), Some(review)) => {
+                            let ok = results.iter().filter(|r| r.ok).count();
+                            let level = if ok == results.len() {
+                                Level::Ok
+                            } else {
+                                Level::Err
+                            };
+                            v.mode = apps::Mode::Done(apps::Done { results, review });
+                            self.m.notify(level, format!("{ok} installed"));
+                        }
+                        (Err(e), review) => {
+                            // The uploads are still there: back to the dialog.
+                            if let Some(r) = review {
+                                v.mode = apps::Mode::Review(r);
+                            }
+                            self.m.notify(Level::Err, e);
+                        }
+                        (Ok(_), None) => {}
+                    }
+                }
+                AppsMsg::Notice(level, text) => self.m.notify(level, text),
+                AppsMsg::Reload => self.load_apps(false),
+            }
+        }
+    }
+
+    /// A key in the app view.
+    fn apps_key(&mut self, key: KeyEvent) {
+        let Some(view) = self.m.apps.as_mut() else {
+            return;
+        };
+        let review = match &view.mode {
+            apps::Mode::Review(r) => Some(r.clone()),
+            _ => None,
+        };
+        let act = view.handle_key(key);
+        let device = view.device.clone();
+        match act {
+            apps::Act::None => {}
+            apps::Act::Close => {
+                if let Some(h) = self.apps_upload.take() {
+                    h.abort();
+                }
+                self.m.apps = None;
+            }
+            apps::Act::Reload { refresh } => {
+                if let Some(v) = self.m.apps.as_mut() {
+                    v.loaded = false;
+                }
+                self.load_apps(refresh);
+            }
+            apps::Act::Say(text) => self.m.notify(Level::Info, text),
+            apps::Act::Run(action, package) => {
+                let reload = !matches!(
+                    action,
+                    crate::apps::admin::AppAction::Launch
+                        | crate::apps::admin::AppAction::ForceStop
+                        | crate::apps::admin::AppAction::AppInfo
+                );
+                self.m.notify(Level::Info, format!("{package}: working"));
+                self.apps_request(reload, move |c| async move {
+                    let results = c
+                        .app_action(&device, action.as_str(), std::slice::from_ref(&package))
+                        .await?;
+                    let r = results.first().context("the hub answered nothing")?;
+                    anyhow::ensure!(r.ok, "{package}: {}", r.output.trim());
+                    Ok(format!("{package}: {}", action.done_text()))
+                });
+            }
+            apps::Act::Stage(files) => self.start_upload(files),
+            apps::Act::Cancel => {
+                if let Some(h) = self.apps_upload.take() {
+                    h.abort();
+                }
+                self.m.notify(Level::Info, "upload cancelled");
+            }
+            apps::Act::Install(tokens, opts) => {
+                if let Some(v) = self.m.apps.as_mut() {
+                    v.pending = review;
+                }
+                let (client, tx) = (self.client.clone(), self.apps_tx.clone());
+                tokio::spawn(async move {
+                    let result = client
+                        .install_staged(&device, &tokens, opts)
+                        .await
+                        .map_err(|e| format!("{e:#}"));
+                    let _ = tx.send(AppsMsg::Installed(result));
+                });
+            }
+            apps::Act::Discard(tokens) => {
+                self.discard_uploads(tokens);
+                self.m.notify(Level::Info, "cancelled");
+            }
+            apps::Act::Finish(tokens) => {
+                self.discard_uploads(tokens);
+                if let Some(v) = self.m.apps.as_mut() {
+                    v.loaded = false;
+                }
+                self.load_apps(true);
+            }
+        }
+    }
+
     /// A key in the scan view.
     fn scan_key(&mut self, key: KeyEvent) {
         let Some(view) = self.m.scan.as_mut() else {
@@ -1212,8 +1516,12 @@ pub async fn run_tui(
     let client = HubClient::new(base_url, token_file);
     let (scan_tx, scan_rx) = mpsc::unbounded_channel();
     let (notif_tx, notif_rx) = mpsc::unbounded_channel();
+    let (apps_tx, apps_rx) = mpsc::unbounded_channel();
     let (shot_tx, shot_rx) = mpsc::unbounded_channel();
     let mut app = App {
+        apps_tx,
+        apps_rx,
+        apps_upload: None,
         shot_tx,
         shot_rx,
         scan_tx,
@@ -1288,6 +1596,7 @@ impl App {
             self.poll_lastshots();
             self.poll_scan();
             self.poll_notifs();
+            self.poll_apps();
             if self.dirty {
                 self.draw(terminal)?;
             }
@@ -1302,7 +1611,12 @@ impl App {
                 .notifs
                 .as_ref()
                 .is_some_and(|v| !v.loaded && v.error.is_none());
-            let spinner = !self.m.loaded || self.m.error.is_some() || scan_busy || notifs_busy;
+            let apps_busy = self.m.apps.as_ref().is_some_and(|v| {
+                (!v.loaded && v.error.is_none())
+                    || matches!(v.mode, apps::Mode::Uploading(_) | apps::Mode::Installing)
+            });
+            let spinner =
+                !self.m.loaded || self.m.error.is_some() || scan_busy || notifs_busy || apps_busy;
             // A held Esc is sent on once its window is over.
             let now = Instant::now();
             if self.m.focus != Focus::Pane {
@@ -1330,6 +1644,9 @@ impl App {
                         v.tick += 1;
                     }
                     if let Some(v) = self.m.notifs.as_mut() {
+                        v.tick += 1;
+                    }
+                    if let Some(v) = self.m.apps.as_mut() {
                         v.tick += 1;
                     }
                     self.dirty = true;
@@ -1457,6 +1774,10 @@ impl App {
             self.notifs_key(key);
             return Ok(false);
         }
+        if self.m.apps.is_some() {
+            self.apps_key(key);
+            return Ok(false);
+        }
         if self.m.focus == Focus::Pane && self.m.tab == Tab::Logcat {
             self.logcat_key(key).await;
             return Ok(false);
@@ -1486,6 +1807,7 @@ impl App {
             Action::None => {}
             Action::OpenScan => self.open_scan(),
             Action::OpenNotifications => self.open_notifs(),
+            Action::OpenApps => self.open_apps(),
             Action::Refresh => {
                 self.m.notify(Level::Info, "refreshing");
                 refresh(&self.client, &self.tools, &mut self.m).await;

@@ -19,7 +19,9 @@ The `adbhub` binary serves as both the daemon and the client CLI/TUI.
 ```sh
 adbhub serve [--config FILE] [--listen ADDR]  # run daemon, proxies, and web UI
 adbhub devices [--json]                       # list tracked devices and proxy state
-adbhub apps <device> [--refresh] [--json]     # list launchable apps on a device
+adbhub apps <device> [--refresh] [--all|--user|--system] [-f TEXT] [--json]  # apps with version and state (see below)
+adbhub app <device> <package> launch|stop|uninstall|remove-user|disable|enable|clear|clear-cache|info [-y]  # act on one app
+adbhub apk inspect FILE... [--json] [--icon FILE.png]  # read an APK or bundle locally
 adbhub declaroid diff <device>                # show declaroid drift for a device
 adbhub declaroid apply <device> [--enforce]   # apply declaroid config to a device
 adbhub tui                                    # interactive ratatui dashboard
@@ -35,7 +37,7 @@ adbhub screen <device> on|off                 # wake the screen or turn it off
 adbhub volume <device> [N|N%|+N|-N|mute|unmute]  # show or change the media volume
 adbhub screenshot [device] [-o FILE|-] [-s|--screencap] [--copy] [--open]  # smart screenshot
 adbhub lastshot [device] [-o FILE|-] [--json]  # the hub's stored last screen-on screenshot (never touches the device)
-adbhub install <device> FILE.apk... [--no-replace] [-d|--downgrade] [-g|--grant]  # install APKs through the hub (see remote-apps.md)
+adbhub install <device> FILE... [--no-replace] [-d|--downgrade] [-g|--grant] [-n|--dry-run]  # install APKs and split bundles through the hub (see remote-apps.md)
 adbhub logcat <device> [FILTERS]              # the device log, filtered and colored (see logcat.md)
 adbhub notifications [device] [--all|--hidden] [--no-silent] [--no-system] [--keys] [--json]  # the notification manager's list (see notifications.md)
 adbhub notification hide|unhide <device> <key> | --app PKG | --channel PKG:CHANNEL  # hide from adbhub's view (not dismiss, not mute)
@@ -119,6 +121,7 @@ In the list:
   `a` hide the app, `c` hide the channel, `d` dismiss (`u` undoes it for 5 seconds), `H` `S` `Y`
   toggle show hidden, hide silent and hide system, `m` lists the hidden apps, channels and notifications to show
   them again. Needs the hub (not a node's socket).
+- `A`: the [apps view](#the-apps-view) of the device
 - `P`: a [screenshot](screenshot.md) of the selected device, saved to
   `$XDG_PICTURES_DIR/adbhub/` (else `~/Pictures/adbhub/`); the notice shows the path
   and the method used
@@ -135,6 +138,37 @@ in vi), so it arrives a moment late. `F10` (any tab) and `P` (Info tab) take a
 screenshot. `Alt+H` `Alt+B` `Alt+P` `Alt+M` and `Alt+↑` `Alt+↓` (or
 `F1`, `F2`, `F4`-`F7`) press home, back, power, mute and the volume keys on the device
 from the Screen pane ([Device actions](device-actions.md#tui)).
+
+### The apps view
+
+`adbhub apps <device>` lists the launchable apps with their version and flags
+(`system`, `disabled`, `no launcher`); disabled apps are included because they are what
+`enable` needs. `--all` adds every other package, `--user` and `--system` filter by kind,
+`-f TEXT` by label or package. `adbhub app <device> <package> <action>` acts on one
+app: `launch`, `stop` (force stop), `uninstall`, `remove-user` (uninstall for the current
+user only, reversible), `disable`, `enable`, `clear` (data), `clear-cache`, `info` (opens
+the app info page on the device). `uninstall`, `remove-user`, `disable` and `clear`
+ask first (`-y` skips the question; without a terminal it is required). The package
+argument completes from the device's apps (disabled ones too), the action from its
+list. Both need the hub's HTTP API.
+
+The TUI view (`A` in the list, or the action menu) shows the same list, sorted by label:
+
+- `up` / `down` / `j` / `k` / `g` / `G` / `PgUp` / `PgDn`: move
+- `enter` or `o`: start the app; `f`: force stop; `i`: open its app info on the device
+- `u`: uninstall (asks; system apps point at `U` and `d`); `U`: remove for the user (asks);
+  `d` / `e`: disable (asks) / enable; `c`: clear data (asks); `C`: clear cache
+- `/`: filter by label or package (`enter` keeps it, `esc` clears it); `s`: sort by label,
+  package or state; `t`: all, user or system apps; `a`: also list every package without a
+  launcher entry
+- `I` (or `+`): install from a path: type a path to an `.apk`, `.apks`, `.xapk`,
+  `.apkm` or to a folder of them (a base and its splits), `~` is expanded, `tab` completes
+  (directories and installable files; the candidates are listed), `enter` uploads. The review shows
+  what the hub read (label, package, version, new install or update or downgrade,
+  APKs and splits chosen, warnings and problems); `y` installs, `d` toggles allow downgrade,
+  `g` grant all permissions, `R` replace an installed version, `n` or `esc` cancels. A refused
+  downgrade offers `d` to retry from what the hub kept
+- `r`: reload; `esc` or `q`: back
 
 ### Small screens
 

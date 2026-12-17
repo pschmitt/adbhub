@@ -34,6 +34,8 @@ pub enum Action {
     OpenScan,
     /// Open the notification view of the selected device.
     OpenNotifications,
+    /// Open the app view (apps, their actions, APK install) of the selected device.
+    OpenApps,
     /// Show the device log in the right pane and focus it.
     OpenLogcat,
     /// Press a device key (home, back, volume, ...).
@@ -61,7 +63,8 @@ impl Action {
             | Action::Quit
             | Action::Refresh
             | Action::OpenScan
-            | Action::OpenNotifications => false,
+            | Action::OpenNotifications
+            | Action::OpenApps => false,
             _ => true,
         }
     }
@@ -111,6 +114,7 @@ pub fn menu_items(d: &DeviceView) -> Vec<MenuItem> {
         out.push(item('s', "Shell", Action::OpenShell, false));
         out.push(item('l', "Logcat", Action::OpenLogcat, false));
         out.push(item('N', "Notifications", Action::OpenNotifications, false));
+        out.push(item('A', "Apps (install, manage)", Action::OpenApps, false));
         out.push(item('i', "Device info", Action::None, false));
     }
     out.push(item('c', "Connect", Action::Connect, d.online));
@@ -209,6 +213,8 @@ pub struct Model {
     pub scan_new: usize,
     /// The notification view, when open.
     pub notifs: Option<crate::tui::notifs::NotifView>,
+    /// The app view, when open.
+    pub apps: Option<crate::tui::apps::AppsView>,
     /// The key list popup (`?`).
     pub help: bool,
     /// The action menu (`a`): the selected row.
@@ -344,6 +350,7 @@ impl Model {
             KeyCode::Char('c') => Action::Connect,
             KeyCode::Char('n') => Action::OpenScan,
             KeyCode::Char('N') => Action::OpenNotifications,
+            KeyCode::Char('A') => Action::OpenApps,
             KeyCode::Char('P') => Action::Screenshot,
             KeyCode::Char('a') if n > 0 => {
                 self.menu = Some(0);
@@ -737,6 +744,7 @@ fn footer_keys<'a>(m: &Model, th: &Theme, scan_label: &'a str, w: usize) -> Line
                 ("c", "connect", 5),
                 ("n", scan_label, 3),
                 ("N", "notifications", 8),
+                ("A", "apps", 7),
                 ("P", "screenshot", 7),
                 ("tab", "tabs", 4),
                 ("/", "filter", 3),
@@ -761,6 +769,10 @@ pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme, ui: &mut Ui) {
     }
     if let Some(notifs) = &m.notifs {
         crate::tui::notifs::draw(f, notifs, m.notice.as_ref(), th);
+        return;
+    }
+    if let Some(apps) = &m.apps {
+        crate::tui::apps::draw(f, apps, m.notice.as_ref(), th);
         return;
     }
     let plan = Plan::new(area, m);
@@ -839,9 +851,9 @@ fn draw_help(f: &mut Frame<'_>, th: &Theme) {
         ("l", "device log"),
         ("S", "full-screen shell"),
         ("v", "scrcpy window"),
-        ("c", "connect"),
-        ("n", "add device"),
+        ("c n", "connect, add device"),
         ("N", "notifications (hide, filter)"),
+        ("A", "apps (manage, install APK)"),
         ("P", "screenshot"),
         ("tab i", "next tab, info"),
         ("/", "filter"),
@@ -1147,7 +1159,7 @@ mod tests {
             "usb",
             "127.0.0.1:55556",
             "via gk4",
-            "↑↓ navigate · ⏎ screen · a actions · s shell · l log · S full shell · v scrcpy · c connect · n add device · tab tabs · / filter · q quit",
+            "↑↓ navigate · ⏎ screen · a actions · s shell · l log · S full shell · v scrcpy · c connect · n add device · A apps · tab tabs · / filter · q quit",
             "Screen │ Shell │ Logcat │ Info",
             "Press ⏎ to show the screen",
         ] {
