@@ -458,6 +458,14 @@ input:focus-visible {
   white-space: nowrap;
 }
 
+/* Between the hub-wide entries (Files) and the devices. */
+.sidebar-sep {
+  height: 1px;
+  margin: 6px 12px;
+  background: var(--border);
+  flex-shrink: 0;
+}
+
 .device-item:hover {
   background: var(--surface-2);
 }

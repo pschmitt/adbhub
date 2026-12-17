@@ -1830,6 +1830,7 @@ export function App() {
               </div>
             </div>
           </button>
+          <div class="sidebar-sep" role="separator" />
           {devices.length === 0 && (
             <div class="device-meta">No devices on adb-server.</div>
           )}
