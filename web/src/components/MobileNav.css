@@ -75,8 +75,9 @@
     white-space: nowrap;
   }
 
-  /* The "More" menu opens above the bar, at its right end. */
-  .mtab-menu {
+  /* The "More" menu opens above the bar, at its right end. Scoped to the bar:
+     the base .menu-dropdown rule (top, right) comes later in the bundle. */
+  .mobile-tabbar .mtab-menu {
     top: auto;
     bottom: calc(100% + 6px);
     right: 6px;
@@ -131,7 +132,7 @@
     color: var(--muted);
   }
 
-  .dswitch-menu {
+  .dswitch .dswitch-menu {
     left: 0;
     right: auto;
     max-height: min(70dvh, 520px);
