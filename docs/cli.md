@@ -35,6 +35,7 @@ adbhub screen <device> on|off                 # wake the screen or turn it off
 adbhub volume <device> [N|N%|+N|-N|mute|unmute]  # show or change the media volume
 adbhub screenshot [device] [-o FILE|-] [-s|--screencap] [--copy] [--open]  # smart screenshot
 adbhub lastshot [device] [-o FILE|-] [--json]  # the hub's stored last screen-on screenshot (never touches the device)
+adbhub install <device> FILE.apk... [--no-replace] [-d|--downgrade] [-g|--grant]  # install APKs through the hub (see remote-apps.md)
 adbhub logcat <device> [FILTERS]              # the device log, filtered and colored (see logcat.md)
 adbhub notifications [device] [--all|--hidden] [--no-silent] [--no-system] [--keys] [--json]  # the notification manager's list (see notifications.md)
 adbhub notification hide|unhide <device> <key> | --app PKG | --channel PKG:CHANNEL  # hide from adbhub's view (not dismiss, not mute)

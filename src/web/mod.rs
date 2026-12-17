@@ -35,6 +35,7 @@ mod apps_admin;
 mod device_info;
 mod files;
 mod glance;
+mod install;
 mod logcat;
 mod notifications;
 mod scan;
@@ -280,6 +281,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/devices/{id}/apps/actions",
             post(apps_admin::app_actions),
         )
+        .route("/api/devices/{id}/install", post(install::install))
         .route("/api/devices/{id}/apps/{pkg}/icon.png", get(app_icon))
         .route(
             "/api/devices/{id}/apps/{pkg}/details",

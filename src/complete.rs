@@ -837,6 +837,58 @@ mod tests {
     }
 
     #[test]
+    fn install_arguments_parse_and_complete() {
+        use clap::{CommandFactory, Parser};
+        let cli = crate::Cli::try_parse_from([
+            "adbhub",
+            "install",
+            "p11",
+            "a.apk",
+            "b.apk",
+            "-d",
+            "-g",
+            "--no-replace",
+        ])
+        .unwrap();
+        let crate::Commands::Install {
+            device,
+            files,
+            no_replace,
+            downgrade,
+            grant,
+        } = cli.command
+        else {
+            panic!("not install");
+        };
+        assert_eq!(device, "p11");
+        assert_eq!(files.len(), 2);
+        assert!(no_replace && downgrade && grant);
+        // Files are required.
+        assert!(crate::Cli::try_parse_from(["adbhub", "install", "p11"]).is_err());
+        let mut cmd = crate::Cli::command();
+        let args: Vec<std::ffi::OsString> = ["adbhub", "install", "p11", "--"]
+            .iter()
+            .map(Into::into)
+            .collect();
+        let last = args.len() - 1;
+        let flags: Vec<String> = clap_complete::engine::complete(&mut cmd, args, last, None)
+            .unwrap()
+            .iter()
+            .map(|c| c.get_value().to_string_lossy().into_owned())
+            .collect();
+        for want in ["--downgrade", "--grant", "--no-replace"] {
+            assert!(flags.iter().any(|s| s == want), "{want} in {flags:?}");
+        }
+        let subs: Vec<String> =
+            clap_complete::engine::complete(&mut cmd, vec!["adbhub".into(), "ins".into()], 1, None)
+                .unwrap()
+                .iter()
+                .map(|c| c.get_value().to_string_lossy().into_owned())
+                .collect();
+        assert!(subs.iter().any(|s| s == "install"), "{subs:?}");
+    }
+
+    #[test]
     fn screenshot_arguments_parse() {
         use clap::{CommandFactory, Parser};
         crate::Cli::command().debug_assert();

@@ -52,11 +52,16 @@ pub struct Config {
 pub struct WebConfig {
     /// Serve the web UI and API. Off: node-only mode (just serve adb to the cluster).
     pub enable: bool,
+    /// Largest APK accepted for installing from the web UI or CLI, in MiB.
+    pub max_install_mb: u64,
 }
 
 impl Default for WebConfig {
     fn default() -> Self {
-        Self { enable: true }
+        Self {
+            enable: true,
+            max_install_mb: crate::apps::install::DEFAULT_MAX_MB,
+        }
     }
 }
 

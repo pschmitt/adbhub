@@ -2,6 +2,7 @@ import { render } from "preact";
 import { App } from "./App";
 import { LiteDialog } from "./components/LiteBadge";
 import { startConnectionWatch } from "./connection";
+import { ApkDropHost } from "./components/ApkDrop";
 import { Toaster } from "./toast";
 import "./install";
 import "./styles.css";
@@ -50,6 +51,7 @@ render(
   <>
     <App />
     <Toaster />
+    <ApkDropHost />
     <LiteDialog />
   </>,
   document.getElementById("app")!,

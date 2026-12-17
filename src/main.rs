@@ -274,6 +274,26 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Install APK files on a device, one after the other. The hub streams
+    /// each file to the device's package manager (an update replaces the
+    /// installed app, like `adb install -r`). Split bundles (.apks, .xapk)
+    /// are not supported.
+    Install {
+        #[arg(add = ArgValueCompleter::new(complete::device))]
+        device: String,
+        /// The APK files to install.
+        #[arg(required = true, value_name = "FILE.apk", value_hint = ValueHint::FilePath)]
+        files: Vec<PathBuf>,
+        /// Fail when the app is already installed instead of updating it.
+        #[arg(long)]
+        no_replace: bool,
+        /// Allow installing an older version than the installed one (`-d`).
+        #[arg(short = 'd', long)]
+        downgrade: bool,
+        /// Grant all runtime permissions the app asks for (`-g`).
+        #[arg(short = 'g', long)]
+        grant: bool,
+    },
     /// Show the device log (logcat), filtered by app, level, tag, text and time.
     Logcat {
         #[arg(add = ArgValueCompleter::new(complete::device))]
@@ -822,6 +842,22 @@ async fn run() -> Result<()> {
             }
             deliver_screenshot(&id, &shot, output.as_deref(), copy, open, &out).await
         }
+        Commands::Install {
+            device,
+            files,
+            no_replace,
+            downgrade,
+            grant,
+        } => {
+            let client = HubClient::new(&url, &cli.token_file);
+            let id = pick(&client, Some(device), cli.strict, &tools).await?;
+            let opts = apps::install::InstallOpts {
+                replace: !no_replace,
+                downgrade,
+                grant,
+            };
+            install_command(&client, &id, &files, opts).await
+        }
         Commands::Lastshot {
             device,
             output,
@@ -1104,6 +1140,60 @@ fn print_scan_rows(rows: &[scan::store::Row], show_connected: bool, out: &style:
 }
 
 /// `adbhub lastshot`: save the hub's stored last screen-on picture of `id`.
+/// Install `files` one by one, with a progress line per file on a terminal.
+/// Fails when any of them did.
+async fn install_command(
+    client: &HubClient,
+    id: &str,
+    files: &[PathBuf],
+    opts: apps::install::InstallOpts,
+) -> Result<()> {
+    use std::io::IsTerminal;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let live = std::io::stderr().is_terminal();
+    let mut failed = 0;
+    for path in files {
+        let name = path.display().to_string();
+        let size = std::fs::metadata(path).map_or(0, |m| m.len());
+        let sent = Arc::new(AtomicU64::new(0));
+        let ticker = live.then(|| {
+            let (sent, name) = (sent.clone(), name.clone());
+            tokio::spawn(async move {
+                loop {
+                    let done = sent.load(Ordering::Relaxed);
+                    let pct = (done * 100).checked_div(size).unwrap_or(0);
+                    eprint!("\r\x1b[2Kinstalling {name}: {pct}%");
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                }
+            })
+        });
+        let result = client.install(id, path, opts, sent).await;
+        if let Some(t) = ticker {
+            t.abort();
+            eprint!("\r\x1b[2K");
+        }
+        match result {
+            Ok(r) if r.ok => style::success(&format!("{name}: installed on {id}")),
+            Ok(r) => {
+                failed += 1;
+                let hint = match r.retry.as_deref() {
+                    Some("downgrade") => " (retry with --downgrade)",
+                    _ => "",
+                };
+                let code = r.code.map(|c| format!(" [{c}]")).unwrap_or_default();
+                style::error(&format!("{name}: {}{code}{hint}", r.message));
+            }
+            Err(err) => {
+                failed += 1;
+                style::error(&format!("{name}: {err:#}"));
+            }
+        }
+    }
+    anyhow::ensure!(failed == 0, "{failed} of {} installs failed", files.len());
+    Ok(())
+}
+
 async fn lastshot_command(
     client: &HubClient,
     id: &str,

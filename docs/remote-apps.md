@@ -142,3 +142,31 @@ ask for confirmation first.
 - Uninstall tries `pm uninstall` and, for system apps, `pm uninstall --user 0`.
 - After uninstall, disable or enable the cached app list is dropped and the UI
   reloads it.
+
+## Installing APKs
+
+Drop one or more `.apk` files on a device to install them: on its card in the
+dashboard, its row in the sidebar, the Apps tab or the Screen view. The target
+lights up ("Drop to install on <device>") while files are dragged over it; only
+drags that carry files react. A dialog lists the files and the device and asks
+for confirmation; "Don't ask again" skips it for this session or for good (kept
+in the browser, undo it under **Settings > Install by drag and drop**). The
+files install one after the other with a progress list (uploading, installing,
+done or the failure in plain words, such as "older than the installed version"
+with an **Allow downgrade** retry). Dropped files that are not APKs (and split
+bundles: `.apks`, `.xapk`, `.apkm`) are reported, never silently ignored. The
+app list refreshes after a success. Nothing is installed without the drop.
+
+The TUI has no apps view, so it has no install prompt; use the CLI:
+
+- `adbhub install <device> FILE.apk... [--no-replace] [-d|--downgrade] [-g|--grant]`
+  installs each file in turn (update in place by default, like `adb install -r`)
+  and exits non-zero when one failed. It needs the hub's HTTP API.
+- `POST /api/devices/<device>/install?name=<file.apk>[&replace=0][&downgrade=1][&grant=1]`
+  with the raw APK as the body and its `Content-Length`. The hub streams the
+  bytes to `cmd package install -S <size>` on the device (nothing is buffered
+  in memory or written to a temp file on the hub) and answers
+  `{"ok", "message", "code", "output", "retry", "name", "size"}`; an install the
+  device refused is a 200 with `ok: false`. Refusals before the upload: 415 (not
+  an APK), 411 (no Content-Length), 413 (above `web.max_install_mb`, default
+  2048), 409 (device offline).

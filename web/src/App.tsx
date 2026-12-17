@@ -38,6 +38,7 @@ import { SettingsPanel } from "./components/SettingsPanel";
 import { ShellPane } from "./components/ShellPane";
 import { ScreenshotDialog, type ShotMode } from "./components/Screenshot";
 import { toast, withToast } from "./toast";
+import { APPS_CHANGED, dropTarget } from "./apkDrop";
 import { StreamStart } from "./components/StreamStart";
 import { loadAutoStream, saveAutoStream } from "./autoStream";
 import { usePortalRoot } from "./portal";
@@ -622,7 +623,7 @@ interface SidebarRowProps {
 function SidebarRow({ d, active, onSelect, onInfo, onMenu }: SidebarRowProps) {
   const trigger = useContextTrigger(onMenu);
   return (
-    <div class={active ? "device-row active" : "device-row"} {...trigger}>
+    <div class={active ? "device-row active" : "device-row"} {...trigger} {...dropTarget(d)}>
       <button class={active ? "device-item active" : "device-item"} aria-haspopup="menu" onClick={onSelect}>
         <DeviceAvatar device={d} />
         <div class="device-info">
@@ -1188,6 +1189,16 @@ export function App() {
       loadApps(selected.id, false);
     }
   }, [tab, selected?.id, selected?.online]);
+
+  // An APK dropped on a device was installed: its app list changed.
+  useEffect(() => {
+    const on = (e: Event) => {
+      const id = (e as CustomEvent<string>).detail;
+      if (id === selectedIdRef.current && tab === "apps") void loadApps(id, true);
+    };
+    window.addEventListener(APPS_CHANGED, on);
+    return () => window.removeEventListener(APPS_CHANGED, on);
+  }, [tab]);
 
   const runDeviceCommand = async (deviceId: string, cmd: DeviceCommandView) => {
     setCmdStatus({ running: true, text: `Running "${cmd.label}"...` });
@@ -1930,7 +1941,7 @@ export function App() {
               </div>
             </header>
 
-            <section class="stage">
+            <section class="stage" {...(tab === "screen" || tab === "apps" ? dropTarget(selected) : {})}>
               {!selected.online ? (
                 <div class="empty-state">
                   <strong>{selected.label} is offline</strong>

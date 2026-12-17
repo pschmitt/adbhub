@@ -30,6 +30,18 @@ pub struct NodeInfo {
     pub adb_addr: String,
 }
 
+/// The hub's answer to an install request.
+#[derive(Debug, Clone, Deserialize)]
+pub struct InstallResult {
+    pub ok: bool,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub retry: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct HubClient {
     base: String,
@@ -317,6 +329,62 @@ impl HubClient {
         }
         anyhow::ensure!(status.is_success(), "{}", error_text(&body));
         Ok(Some((body.to_vec(), at.unwrap_or(0))))
+    }
+
+    /// Streams the APK at `path` to the hub (`POST /api/devices/{id}/install`);
+    /// `sent` counts the bytes handed to the connection. The answer is the
+    /// hub's structured result (`ok`, `message`, `code`, `retry`).
+    pub async fn install(
+        &self,
+        device: &str,
+        path: &std::path::Path,
+        opts: crate::apps::install::InstallOpts,
+        sent: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    ) -> Result<InstallResult> {
+        use std::sync::atomic::Ordering;
+        self.require_http()?;
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .with_context(|| format!("{} has no usable file name", path.display()))?;
+        let file = tokio::fs::File::open(path)
+            .await
+            .with_context(|| format!("opening {}", path.display()))?;
+        let size = file.metadata().await?.len();
+        let body = reqwest::Body::wrap_stream(futures_util::stream::unfold(
+            (file, sent),
+            |(mut file, sent)| async move {
+                let mut buf = vec![0u8; 64 * 1024];
+                match file.read(&mut buf).await {
+                    Ok(0) => None,
+                    Ok(n) => {
+                        buf.truncate(n);
+                        sent.fetch_add(n as u64, Ordering::Relaxed);
+                        Some((Ok::<_, std::io::Error>(buf), (file, sent)))
+                    }
+                    Err(e) => Some((Err(e), (file, sent))),
+                }
+            },
+        ));
+        let url = format!("{}/api/devices/{device}/install", self.base);
+        let resp = self
+            .http
+            .post(&url)
+            .query(&[
+                ("name", name),
+                ("replace", if opts.replace { "1" } else { "0" }),
+                ("downgrade", if opts.downgrade { "1" } else { "0" }),
+                ("grant", if opts.grant { "1" } else { "0" }),
+            ])
+            .header(reqwest::header::CONTENT_LENGTH, size)
+            .body(body)
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        anyhow::ensure!(status.is_success(), "{}", error_text(&bytes));
+        serde_json::from_slice(&bytes).context("decoding the install response")
     }
 
     pub async fn declaroid_stream(&self, device: &str, apply: bool, enforce: bool) -> Result<()> {

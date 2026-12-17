@@ -2,6 +2,7 @@ import type { ComponentChildren, JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AdbCommands } from "./AdbCommands";
 import { NotificationSummary } from "./NotificationSummary";
+import { dropTarget } from "../apkDrop";
 import { policy, thumbQuery, useLite } from "../connection";
 import { useContextTrigger } from "./ContextMenu";
 import { LiteBadge } from "./LiteBadge";
@@ -392,7 +393,7 @@ function DeviceCard({
   const kind = device.form_factor === "tv" ? "tv" : device.form_factor === "tablet" ? "tablet" : "phone";
 
   return (
-    <article class={`${device.online ? "dash-card online" : "dash-card"}${kind === "tv" ? " tv" : ""}`} {...trigger}>
+    <article class={`${device.online ? "dash-card online" : "dash-card"}${kind === "tv" ? " tv" : ""}`} {...trigger} {...dropTarget(device)}>
       <button
         class="dash-info-btn dash-badge-btn dash-menu-btn"
         title="Actions (right-click)"

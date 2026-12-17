@@ -1,4 +1,5 @@
 pub mod admin;
+pub mod install;
 pub mod secure;
 pub mod system;
 

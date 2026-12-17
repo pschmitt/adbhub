@@ -1,4 +1,5 @@
 import { useState } from "preact/hooks";
+import { InstallPrefs } from "./ApkDrop";
 import { QuickSettings } from "./QuickSettings";
 import { RawSettings } from "./RawSettings";
 import "./settings.css";
@@ -23,6 +24,7 @@ export function SettingsPanel({ deviceId, transports }: Props) {
             <span>All settings</span>
           </button>
         </div>
+        <InstallPrefs />
         {view === "quick" ? <QuickSettings deviceId={deviceId} transports={transports} /> : <RawSettings deviceId={deviceId} />}
       </div>
     </div>
