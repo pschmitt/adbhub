@@ -93,6 +93,20 @@ const ICONS: Record<string, string> = {
   enable: "M20 6 9 17l-5-5",
   disable: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM5 5l14 14",
   uninstall: "M3 6h18M19 6l-1 14H6L5 6M10 11v6M14 11v6M9 6V4h6v2",
+  userRemove: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM17 11h6",
+  deselect: "M18 6 6 18M6 6l12 12",
+};
+
+/** The icon of each bulk action, the same as in the per-app menu. */
+const BULK_ICONS: Partial<Record<AdminAction, keyof typeof ICONS>> = {
+  force_stop: "stop",
+  clear_cache: "cache",
+  clear_data: "data",
+  uninstall: "uninstall",
+  uninstall_user: "userRemove",
+  disable: "disable",
+  enable: "enable",
+  launch: "launch",
 };
 
 function Icon({ name }: { name: keyof typeof ICONS }) {
@@ -225,7 +239,7 @@ export function AppTileMenu({ app, onAction, onOpen, onInfo, pwaHref, openAtRef 
               class="menu-item danger"
               title="Removes the app for the current user only; reversible with cmd package install-existing"
               onClick={() => act("uninstall_user")}
-            ><span class="menu-item-icon"><Icon name="uninstall" />Remove for user (reversible)…</span></button>
+            ><span class="menu-item-icon"><Icon name="userRemove" />Remove for user (reversible)…</span></button>
           )}
         </div>
           ,
@@ -253,10 +267,14 @@ export function BulkBar({ count, onAction, onClear }: BarProps) {
           disabled={count === 0}
           onClick={() => onAction(a)}
         >
+          {BULK_ICONS[a] && <Icon name={BULK_ICONS[a]} />}
           {TITLES[a]}
         </button>
       ))}
-      <button class="btn" onClick={onClear} disabled={count === 0}>Clear</button>
+      <button class="btn" onClick={onClear} disabled={count === 0} title="Clear the selection">
+        <Icon name="deselect" />
+        Clear
+      </button>
     </div>
   );
 }
