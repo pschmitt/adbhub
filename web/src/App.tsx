@@ -44,6 +44,8 @@ import { toast, withToast } from "./toast";
 import { APPS_CHANGED, dropTarget } from "./apkDrop";
 import { affects, appIconUrl, appToastsOn, bumpIcons, setAppToasts, toastsFor, type AppsEvent } from "./appsLive";
 import { type AppJob, initJobs, takeFinished, upsertJob, useJobs } from "./appJobs";
+import { type DeclaroidJob, initDeclaroidJobs, upsertDeclaroidJob } from "./declaroidJobs";
+import { DeclaroidJobToasts } from "./components/DeclaroidJobToasts";
 import { StreamStart } from "./components/StreamStart";
 import { loadAutoStream, saveAutoStream } from "./autoStream";
 import { usePortalRoot } from "./portal";
@@ -1105,6 +1107,10 @@ export function App() {
           initJobs(msg.jobs as AppJob[]);
         } else if (msg.type === "job") {
           upsertJob(msg.job as AppJob);
+        } else if (msg.type === "declaroid_jobs") {
+          initDeclaroidJobs(msg.jobs as DeclaroidJob[]);
+        } else if (msg.type === "declaroid_job") {
+          upsertDeclaroidJob(msg.job as DeclaroidJob);
         } else if (msg.type === "scan") {
           // A background scan found devices nobody has seen yet.
           setScanNew(msg.new as number);
@@ -2504,6 +2510,14 @@ export function App() {
               onClose={() => setDeviceMenu(null)}
             />
           )}
+          <DeclaroidJobToasts
+            deviceLabel={(id) => devices.find((d) => d.id === id)?.label ?? id}
+            shownDevice={!dashboard && tab === "declaroid" ? selectedId : null}
+            onOpen={(job) => {
+              selectDevice(job.device);
+              setTab("declaroid");
+            }}
+          />
           {confirmReq && (
             <ConfirmDialog
               title={confirmReq.title}

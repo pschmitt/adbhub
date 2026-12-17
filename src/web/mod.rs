@@ -26,6 +26,7 @@ use tracing::info;
 use crate::adb::{AdbDevice, DeviceRegistry};
 use crate::apps::AppCatalog;
 use crate::config::{Config, RbwApiConfig, RbwPinRef};
+use crate::declaroid::jobs::{JobSpec, Submitted};
 use crate::declaroid::{DeclaroidAction, Plan, parse_event_line, spawn_declaroid, supports_json};
 use crate::push::{Push, Subscription};
 use crate::scrcpy::ScrcpyOptions;
@@ -215,6 +216,8 @@ pub struct AppState {
     pub config: Config,
     pub registry: Arc<DeviceRegistry>,
     pub apps: AppCatalog,
+    /// Declaroid applies running (or recently finished) in the background.
+    pub declaroid_jobs: crate::declaroid::jobs::DeclaroidJobs,
     /// Uploaded APKs and bundles waiting to be installed.
     pub staging: crate::apk::stage::Stage,
     pub qr_sessions: RwLock<HashMap<String, QrPairSession>>,
@@ -314,6 +317,13 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(declaroid_modules),
         )
         .route("/api/devices/{id}/declaroid/apply", post(declaroid_apply))
+        .route("/api/devices/{id}/declaroid/jobs", get(declaroid_jobs))
+        .route("/api/declaroid/jobs", get(declaroid_jobs_all))
+        .route("/api/declaroid/jobs/{job}", get(declaroid_job))
+        .route(
+            "/api/declaroid/jobs/{job}/stream",
+            get(declaroid_job_stream),
+        )
         .route("/api/devices/{id}/declaroid/plan", get(declaroid_plan))
         .route(
             "/api/devices/{id}/declaroid/icon/{file}",
@@ -1291,7 +1301,6 @@ async fn declaroid_modules(
 struct DeclaroidApplyQuery {
     /// Removed: "enforce everything" cannot be previewed. Sending it is an error.
     enforce: Option<bool>,
-    json: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1307,6 +1316,10 @@ struct DeclaroidApplyBody {
     /// Restrict the run to these packages (a subset of the plan).
     #[serde(default)]
     packages: Vec<String>,
+    /// The packages the client expects the run to touch: they show as waiting
+    /// until declaroid reaches them.
+    #[serde(default)]
+    expected: Vec<String>,
 }
 
 /// POST /api/devices/{id}/declaroid/apply: apply the config. Apps that are not
@@ -1358,17 +1371,145 @@ async fn declaroid_apply(
         )
             .into_response();
     }
-    run_declaroid_sse(
-        state,
-        id,
-        DeclaroidAction::Apply {
-            enforce_only,
-            only,
-            packages,
-        },
-        q.json.unwrap_or(false),
-    )
-    .await
+    if let Some(p) = body
+        .expected
+        .iter()
+        .find(|p| !crate::declaroid::valid_package_id(p))
+    {
+        return bad(format!("invalid package id: {p}"));
+    }
+    let (serial, cfg_path, adb_socket) = match declaroid_target(&state, &id).await {
+        Ok(t) => t,
+        Err(resp) => return resp,
+    };
+    let spec = JobSpec {
+        only: only.clone(),
+        packages: packages.clone(),
+        enforce_only: enforce_only.clone(),
+    };
+    match state.declaroid_jobs.submit(&id, spec, &body.expected) {
+        Submitted::Fresh(job) => {
+            tokio::spawn(run_declaroid_job(
+                state.clone(),
+                job.clone(),
+                (serial, cfg_path, adb_socket),
+                DeclaroidAction::Apply {
+                    enforce_only,
+                    only,
+                    packages,
+                },
+            ));
+            (StatusCode::ACCEPTED, Json(job)).into_response()
+        }
+        Submitted::Joined(job) => (StatusCode::ACCEPTED, Json(job)).into_response(),
+        Submitted::Busy(job) => (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "another declaroid run is going on this device",
+                "job": job,
+            })),
+        )
+            .into_response(),
+    }
+}
+
+/// Runs a declaroid job to its end, whoever is watching.
+async fn run_declaroid_job(
+    state: Arc<AppState>,
+    job: crate::declaroid::jobs::JobView,
+    (serial, cfg_path, adb_socket): DeclaroidTarget,
+    action: DeclaroidAction,
+) {
+    let bin = &state.config.declaroid_bin;
+    let json = supports_json(bin).await;
+    let jobs = &state.declaroid_jobs;
+    let mode = format!("__MODE__:{}", if json { "json" } else { "text" });
+    jobs.push_line(&job.id, &mode);
+    match spawn_declaroid(
+        bin,
+        cfg_path.as_deref(),
+        &serial,
+        adb_socket.as_deref(),
+        action,
+        json,
+    ) {
+        Ok(mut rx) => {
+            while let Some(line) = rx.recv().await {
+                jobs.push_line(&job.id, &line);
+            }
+            // The channel closing without an exit line ends the job as well.
+            if jobs.get(&job.id).is_some_and(|j| !j.done) {
+                jobs.fail(&job.id, "declaroid ended without an exit status");
+            }
+        }
+        Err(err) => jobs.fail(&job.id, &err.to_string()),
+    }
+    // The device's apps changed: the hub's list is stale.
+    state.apps.invalidate(&job.device).await;
+}
+
+/// `GET /api/devices/{id}/declaroid/jobs`: running and recent runs of a device.
+async fn declaroid_jobs(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    Json(state.declaroid_jobs.list(Some(&id))).into_response()
+}
+
+/// `GET /api/declaroid/jobs`: running and recent runs of all devices.
+async fn declaroid_jobs_all(State(state): State<Arc<AppState>>) -> Response {
+    Json(state.declaroid_jobs.list(None)).into_response()
+}
+
+/// `GET /api/declaroid/jobs/{job}`: one run.
+async fn declaroid_job(State(state): State<Arc<AppState>>, Path(job): Path<String>) -> Response {
+    match state.declaroid_jobs.get(&job) {
+        Some(j) => Json(j).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "no such job (jobs are kept for ten minutes)" })),
+        )
+            .into_response(),
+    }
+}
+
+/// `GET /api/declaroid/jobs/{job}/stream`: the output of a run, in the format
+/// of the other declaroid streams: everything so far, then what follows until
+/// the run ends (its last line is `__EXIT__:<status>`).
+async fn declaroid_job_stream(
+    State(state): State<Arc<AppState>>,
+    Path(job): Path<String>,
+) -> Response {
+    let Some((lines, rx, done)) = state.declaroid_jobs.follow(&job) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "no such job (jobs are kept for ten minutes)" })),
+        )
+            .into_response();
+    };
+    let ended = done
+        || lines
+            .last()
+            .is_some_and(|l| l.starts_with(crate::declaroid::jobs::EXIT_PREFIX));
+    let replay = futures_util::stream::iter(lines);
+    let live = futures_util::stream::unfold((rx, ended), |(mut rx, ended)| async move {
+        if ended {
+            return None;
+        }
+        loop {
+            match rx.recv().await {
+                Ok(l) => {
+                    let last = l.starts_with(crate::declaroid::jobs::EXIT_PREFIX);
+                    return Some((l, (rx, last)));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => return None,
+            }
+        }
+    });
+    let stream = replay
+        .chain(live)
+        .map(|l| Ok::<Event, Infallible>(Event::default().data(l)));
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 #[derive(Deserialize, Default)]
@@ -1608,6 +1749,13 @@ async fn handle_ws_events(mut socket: WebSocket, state: Arc<AppState>) {
     {
         return;
     }
+    let mut dj_rx = state.declaroid_jobs.subscribe();
+    if let Ok(text) = serde_json::to_string(
+        &json!({ "type": "declaroid_jobs", "jobs": state.declaroid_jobs.list(None) }),
+    ) && socket.send(Message::Text(text.into())).await.is_err()
+    {
+        return;
+    }
     let mut rx = state.registry.subscribe();
     let mut scan_rx = state.scan.as_ref().map(|s| s.subscribe());
     let mut apps_rx = state.apps.subscribe();
@@ -1636,6 +1784,19 @@ async fn handle_ws_events(mut socket: WebSocket, state: Arc<AppState>) {
                 match job {
                     Ok(job) => {
                         if let Ok(text) = serde_json::to_string(&json!({ "type": "job", "job": job }))
+                            && socket.send(Message::Text(text.into())).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+            job = dj_rx.recv() => {
+                match job {
+                    Ok(job) => {
+                        if let Ok(text) = serde_json::to_string(&json!({ "type": "declaroid_job", "job": job }))
                             && socket.send(Message::Text(text.into())).await.is_err()
                         {
                             break;
@@ -2164,6 +2325,7 @@ mod confirm_tests {
         );
         let state = Arc::new(AppState {
             apps: AppCatalog::new(dir.clone(), None),
+            declaroid_jobs: Default::default(),
             staging: crate::apk::stage::Stage::new(dir.join("install-spool")),
             push: crate::push::Push::load(&dir).unwrap(),
             scan: None,

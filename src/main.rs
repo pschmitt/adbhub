@@ -855,11 +855,33 @@ async fn run() -> Result<()> {
                 None => None,
             };
             let jobs = client.app_jobs(device.as_deref()).await?;
+            let dj = client.declaroid_jobs(device.as_deref()).await?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&jobs)?);
-            } else if jobs.is_empty() {
-                println!("no app actions running or recent");
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "apps": jobs,
+                        "declaroid": dj,
+                    }))?
+                );
+            } else if jobs.is_empty() && dj.is_empty() {
+                println!("no app actions or declaroid runs running or recent");
             } else {
+                for j in &dj {
+                    let state = if !j.done {
+                        format!("running {}/{}", j.finished_count(), j.items.len())
+                    } else if j.ok {
+                        "done".to_owned()
+                    } else {
+                        format!("failed ({} apps)", j.failed().len())
+                    };
+                    println!(
+                        "{}  {}  declaroid {}  {state}",
+                        j.id,
+                        j.device,
+                        j.spec.only.join(",")
+                    );
+                }
                 for j in &jobs {
                     let state = if j.done {
                         "done".to_owned()
@@ -1776,6 +1798,7 @@ async fn run_server(cfg: Config) -> Result<()> {
         keep_awake: keepawake::KeepAwake::load(&cfg.cache_dir),
         unmute: unmute::Unmute::load(&cfg.cache_dir),
         hidden: hidden::HiddenStore::load(&cfg.cache_dir),
+        declaroid_jobs: Default::default(),
     });
     keepawake::spawn_recovery(state.clone());
     unmute::spawn_recovery(state.clone());

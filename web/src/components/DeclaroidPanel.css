@@ -542,8 +542,8 @@
 
 .dp-logbox {
   margin: 0;
-  /* Fills most of a desktop screen, resizable; sensible on a phone. */
-  height: clamp(220px, 60vh, 760px);
+  /* Leaves the rows (and their per-row status) room; resizable. */
+  height: clamp(160px, 28vh, 420px);
   min-height: 120px;
   max-height: 90vh;
   resize: vertical;
@@ -740,4 +740,17 @@
 
 .dp-count + .dp-sec-btn {
   margin-left: auto;
+}
+
+.dp-waiting {
+  color: var(--muted);
+  border-color: var(--border, rgba(128, 128, 128, 0.35));
+  background: transparent;
+}
+
+.dp-err {
+  color: var(--danger, #dc2626);
+  font-size: 0.76rem;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
 }

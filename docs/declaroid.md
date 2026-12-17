@@ -38,6 +38,21 @@ override.
   ("Install (N)", "Remove (N)", ...) use them with the rows that are ticked;
   `enforce` needs `enforce_only`, the confirmed packages. The CLI has the same:
   `adbhub declaroid apply --only install --packages a.b,c.d`.
+- **Applies are hub jobs**: `POST .../declaroid/apply` starts the run on the hub
+  and answers `202` with the job (`id`, `device`, `spec`, `items`, `done`, `ok`).
+  Closing the panel, the browser or the CLI does not stop it. The same request
+  while it runs joins it; a different one on that device gets `409` with the
+  running job. `GET /api/declaroid/jobs[/{id}]` and
+  `GET /api/devices/{id}/declaroid/jobs` list them (finished ones for ten
+  minutes), `GET /api/declaroid/jobs/{id}/stream` replays the output and follows
+  the rest (the usual declaroid SSE lines). The event stream pushes
+  `declaroid_jobs` / `declaroid_job` messages. The body may carry `expected`,
+  the packages the client expects to see touched; each job item goes
+  `waiting`, `running`, `ok` or `error` (with the reason) from declaroid's
+  per-package `step` events, which the panel shows per row. A toast follows a
+  run while its panel is closed. `adbhub declaroid apply` follows the job
+  and prints its id; Ctrl-C only stops watching, and `adbhub jobs` lists the
+  runs next to the app actions.
 - **No config for a device**: when declaroid reports the
   `no_config_for_device` error event, the panel shows a calm "No declaroid
   config for <device>" note with a hint (add a `devices/<name>.yaml` leaf whose

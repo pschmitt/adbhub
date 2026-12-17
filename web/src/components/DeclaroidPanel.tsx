@@ -2,6 +2,13 @@ import type { ComponentChildren, JSX } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { AnsiSpans } from "../AnsiText";
 import { type AnsiSpan, parseAnsi, stripAnsi } from "../ansi";
+import {
+  type DeclaroidJob,
+  type DeclaroidJobItem,
+  runningJob,
+  submitDeclaroidApply,
+  useDeclaroidJobs,
+} from "../declaroidJobs";
 import { appsBreakdown, enforceLabel, isProtectedPkg, planIsStale } from "../declaroidPlan";
 import { FDROID_PATH, GITHUB_PATH, GOOGLE_PLAY_PATH, NIXOS_PATH } from "../sourceIcons";
 import "./DeclaroidPanel.css";
@@ -17,7 +24,7 @@ interface AppRow {
   installed: boolean;
   current: number | string | null;
   wanted: number | string | null;
-  step?: "running" | "ok" | "error";
+  step?: "waiting" | "running" | "ok" | "error";
 }
 
 interface ModuleRow {
@@ -55,6 +62,9 @@ const PART_TEXT: Record<Part, { title: string; verb: string; danger: boolean; no
     note: "They are not in the config. Nothing else changes. That cannot be undone.",
   },
 };
+
+/** What the hub's run says about a package; `live` while the run goes on. */
+type JobStep = DeclaroidJobItem & { live: boolean };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Ev = Record<string, any>;
@@ -312,16 +322,17 @@ function Badge({ kind, children }: { kind: string; children: ComponentChildren }
   return <span class={`dp-badge dp-${kind}`}>{children}</span>;
 }
 
-function rowBadge(row: AppRow): JSX.Element {
-  if (row.step === "running") {
+function rowBadge(row: AppRow, step: AppRow["step"]): JSX.Element {
+  if (step === "waiting") return <Badge kind="waiting">waiting</Badge>;
+  if (step === "running") {
     return (
       <Badge kind="running">
         <span class="dp-spin" /> working
       </Badge>
     );
   }
-  if (row.step === "ok") return <Badge kind="install">done</Badge>;
-  if (row.step === "error") return <Badge kind="remove">failed</Badge>;
+  if (step === "ok") return <Badge kind="install">done</Badge>;
+  if (step === "error") return <Badge kind="remove">failed</Badge>;
   switch (row.action) {
     case "install":
       return <Badge kind="install">install</Badge>;
@@ -357,31 +368,37 @@ function AppLine({
   deviceId,
   labels,
   checks,
+  job,
 }: {
   row: AppRow;
   deviceId: string;
   labels: Record<string, string>;
   checks?: Checks;
+  /** What the hub's run says about this package. */
+  job?: JobStep;
 }): JSX.Element {
+  // The step events of the open stream are the freshest; the hub's job covers
+  // what the stream has not reached (waiting) and what a reopened panel missed.
+  const step: AppRow["step"] = row.step ?? (job?.live && job.state !== "ok" ? job.state : undefined);
   const dev = encodeURIComponent(deviceId);
   const pkg = encodeURIComponent(row.package);
   // On the device: its own icon. Not there yet: the hub looks in the APK bundle,
   // then the store; no icon leaves the letter placeholder.
   const iconSrc =
-    row.installed || row.step === "ok"
+    row.installed || step === "ok"
       ? `/api/devices/${dev}/apps/${pkg}/icon.png`
       : `/api/devices/${dev}/declaroid/icon/${pkg}.png?source=${encodeURIComponent(row.source)}`;
-  const muted = (row.action === "keep" || row.action === "kept") && !row.step;
+  const muted = (row.action === "keep" || row.action === "kept") && !step;
   // The config often names no label: the hub's catalog (installed) or the bundle's APK has one.
   const title = row.label !== row.package ? row.label : (labels[row.package] ?? row.label);
   return (
-    <li class={`dp-row${muted ? " dp-muted" : ""}${row.step === "ok" ? " dp-done" : ""}`}>
+    <li class={`dp-row${muted ? " dp-muted" : ""}${step === "ok" ? " dp-done" : ""}`}>
       {checks && (
         <input
           type="checkbox"
           class="dp-pick"
           checked={!checks.off[row.package]}
-          disabled={!!row.step}
+          disabled={!!step}
           aria-label={`Select ${title}`}
           onChange={() => checks.toggle(row.package)}
         />
@@ -393,9 +410,10 @@ function AppLine({
           <span class="dp-pkg">{row.package}</span>
           {row.source && row.source !== "?" && <SourceChip source={row.source} />}
         </div>
+        {step === "error" && <div class="dp-err">{job?.error || "failed, see the log"}</div>}
       </div>
       <div class="dp-ver">{versionText(row)}</div>
-      {rowBadge(row)}
+      {rowBadge(row, step)}
     </li>
   );
 }
@@ -410,6 +428,7 @@ function Section(props: {
   hint?: string;
   /** Per-row checkboxes and the header button that acts on the ticked rows. */
   checks?: Checks;
+  jobItems?: Map<string, JobStep>;
   action?: { label: string; danger: boolean; disabled: boolean; count: number; run: () => void };
 }): JSX.Element | null {
   if (props.rows.length === 0) return null;
@@ -439,7 +458,14 @@ function Section(props: {
       </summary>
       <ul class="dp-list">
         {props.rows.map((r) => (
-          <AppLine key={r.package} row={r} deviceId={props.deviceId} labels={props.labels} checks={props.checks} />
+          <AppLine
+            key={r.package}
+            row={r}
+            deviceId={props.deviceId}
+            labels={props.labels}
+            checks={props.checks}
+            job={props.jobItems?.get(r.package)}
+          />
         ))}
       </ul>
     </details>
@@ -460,6 +486,8 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
   const [textMode, setTextMode] = useState(false);
   const [planned, setPlanned] = useState(false);
   const [off, setOff] = useState<Record<string, boolean>>({});
+  const allJobs = useDeclaroidJobs();
+  const attachedRef = useRef<string | null>(null);
   const [part, setPart] = useState<Part | null>(null);
   const [labels, setLabels] = useState<Record<string, string>>({});
   const [noConfig, setNoConfig] = useState<string | null>(null);
@@ -480,6 +508,14 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
 
   const id = encodeURIComponent(deviceId);
   const busy = phase !== "idle";
+  // The hub's run on this device: its newest one, so a failure keeps its reason.
+  const hubJob: DeclaroidJob | undefined = allJobs
+    .filter((j) => j.device === deviceId)
+    .sort((a, b) => b.started - a.started)[0];
+  const jobItems = useMemo(
+    () => new Map((hubJob?.items ?? []).map((i) => [i.package, { ...i, live: !hubJob!.done }] as const)),
+    [hubJob],
+  );
 
   /** Re-render the log at most every 40 ms, however fast progress lines come in. */
   const bump = () => {
@@ -723,12 +759,33 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
   /** Applies; `removals` are the confirmed packages enforce may uninstall (none: remove nothing). */
   const applyNow = (removals: string[]) => applyBody({ enforce_only: removals });
 
-  /** POSTs an apply (the whole one or one part) and re-plans when it is done. `gone`: rows to drop at once. */
+  /** Starts an apply (the whole one or one part) as a hub job and follows it. `gone`: rows to drop once it worked. */
   const applyBody = async (body: Record<string, unknown>, gone: string[] = []) => {
     setConfirm(null);
     setPart(null);
+    // The packages the run will touch show as waiting until their turn.
+    const asked = [...((body.packages as string[]) ?? []), ...((body.enforce_only as string[]) ?? [])];
+    const expected =
+      asked.length > 0
+        ? asked
+        : Object.values(apps)
+            .filter((r) => ["install", "update", "remove"].includes(r.action))
+            .map((r) => r.package);
+    const res = await submitDeclaroidApply(deviceId, { ...body, expected });
+    const run = res.job ?? res.busy;
+    if (!run) {
+      setError(res.error ?? "declaroid apply failed");
+      return;
+    }
+    await attach(run.id, res.job ? gone : [], res.busy ? `${res.error}; showing it` : undefined);
+  };
+
+  /** Follows a hub job: the stored output first, then the rest. Re-plans when it worked. */
+  const attach = async (jobId: string, gone: string[] = [], note?: string) => {
+    attachedRef.current = jobId;
     const signal = begin("applying");
     clearLog();
+    if (note) appendLog(`INF ${note}`);
     setLogOpen(true);
     setTextMode(false);
     // Rows keep their diff state; steps then update them live.
@@ -737,7 +794,7 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
     );
     let ok = false;
     try {
-      ok = await stream(`/api/devices/${id}/declaroid/apply?json=true`, "POST", signal, body);
+      ok = await stream(`/api/declaroid/jobs/${encodeURIComponent(jobId)}/stream`, "GET", signal);
     } catch (err) {
       if (!signal.aborted) setError(String(err instanceof Error ? err.message : err));
     }
@@ -750,6 +807,15 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
       await refreshPlan(true);
     }
   };
+
+  // A run that is going on the hub (started before this panel opened, or from
+  // another browser) is followed as soon as the panel is free.
+  const liveId = runningJob(deviceId)?.id ?? null;
+  useEffect(() => {
+    if (liveId && phase === "idle" && planned && attachedRef.current !== liveId) {
+      void attach(liveId, [], "a declaroid run is going on this device; following it");
+    }
+  }, [liveId, phase, planned]);
 
   /** Opens the enforce confirmation; a stale plan is re-made first so the list is current. */
   const askEnforce = async () => {
@@ -1032,6 +1098,7 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
                 labels={labels}
                 open
                 checks={checks}
+                jobItems={jobItems}
                 action={{ label: "Install", danger: false, disabled: !canAct, count: partRows.install.length, run: () => void askPart("install") }}
               />
               <Section title="To update" kind="update" rows={groups.update} deviceId={deviceId} labels={labels} open />
@@ -1043,6 +1110,7 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
                 labels={labels}
                 open
                 checks={checks}
+                jobItems={jobItems}
                 action={{ label: "Remove", danger: true, disabled: !canAct, count: partRows.remove.length, run: () => void askPart("remove") }}
               />
               <Section
@@ -1054,6 +1122,7 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online }: Props): JSX.El
                 open
                 hint="removed only with enforce"
                 checks={checks}
+                jobItems={jobItems}
                 action={{ label: "Remove", danger: true, disabled: !canAct, count: partRows.enforce.length, run: () => void askPart("enforce") }}
               />
               <Section

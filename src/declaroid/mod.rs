@@ -11,6 +11,7 @@ use tokio::sync::{OnceCell, mpsc};
 mod cmd;
 mod events;
 pub mod icons;
+pub mod jobs;
 mod split;
 
 pub use cmd::{ApplyArgs, apply_command, diff_command};

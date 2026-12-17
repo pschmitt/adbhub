@@ -808,6 +808,7 @@ mod tests {
         );
         let state = Arc::new(AppState {
             apps: AppCatalog::new(dir.clone(), None),
+            declaroid_jobs: Default::default(),
             staging: crate::apk::stage::Stage::new(dir.join("install-spool")),
             push: crate::push::Push::load(&dir).unwrap(),
             scan: None,

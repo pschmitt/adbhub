@@ -612,18 +612,41 @@ impl HubClient {
         self.print_declaroid_stream(resp).await
     }
 
-    /// Applies the config (or the parts in `req`). Apps not in the config are
-    /// removed only when listed in `req.enforce_only`.
+    /// Starts an apply (or a part of it) as a hub job and follows its output.
+    /// Ctrl-C only stops the watching: the job goes on on the hub. A request
+    /// identical to a running one joins it. Apps not in the config are removed
+    /// only when listed in `req.enforce_only`.
     pub async fn declaroid_apply(&self, device: &str, req: &ApplyRequest) -> Result<()> {
         self.require_http()?;
         let url = format!("{}/api/devices/{device}/declaroid/apply", self.base);
         let resp = self.http.post(&url).json(req).send().await?;
         let status = resp.status();
+        let bytes = resp.bytes().await?;
         if !status.is_success() {
-            let bytes = resp.bytes().await?;
             anyhow::bail!("{}", error_text(&bytes));
         }
+        let job: crate::declaroid::jobs::JobView = serde_json::from_slice(&bytes)?;
+        eprintln!("job {} (it keeps running if you stop watching)", job.id);
+        let url = format!("{}/api/declaroid/jobs/{}/stream", self.base, job.id);
+        let resp = self.http.get(&url).send().await?;
+        anyhow::ensure!(resp.status().is_success(), "GET {url}: {}", resp.status());
         self.print_declaroid_stream(resp).await
+    }
+
+    pub async fn declaroid_jobs(
+        &self,
+        device: Option<&str>,
+    ) -> Result<Vec<crate::declaroid::jobs::JobView>> {
+        self.require_http()?;
+        let url = match device {
+            Some(d) => format!("{}/api/devices/{d}/declaroid/jobs", self.base),
+            None => format!("{}/api/declaroid/jobs", self.base),
+        };
+        let resp = self.http.get(&url).send().await?;
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        anyhow::ensure!(status.is_success(), "{}", error_text(&bytes));
+        Ok(serde_json::from_slice(&bytes)?)
     }
 
     async fn print_declaroid_stream(&self, resp: reqwest::Response) -> Result<()> {
