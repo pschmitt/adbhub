@@ -4,6 +4,7 @@ import "./AppAdmin.css";
 import { portalRoot } from "../portal";
 
 export type AdminAction =
+  | "launch"
   | "force_stop"
   | "clear_cache"
   | "clear_data"
@@ -37,6 +38,7 @@ interface AdminResult {
 }
 
 const TITLES: Record<AdminAction, string> = {
+  launch: "Start on device",
   force_stop: "Force stop",
   clear_cache: "Clear cache",
   clear_data: "Clear data",
@@ -84,6 +86,7 @@ const ICONS: Record<string, string> = {
   open: "M5 3l14 9-14 9V3z",
   info: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 16v-4M12 8h.01",
   pwa: "M12 3v12M7 10l5 5 5-5M5 21h14",
+  launch: "M7 2h10a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1zM11 18h2",
   stop: "M6 6h12v12H6z",
   cache: "M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14",
   data: "M4 7c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 7v10c0 1.7 3.6 3 8 3s8-1.3 8-3V7M9 13l6 4M15 13l-6 4",
@@ -204,6 +207,7 @@ export function AppTileMenu({ app, onAction, onOpen, onInfo, pwaHref, openAtRef 
             <span class="menu-item-icon"><Icon name="pwa" />Install as app / PWA</span>
           </button>
           <div class="menu-sep" />
+          <button class="menu-item" onClick={() => act("launch")}><span class="menu-item-icon"><Icon name="launch" />Start on device</span></button>
           <button class="menu-item" onClick={() => act("force_stop")}><span class="menu-item-icon"><Icon name="stop" />Force stop</span></button>
           <button class="menu-item" onClick={() => act("clear_cache")}><span class="menu-item-icon"><Icon name="cache" />Clear cache</span></button>
           <button class="menu-item danger" onClick={() => act("clear_data")}><span class="menu-item-icon"><Icon name="data" />Clear data…</span></button>
