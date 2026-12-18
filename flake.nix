@@ -87,17 +87,24 @@
                 '';
           }
           // lib.optionalAttrs isX86 {
-            # The committed helper APK must carry the code and manifest built
-            # from helper/ (signatures differ per build and are ignored).
+            # The committed helper APK must carry the code, manifest and
+            # resources (the icon) built from helper/ (signatures differ per
+            # build and are ignored).
             helper-up-to-date =
               pkgs.runCommand "adbhub-helper-up-to-date"
                 {
                   nativeBuildInputs = [ pkgs.unzip ];
                 }
                 ''
-                  for f in classes.dex AndroidManifest.xml; do
-                    if ! cmp -s <(unzip -p ${./helper/adbhub-helper.apk} $f) \
-                                <(unzip -p ${adbhub-helper}/adbhub-helper.apk $f); then
+                  built=${adbhub-helper}/adbhub-helper.apk
+                  committed=${./helper/adbhub-helper.apk}
+                  files() { unzip -Z1 "$1" | grep -v '^META-INF/' | sort; }
+                  if [ "$(files "$committed")" != "$(files "$built")" ]; then
+                    echo "helper/adbhub-helper.apk is stale (its file list): run nix run .#update-helper" >&2
+                    exit 1
+                  fi
+                  for f in $(files "$built"); do
+                    if ! cmp -s <(unzip -p "$committed" "$f") <(unzip -p "$built" "$f"); then
                       echo "helper/adbhub-helper.apk is stale ($f): run nix run .#update-helper" >&2
                       exit 1
                     fi
