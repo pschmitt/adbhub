@@ -750,23 +750,16 @@ a.menu-item {
 }
 
 /* The keys come first; the rest sits below a hairline. */
-.float-nav-panel > .btn:nth-child(3) {
-  margin-bottom: 4px;
-}
-
-.float-nav-panel > .btn:nth-child(4) {
-  margin-top: 4px;
-  position: relative;
-}
-
-.float-nav-panel > .btn:nth-child(4)::before {
-  content: "";
-  position: absolute;
-  top: -5px;
-  left: 10px;
-  right: 10px;
+.float-nav-sep {
+  flex: none;
+  width: 24px;
   height: 1px;
+  margin: 4px 0;
   background: rgba(255, 255, 255, 0.14);
+}
+
+.float-nav-sep:last-child {
+  display: none;
 }
 
 .float-nav-backdrop {
@@ -2681,6 +2674,56 @@ html {
   font-size: 0.72rem;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
+}
+
+/* Remote app pages: the speaker in the floating button and the dock, and
+   the sheet it opens (the chip's popover rows, full width). */
+.nav-speaker {
+  position: relative;
+}
+
+.nav-speaker.devmuted {
+  color: var(--danger) !important;
+}
+
+.audio-sheet {
+  max-width: 360px;
+}
+
+.audio-sheet-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.audio-sheet-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.audio-sheet .audio-pop-row {
+  padding: 10px 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+.audio-sheet .audio-pop-row + .audio-pop-row,
+.audio-sheet-rows .audio-pop-row:first-child {
+  border-top: 1px solid var(--border);
+}
+
+.audio-sheet .audio-slider {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+.audio-sheet-mute {
+  justify-content: space-between;
 }
 
 @keyframes audio-chip-pulse {

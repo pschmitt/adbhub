@@ -1021,6 +1021,10 @@ export function ScrcpyViewer({
   // volume key. `null` until the first answer.
   const [devVol, setDevVol] = useState<DeviceVolume | null>(null);
   const [popOpen, setPopOpen] = useState(false);
+  // Remote-app pages keep the stream clear: the speaker sits in the floating
+  // button (or the dock) and opens this sheet instead of the top-left chip.
+  const audioInNav = standalone;
+  const [audioSheet, setAudioSheet] = useState(false);
   const volumeUrl = `/api/devices/${encodeURIComponent(deviceId)}/volume`;
   const refreshVolume = async () => {
     try {
@@ -1048,12 +1052,19 @@ export function ScrcpyViewer({
   const refreshVolumeRef = useRef(refreshVolume);
   refreshVolumeRef.current = refreshVolume;
   const audioShown = !!audioStatus && audioStatus.state !== "unavailable" && (audioRole === "owner" || audioRole === null);
+  const volumeFast = popOpen || audioSheet;
   useEffect(() => {
     if (!audioShown) return;
     void refreshVolumeRef.current();
-    const timer = window.setInterval(() => void refreshVolumeRef.current(), popOpen ? 2000 : 8000);
+    const timer = window.setInterval(() => void refreshVolumeRef.current(), volumeFast ? 2000 : 8000);
     return () => window.clearInterval(timer);
-  }, [audioShown, popOpen, deviceId]);
+  }, [audioShown, volumeFast, deviceId]);
+  useEffect(() => {
+    if (!audioSheet) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setAudioSheet(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [audioSheet]);
   const deviceSilent = audioShown && devVol !== null && (devVol.muted || devVol.level === 0);
 
   const sendKey = (keycode: number, metastate = 0) => {
@@ -1240,6 +1251,70 @@ export function ScrcpyViewer({
     }
   };
 
+  // The volume controls: this browser's playback, the device's level and
+  // mute. Shown in the chip's popover and in the remote app's audio sheet.
+  const audioRows = (st: AudioStatus) => (
+    <>
+      <div class="audio-pop-row">
+        <span class="audio-pop-title">This browser</span>
+        <input
+          type="range"
+          class="audio-slider"
+          min="0"
+          max="100"
+          step="1"
+          aria-label="Playback volume in this browser"
+          value={Math.round((st.muted ? 0 : (st.volume ?? 1)) * 100)}
+          onInput={(e) => setLocalVolume(Number((e.target as HTMLInputElement).value) / 100)}
+        />
+        <span class="audio-pop-val">{Math.round((st.muted ? 0 : (st.volume ?? 1)) * 100)}%</span>
+      </div>
+      {deviceSilent && devVol && (
+        <div class="audio-pop-row audio-pop-warn" role="alert">
+          <span>{deviceSilentTitle(devVol)}: you hear nothing.</span>
+          {devVol.muted && (
+            <button class="btn" onClick={() => void changeVolume({ muted: false })}>
+              <BtnIcon name="speaker" />
+              Unmute
+            </button>
+          )}
+        </div>
+      )}
+      <div class="audio-pop-row">
+        <span class="audio-pop-title">Device</span>
+        <button class="btn icon-only" title="Device volume down (Alt+↓)" aria-label="Device volume down" onClick={() => sendKey(25)}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /></svg>
+        </button>
+        <button class="btn icon-only" title="Device volume up (Alt+↑)" aria-label="Device volume up" onClick={() => sendKey(24)}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14" /></svg>
+        </button>
+        <button class="btn" title="Mute or unmute the device (Alt+M)" onClick={() => sendKey(164)}>
+          <BtnIcon name={devVol?.muted ? "speaker" : "speakerOff"} />
+          {devVol?.muted ? "Unmute" : "Mute"}
+        </button>
+      </div>
+      {devVol && (
+        <div class="audio-pop-row">
+          <span class="audio-pop-title">Device level</span>
+          <input
+            type="range"
+            class="audio-slider"
+            min="0"
+            max={devVol.max}
+            step="1"
+            aria-label="Device media volume"
+            value={devVol.level}
+            onInput={(e) => setDevVol({ ...devVol, level: Number((e.target as HTMLInputElement).value) })}
+            onChange={(e) => void changeVolume({ level: Number((e.target as HTMLInputElement).value) })}
+          />
+          <span class="audio-pop-val">
+            {devVol.muted ? "muted" : `${devVol.level}/${devVol.max}`}
+          </span>
+        </div>
+      )}
+    </>
+  );
+
   const navKeys = (
     <>
         <button class="btn icon-only" title="Back (Alt+B)" onClick={() => sendKey(4)}>
@@ -1257,10 +1332,103 @@ export function ScrcpyViewer({
     </button>
   );
 
+  // The remote app's speaker: in the floating button and the dock, opens the
+  // audio sheet. Shown whenever the stream has (or could have) sound.
+  const audioTakeable = audioRole === "other" && audioStatus?.state !== "unavailable";
+  const audioTurnable = audioRole === "off" && audio && !audioBlockedByLite && !audioUnsupported() && audioStatus?.state !== "unavailable";
+  const speakerSilent =
+    !audioStatus || audioStatus.state === "unavailable" || audioStatus.muted || deviceSilent || audioRole === "other" || audioRole === "off";
+  const speakerKey = audioInNav && (audioStatus || audioTakeable || audioTurnable) && (
+    <button
+      class={`btn icon-only nav-speaker${deviceSilent ? " devmuted" : ""}`}
+      title={
+        audioTakeable
+          ? "Audio plays in another window"
+          : audioTurnable
+            ? "This stream runs without audio"
+            : audioStatus
+              ? deviceSilent
+                ? deviceSilentTitle(devVol)
+                : audioChipTitle(audioStatus, liteMuted)
+              : "Audio"
+      }
+      aria-label="Audio"
+      aria-haspopup="dialog"
+      onClick={() => setAudioSheet(true)}
+    >
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M11 5 6 9H2v6h4l5 4z" />
+        {speakerSilent ? <path d="M22 9l-6 6 M16 9l6 6" /> : <path d="M15.5 8.5a5 5 0 0 1 0 7 M19 5a10 10 0 0 1 0 14" />}
+      </svg>
+      {deviceSilent && <span class="audio-badge" aria-hidden="true" />}
+    </button>
+  );
+  const toggleLocalMute = () => {
+    const player = audioRef.current;
+    if (!player) return;
+    if (audioStatus?.state === "blocked") {
+      void player.resume();
+      return;
+    }
+    player.setMuted(!player.isMuted());
+    setLiteMuted(false);
+  };
+  const audioSheetEl =
+    audioSheet &&
+    createPortal(
+      <div class="modal-backdrop audio-sheet-backdrop" onPointerDown={(e) => e.target === e.currentTarget && setAudioSheet(false)}>
+        <div class="modal-card audio-sheet" role="dialog" aria-modal="true" aria-label="Audio">
+          <div class="modal-header">
+            <h2>Audio</h2>
+            <button class="btn icon-only" title="Close (Esc)" aria-label="Close" onClick={() => setAudioSheet(false)}>
+              <BtnIcon name="x" />
+            </button>
+          </div>
+          {audioTakeable && (
+            <div class="audio-sheet-note">
+              <span>Audio plays in another window.</span>
+              <button class="btn primary" onClick={takeAudio}>
+                <BtnIcon name="speaker" />
+                Play it here
+              </button>
+            </div>
+          )}
+          {audioTurnable && (
+            <div class="audio-sheet-note">
+              <span>This stream runs without audio.</span>
+              <button class="btn primary" onClick={() => { setAudioSheet(false); turnOnAudio(); }}>
+                <BtnIcon name="speaker" />
+                Turn on audio
+              </button>
+            </div>
+          )}
+          {audioStatus?.state === "unavailable" && (
+            <div class="audio-sheet-note">
+              <span>Audio unavailable: {audioStatus.reason ?? "unknown reason"}</span>
+            </div>
+          )}
+          {audioStatus && audioStatus.state !== "unavailable" && (audioRole === "owner" || audioRole === null) && (
+            <>
+              <div class="audio-pop-row audio-sheet-mute">
+                <span class="audio-pop-title">This browser</span>
+                <button class="btn" onClick={toggleLocalMute}>
+                  <BtnIcon name={audioStatus.state === "blocked" ? "play" : audioStatus.muted ? "speaker" : "speakerOff"} />
+                  {audioStatus.state === "blocked" ? "Start audio" : audioStatus.muted ? "Unmute" : "Mute"}
+                </button>
+              </div>
+              <div class="audio-sheet-rows">{audioRows(audioStatus)}</div>
+            </>
+          )}
+        </div>
+      </div>,
+      portalRoot(),
+    );
+
   // Stream settings: a remote app's page has no overflow menu, so the floating
   // button and the dock carry the gear. Everything else lives in the dialog.
   const quickSettings = (
     <>
+      {speakerKey}
       {onOpenSettings && (
         <button class="btn icon-only" title="Stream settings" aria-label="Stream settings" onClick={onOpenSettings}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>
@@ -1458,7 +1626,7 @@ export function ScrcpyViewer({
           {viewers} viewers
         </span>
       )}
-      {audioRole === "other" && audioStatus?.state !== "unavailable" && (
+      {!audioInNav && audioRole === "other" && audioStatus?.state !== "unavailable" && (
         <button
           class="audio-chip take"
           title="Audio is playing in another window. Click to play it here instead."
@@ -1472,7 +1640,7 @@ export function ScrcpyViewer({
           <span>Take over audio</span>
         </button>
       )}
-      {audioRole === "off" && audio && !audioBlockedByLite && !audioUnsupported() && audioStatus?.state !== "unavailable" && (
+      {!audioInNav && audioRole === "off" && audio && !audioBlockedByLite && !audioUnsupported() && audioStatus?.state !== "unavailable" && (
         <button
           class="audio-chip take"
           title="This stream runs without audio. Click to restart it with audio."
@@ -1486,7 +1654,7 @@ export function ScrcpyViewer({
           <span>Turn on audio</span>
         </button>
       )}
-      {audioStatus && (audioStatus.state === "unavailable" || audioRole === "owner" || audioRole === null) && (
+      {!audioInNav && audioStatus && (audioStatus.state === "unavailable" || audioRole === "owner" || audioRole === null) && (
         <div
           class="audio-wrap"
           onMouseEnter={() => setPopOpen(true)}
@@ -1528,68 +1696,13 @@ export function ScrcpyViewer({
           </button>
           {audioStatus.state !== "unavailable" && (
             <div class="audio-pop" role="group" aria-label="Volume">
-              <div class="audio-pop-row">
-                <span class="audio-pop-title">This browser</span>
-                <input
-                  type="range"
-                  class="audio-slider"
-                  min="0"
-                  max="100"
-                  step="1"
-                  aria-label="Playback volume in this browser"
-                  value={Math.round((audioStatus.muted ? 0 : (audioStatus.volume ?? 1)) * 100)}
-                  onInput={(e) => setLocalVolume(Number((e.target as HTMLInputElement).value) / 100)}
-                />
-                <span class="audio-pop-val">{Math.round((audioStatus.muted ? 0 : (audioStatus.volume ?? 1)) * 100)}%</span>
-              </div>
-              {deviceSilent && devVol && (
-                <div class="audio-pop-row audio-pop-warn" role="alert">
-                  <span>{deviceSilentTitle(devVol)}: you hear nothing.</span>
-                  {devVol.muted && (
-                    <button class="btn" onClick={() => void changeVolume({ muted: false })}>
-                      <BtnIcon name="speaker" />
-                      Unmute
-                    </button>
-                  )}
-                </div>
-              )}
-              <div class="audio-pop-row">
-                <span class="audio-pop-title">Device</span>
-                <button class="btn icon-only" title="Device volume down (Alt+↓)" aria-label="Device volume down" onClick={() => sendKey(25)}>
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /></svg>
-                </button>
-                <button class="btn icon-only" title="Device volume up (Alt+↑)" aria-label="Device volume up" onClick={() => sendKey(24)}>
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14" /></svg>
-                </button>
-                <button class="btn" title="Mute or unmute the device (Alt+M)" onClick={() => sendKey(164)}>
-                  <BtnIcon name={devVol?.muted ? "speaker" : "speakerOff"} />
-                  {devVol?.muted ? "Unmute" : "Mute"}
-                </button>
-              </div>
-              {devVol && (
-                <div class="audio-pop-row">
-                  <span class="audio-pop-title">Device level</span>
-                  <input
-                    type="range"
-                    class="audio-slider"
-                    min="0"
-                    max={devVol.max}
-                    step="1"
-                    aria-label="Device media volume"
-                    value={devVol.level}
-                    onInput={(e) => setDevVol({ ...devVol, level: Number((e.target as HTMLInputElement).value) })}
-                    onChange={(e) => void changeVolume({ level: Number((e.target as HTMLInputElement).value) })}
-                  />
-                  <span class="audio-pop-val">
-                    {devVol.muted ? "muted" : `${devVol.level}/${devVol.max}`}
-                  </span>
-                </div>
-              )}
+              {audioRows(audioStatus)}
             </div>
           )}
         </div>
       )}
       </div>
+      {audioSheetEl}
       {showTouches && <div class="touch-layer" ref={touchLayerRef} aria-hidden="true" />}
       {statsForNerds && (
         <StatsForNerds
@@ -1689,6 +1802,7 @@ export function ScrcpyViewer({
       {floating && (
         <FloatingNav posKey={standalone ? undefined : "adbhub.floatPos.screen"}>
           {navKeys}
+          <span class="float-nav-sep" aria-hidden="true" />
           {!standalone && fullscreenKey}
           {quickSettings}
         </FloatingNav>
