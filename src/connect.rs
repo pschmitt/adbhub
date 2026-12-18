@@ -510,6 +510,22 @@ impl Session {
         }
     }
 
+    /// Makes `target`'s media volume follow `source`'s until the future is
+    /// dropped or the source stops reporting (see [`crate::volume::follow`]).
+    pub async fn follow_volume(
+        &self,
+        target: &str,
+        source: &str,
+        on_set: impl FnMut(crate::volume::Volume),
+    ) -> Result<()> {
+        let target_serial = self.connect(target).await?;
+        let source_serial = self.connect(source).await?;
+        if target_serial == source_serial {
+            bail!("a device cannot follow its own volume");
+        }
+        crate::volume::follow(&self.adb, &source_serial, &self.adb, &target_serial, on_set).await
+    }
+
     /// `adb -s <serial> shell [cmd...]`, replacing this process.
     pub async fn shell(&self, name: &str, cmd: &[String]) -> Result<std::convert::Infallible> {
         use std::os::unix::process::CommandExt;

@@ -46,6 +46,12 @@ Hover or focus the speaker for the **volume popover**, with two separate rows:
   (and what is captured when the device mixes volume into the stream), not the
   browser's volume.
 
+On a remote app's own page (an installed app) the speaker is not over the
+stream: it is a key in the floating button (and the bar), showing the same
+states, and opens an **Audio** sheet with this browser's mute and the rows
+above, plus *Play it here* or *Turn on audio* when audio plays elsewhere or
+the stream runs without it.
+
 Further states of the speaker:
 
 - a **red muted speaker with a dot**, "Device is muted" (or "Device volume is 0"):
@@ -58,6 +64,29 @@ Further states of the speaker:
   audio remembered as on). Click the button, or the picture, once.
 - a crossed speaker, "Audio unavailable: ...", with the reason (also shown as a
   notice): the video keeps working.
+
+## Volume keys of the phone in your hand
+
+A page cannot read or set Android's volume, and Chrome keeps the hardware volume
+keys to itself. When the phone you watch on is one of the hub's devices, the
+hub can: the streamed device's media volume then **follows** the phone's, as a
+share of each range (7 of 15 on the phone is 12 of 25 on the device), set at once
+and after every change. One way only: changing the device does not touch the
+phone.
+
+- **Web**: *Stream settings → Sound & haptics → Volume keys of this phone*:
+  pick the device this browser runs on (remembered per browser, `localStorage`
+  `adbhub.volumeSource`). While a stream is open the page holds a lease on
+  `POST /api/devices/<id>/volume/follow` (`{"source": "<phone>"}`, renewed
+  every 20 s, it ends 60 s after the last renewal or on `DELETE`).
+- **CLI**: `adbhub volume <device> --follow <phone>` until Ctrl+C, printing each
+  level it sets.
+- **TUI**: `V` in a device's menu makes it the volume source, `f` on another
+  device starts or stops its follow.
+
+The phone's level is watched by a shell loop on the phone (`cmd media_session
+volume --get` every 0.3 s, printing only changes), so a change costs no adb
+round trip; a held key applies its newest level only.
 
 ## Device volume and mute
 

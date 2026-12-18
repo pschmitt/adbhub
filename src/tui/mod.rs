@@ -17,7 +17,7 @@ mod screen;
 mod shell;
 mod view;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -315,6 +315,13 @@ struct App {
     want_shot: bool,
     /// Holds a bare Esc back in the Screen and Shell panes, for Esc Esc.
     escape: keys::EscapeGate,
+    /// The device whose media volume others follow (`V` in the menu).
+    volume_source: Option<String>,
+    /// Devices whose volume follows `volume_source`, by device name.
+    follows: HashMap<String, tokio::task::JoinHandle<()>>,
+    /// What the follows report (a change, why one stopped).
+    follow_tx: mpsc::UnboundedSender<(String, Level, String)>,
+    follow_rx: mpsc::UnboundedReceiver<(String, Level, String)>,
 }
 
 impl App {
@@ -583,6 +590,69 @@ impl App {
                             .notify(Level::Ok, format!("{}: {label}{now}", key.help));
                     }
                     Err(err) => self.m.notify(Level::Err, format!("{err:#}")),
+                }
+            }
+            Action::SetVolumeSource => {
+                self.volume_source = Some(name.clone());
+                self.m.notify(
+                    Level::Ok,
+                    format!("{label} is the volume source: f on another device follows it"),
+                );
+            }
+            Action::FollowVolume => {
+                if let Some(task) = self.follows.remove(&name) {
+                    task.abort();
+                    self.m
+                        .notify(Level::Ok, format!("{label}: volume no longer follows"));
+                } else if let Some(source) = self.volume_source.clone().filter(|s| *s != name) {
+                    let (client, tools, tx) = (
+                        self.client.clone(),
+                        self.tools.clone(),
+                        self.follow_tx.clone(),
+                    );
+                    let (target, who) = (name.clone(), label.to_string());
+                    let task = tokio::spawn(async move {
+                        let result = async {
+                            let session = Session::new(client, tools, true).await?;
+                            let tx2 = tx.clone();
+                            let (t, w) = (target.clone(), who.clone());
+                            session
+                                .follow_volume(&target, &source, move |v| {
+                                    let _ = tx2.send((
+                                        t.clone(),
+                                        Level::Info,
+                                        format!(
+                                            "{w}: volume {}/{} ({}%)",
+                                            v.level,
+                                            v.max,
+                                            v.percent()
+                                        ),
+                                    ));
+                                })
+                                .await
+                        }
+                        .await;
+                        if let Err(err) = result {
+                            let _ = tx.send((
+                                target,
+                                Level::Err,
+                                format!("{who}: volume follow stopped: {err:#}"),
+                            ));
+                        }
+                    });
+                    self.follows.insert(name.clone(), task);
+                    self.m.notify(
+                        Level::Ok,
+                        format!(
+                            "{label}: volume follows {}",
+                            self.volume_source.as_deref().unwrap_or("")
+                        ),
+                    );
+                } else {
+                    self.m.notify(
+                        Level::Err,
+                        "pick another device as the volume source first (V in its menu)",
+                    );
                 }
             }
             Action::ShowVolume => {
@@ -948,6 +1018,17 @@ impl App {
         let due = v.take_due(Instant::now(), force);
         if !due.is_empty() {
             self.send_dismissals(due);
+            self.dirty = true;
+        }
+    }
+
+    /// What the volume follows reported since the last pass.
+    fn poll_follows(&mut self) {
+        while let Ok((name, level, text)) = self.follow_rx.try_recv() {
+            if level == Level::Err {
+                self.follows.remove(&name);
+            }
+            self.m.notify(level, text);
             self.dirty = true;
         }
     }
@@ -1579,7 +1660,12 @@ pub async fn run_tui(
     let (notif_tx, notif_rx) = mpsc::unbounded_channel();
     let (apps_tx, apps_rx) = mpsc::unbounded_channel();
     let (shot_tx, shot_rx) = mpsc::unbounded_channel();
+    let (follow_tx, follow_rx) = mpsc::unbounded_channel();
     let mut app = App {
+        volume_source: None,
+        follows: HashMap::new(),
+        follow_tx,
+        follow_rx,
         apps_tx,
         apps_rx,
         apps_upload: None,
@@ -1658,6 +1744,7 @@ impl App {
             self.poll_scan();
             self.poll_notifs();
             self.poll_apps();
+            self.poll_follows();
             if self.dirty {
                 self.draw(terminal)?;
             }

@@ -875,6 +875,7 @@ function RemoteAppViewer({ device, pkg }: { device: string; pkg: string }) {
         audio={prefs.audioOn}
         audioInLite={prefs.audioInLite}
         vibration={prefs.vibrationOn}
+        volumeSource={prefs.volumeSource}
         actionsRef={viewerActionsRef}
         onSize={setStreamSize}
         onOpenSettings={() => setShowSettings(true)}
@@ -1153,7 +1154,7 @@ export function App() {
     displayPreset, setDisplayPreset, screenVirtual, setScreenVirtual, orientation, setOrientation,
     stayAwake, toggleStayAwake, autoUnlock, toggleAutoUnlock, autoResizeFs, toggleAutoResizeFs,
     showTouches, toggleShowTouches, statsForNerds, toggleStatsForNerds, audioOn, setAudio, toggleAudio,
-    vibrationProblem, vibrationOn, toggleVibration, audioInLite, volumeTick,
+    vibrationProblem, vibrationOn, toggleVibration, audioInLite, volumeTick, volumeSource,
   } = prefs;
   const [showSettings, setShowSettings] = useState(false);
   const navStyle = useNavStyle();
@@ -2180,6 +2181,7 @@ export function App() {
                   audio={audioOn}
                   audioInLite={audioInLite}
                   vibration={vibrationOn}
+                  volumeSource={volumeSource}
                   onAudioRole={setAudioRole}
                   statsForNerds={statsForNerds}
                   transport={selected.transport}
@@ -2206,6 +2208,7 @@ export function App() {
                   audio={audioOn}
                   audioInLite={audioInLite}
                   vibration={vibrationOn}
+                  volumeSource={volumeSource}
                   onAudioRole={setAudioRole}
                   statsForNerds={statsForNerds}
                   transport={selected.transport}

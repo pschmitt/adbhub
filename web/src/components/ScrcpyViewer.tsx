@@ -11,6 +11,7 @@ import { FloatingNav, useNavStyle } from "./FloatingNav";
 import { loadStatsForNerds, StatsForNerds } from "./StatsForNerds";
 import { portalRoot } from "../portal";
 import { BtnIcon } from "../icons";
+import { useVolumeFollow } from "../volumeFollow";
 
 /** What the stream is asked for (the "Stats for nerds" overlay shows both); lite mode asks for less. */
 const REQUESTED_FPS = 60;
@@ -99,6 +100,8 @@ interface Props {
   audio?: boolean;
   /** Forward the device's vibrations to this browser (no restart; needs a Vibration API). */
   vibration?: boolean;
+  /** The hub device this browser runs on: while streaming, the device's volume follows it. */
+  volumeSource?: string | null;
   /**
    * Request audio even while lite mode is on (this session only). Without it
    * lite mode never asks the device for audio, whatever `audio` says.
@@ -200,6 +203,7 @@ export function ScrcpyViewer({
   onAudioRole,
   audio = false,
   vibration = false,
+  volumeSource = null,
   audioInLite = false,
   tv = false,
 }: Props) {
@@ -1075,6 +1079,9 @@ export function ScrcpyViewer({
       window.setTimeout(() => void refreshVolumeRef.current(), 350);
     }
   };
+  // The phone this browser runs on drives the device's volume while it streams.
+  useVolumeFollow(deviceId, volumeSource, gate === "ok" && !status);
+
   // Android's native Back in an installed app goes to the device, not out of the PWA.
   const [backToDevice] = useBackToDevice();
   // Once the app is gone the interception is released, so the next Back

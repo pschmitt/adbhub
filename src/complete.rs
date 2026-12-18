@@ -879,6 +879,8 @@ mod tests {
         assert_eq!(icons, ["never"]);
         let flags = complete(&["adbhub", "shell", "--"]);
         assert!(flags.iter().any(|s| s == "--yes"), "{flags:?}");
+        let flags = complete(&["adbhub", "volume", "dev", "--"]);
+        assert!(flags.iter().any(|s| s == "--follow"), "{flags:?}");
     }
 
     #[test]
