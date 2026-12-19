@@ -2722,8 +2722,47 @@ html {
   min-width: 0;
 }
 
-.audio-sheet-mute {
-  justify-content: space-between;
+/* The mute toggle that leads each volume row: the speaker is the button. */
+.audio-mute {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  transition: background 0.12s ease, transform 0.08s ease;
+}
+
+.audio-mute:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+.audio-mute:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.audio-mute.off {
+  color: var(--muted);
+}
+
+.audio-mute.danger {
+  color: var(--danger);
+}
+
+.audio-mute:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .audio-mute {
+    transition: none;
+  }
 }
 
 @keyframes audio-chip-pulse {

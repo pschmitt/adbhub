@@ -33,24 +33,32 @@ is a few bytes.
 While audio is on, a speaker button in the top-left corner of the stream mutes
 and unmutes (muting only silences the page; the stream keeps running). It shows:
 
-Hover or focus the speaker for the **volume popover**, with two separate rows:
+Hover or focus the speaker for the **volume popover**: one row per volume, each
+a mute toggle (the speaker icon), a slider and the value.
 
-- **This browser**: a slider for the playback volume of this page (a Web Audio
-  `GainNode` on the decoded sound; the device is not touched). It is remembered per
-  device (`localStorage`, `adbhub.volume.<device>`, full volume by default). The
-  mouse wheel over the speaker changes it in 5 % steps, and so does
+- **This browser**: the playback volume of this page (a Web Audio `GainNode` on
+  the decoded sound; the device is not touched). It is remembered per device
+  (`localStorage`, `adbhub.volume.<device>`, full volume by default). The mouse
+  wheel over the speaker changes it in 5 % steps, and so does
   `Shift+Alt+↑` / `Shift+Alt+↓` while the stream has focus. Raising it unmutes.
-- **Device**: `−`, `+` and **Mute** press the device's volume keys (`KEYCODE_VOLUME_DOWN`,
-  `_UP`, `_MUTE`), also `Alt+↓`, `Alt+↑` and `Alt+M` in the stream, see
-  [Device actions](device-actions.md). They change what the phone's speaker does
-  (and what is captured when the device mixes volume into the stream), not the
-  browser's volume.
+- **Device**: the device's media level and mute. It changes what the phone's
+  speaker does (and what is captured when the device mixes volume into the
+  stream), not the browser's volume. `Alt+↓`, `Alt+↑` and `Alt+M` in the stream
+  press the device's volume keys, see [Device actions](device-actions.md).
+
+When the device is muted or at 0 the device's speaker turns red and a line below
+says you hear nothing; its toggle unmutes.
+
+On a remote app's own page (an installed app) the speaker is not over the
+stream: it is a key in the floating button (and the bar), showing the same
+states, and opens an **Audio** sheet with the same rows, plus *Play it here* or
+*Turn on audio* when audio plays elsewhere or the stream runs without it.
 
 Further states of the speaker:
 
 - a **red muted speaker with a dot**, "Device is muted" (or "Device volume is 0"):
   the device's media stream is silent, so the browser gets silence too. The popover
-  says so above the Device row and offers **Unmute**. See
+  says so below the Device row, whose speaker unmutes. See
   [Device volume and mute](#device-volume-and-mute).
 
 - a pulsing speaker, "Click to start the audio": the browser keeps the audio
