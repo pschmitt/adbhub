@@ -18,7 +18,10 @@ The **timing**, plus for long vibrations **what plays**:
   watcher has read the vibrator service's state (usage, calling package,
   strongest amplitude). It is then sent as on and off, unless it is dropped:
   usage `HARDWARE_FEEDBACK` (the system's own feedback for hardware events,
-  for example when a key wakes the device) and waveforms whose strongest step
+  for example when a key wakes the device), SystemUI's long touch haptics
+  (usage `TOUCH` from `com.android.systemui`: the volume panel ramps its slider
+  haptics after a volume or mute key, a burst of effects that supersede each
+  other and buzzed the browser for seconds) and waveforms whose strongest step
   is below 0.2 are not app content and not forwarded. When the state cannot be
   read, the vibration is forwarded.
 

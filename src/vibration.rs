@@ -45,10 +45,16 @@ const MIN_PEAK: f32 = 0.2;
 impl Info {
     /// Whether the vibration is worth forwarding. The system's own haptics
     /// for hardware events (`HARDWARE_FEEDBACK`: SystemUI's feedback when a
-    /// key wakes the device, fingerprint, ...) are not app content, and a
-    /// waveform that never gets strong is inaudible on the device already.
+    /// key wakes the device, fingerprint, ...) are not app content, nor are
+    /// SystemUI's long touch haptics: the volume panel ramps its slider
+    /// haptics after a volume or mute key, a burst of effects that supersede
+    /// each other (forwarded, it buzzed the browser for seconds). A waveform
+    /// that never gets strong is inaudible on the device already.
     pub fn worth_forwarding(&self) -> bool {
+        let system_ui_touch = self.usage.as_deref() == Some("TOUCH")
+            && self.package.as_deref() == Some("com.android.systemui");
         self.usage.as_deref() != Some("HARDWARE_FEEDBACK")
+            && !system_ui_touch
             && self.peak.is_none_or(|p| p >= MIN_PEAK)
     }
 }
@@ -553,6 +559,30 @@ mod tests {
             assert_eq!(p.feed(&st(true, 400)), None);
             assert_eq!(p.feed(&st(false, 410)), Some(Event::Pulse { ms: 10 }));
         }
+    }
+
+    #[test]
+    fn system_ui_touch_haptics_are_dropped_app_touch_is_not() {
+        let ui = |package: &str| Info {
+            usage: Some("TOUCH".into()),
+            package: Some(package.into()),
+            peak: Some(1.0),
+        };
+        assert!(!ui("com.android.systemui").worth_forwarding());
+        assert!(ui("de.app").worth_forwarding());
+        let mut p = Pairer::default();
+        p.feed(&st(true, 100));
+        p.feed(&Line::Long { mono_ms: 100 });
+        let i = Line::Info {
+            mono_ms: 100,
+            info: ui("com.android.systemui"),
+        };
+        assert_eq!(p.feed(&i), None);
+        assert_eq!(
+            p.feed(&st(false, 360)),
+            None,
+            "the volume panel's ramp is no event"
+        );
     }
 
     #[test]
