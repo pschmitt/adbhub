@@ -19,7 +19,6 @@ import { loadAudio, loadVolume, saveAudio } from "./audio";
 import { loadVibration, saveVibration, vibrationUnsupported } from "./vibration";
 import { toast } from "./toast";
 import { backClosesPage, useBackToDevice } from "./backGesture";
-import { loadVolumeSource, saveVolumeSource, useDeviceChoices } from "./volumeFollow";
 
 /**
  * The stream preferences the "Stream settings" dialog edits, kept in one hook
@@ -113,16 +112,7 @@ export function useStreamPrefs(
   const [audioInLite, setAudioInLite] = useState(false);
   const [volumeTick, setVolumeTick] = useState(0);
   const [backToDevice, setBackToDevice] = useBackToDevice();
-  // The hub device this browser runs on: its volume drives the streamed one.
-  const [volumeSource, setVolumeSourceState] = useState(loadVolumeSource);
-  const setVolumeSource = (id: string | null) => {
-    saveVolumeSource(id);
-    setVolumeSourceState(id);
-    toast(id ? "This phone's volume now drives the streamed device" : "Volume follow off", "ok", "screen");
-  };
-  const deviceChoices = useDeviceChoices();
   return {
-    volumeSource, setVolumeSource, deviceChoices,
     backToDevice, setBackToDevice,
     displayPreset, setDisplayPreset, screenVirtual, setScreenVirtual,
     orientation, setOrientation, stayAwake, toggleStayAwake,
@@ -160,7 +150,6 @@ export function buildStreamSettings(ctx: StreamSettingsContext): Setting[] {
     stayAwake, toggleStayAwake, autoResizeFs, toggleAutoResizeFs, showTouches, toggleShowTouches,
     statsForNerds, toggleStatsForNerds, audioOn, setAudio, vibrationProblem, vibrationOn, toggleVibration,
     audioInLite, setAudioInLite, setVolumeTick, backToDevice, setBackToDevice,
-    volumeSource, setVolumeSource, deviceChoices,
   } = prefs;
   const out: Setting[] = [];
   const viewing = Boolean(dev?.online && (tab === "screen" || activeRemoteApp));
@@ -313,22 +302,6 @@ export function buildStreamSettings(ctx: StreamSettingsContext): Setting[] {
         },
       });
     }
-    out.push({
-      id: "volumeSource",
-      group: "sound",
-      icon: icon("phone"),
-      title: "Volume keys of this phone",
-      hint: "If this browser runs on one of the hub's devices, pick it: the streamed device then follows its media volume, so its volume keys drive the stream. This browser only.",
-      control: {
-        kind: "select",
-        value: volumeSource ?? "",
-        options: [
-          { id: "", label: "Off" },
-          ...deviceChoices.filter((d) => d.id !== dev.id).map((d) => ({ id: d.id, label: d.label })),
-        ],
-        set: (v) => setVolumeSource(v || null),
-      },
-    });
     out.push({
       id: "awake",
       group: "device",

@@ -817,7 +817,6 @@ mod tests {
             keep_awake: crate::keepawake::KeepAwake::load(&dir),
             unmute: crate::unmute::Unmute::load(&dir),
             hidden: crate::hidden::HiddenStore::in_memory(),
-            volume_follows: Default::default(),
             registry,
             config: cfg,
         });

@@ -85,96 +85,6 @@ pub async fn set_muted(adb: &AdbClient, serial: &str, muted: bool) -> Result<Vol
     get(adb, serial).await.context("reading the volume back")
 }
 
-// ---- Following another device's volume -------------------------------------------------
-
-/// Prints the media level and range (`volume is N in range [0..M]`) once and
-/// then whenever it changes: a loop on the device, so a change costs no adb
-/// round trip (`cmd` asks the running media service, it starts no VM).
-const WATCH_CMD: &str = "p=; while :; do \
-    v=$(cmd media_session volume --stream 3 --get 2>&1 | grep 'volume is'); \
-    if [ \"$v\" != \"$p\" ]; then echo \"$v\"; p=$v; fi; sleep 0.3; done";
-
-/// The level and range of a `volume is N in range [0..M]` line.
-pub fn parse_level(line: &str) -> Option<(u32, u32)> {
-    let v = parse(line)?;
-    Some((v.level, v.max))
-}
-
-/// The level on a `target_max` range that matches `level` of `max`.
-pub fn scale(level: u32, max: u32, target_max: u32) -> u32 {
-    (level * target_max + max / 2)
-        .checked_div(max)
-        .unwrap_or(0)
-        .min(target_max)
-}
-
-/// Makes `target`'s media volume follow `source`'s: the source's level, as a
-/// share of its range, is set on the target at once and after every change
-/// (the volume keys of the phone in your hand drive the device you stream).
-/// Calls `on_set` with the target's volume after each change. Runs until the
-/// source's watch ends (an error) or the future is dropped.
-pub async fn follow(
-    source_adb: &AdbClient,
-    source: &str,
-    target_adb: &AdbClient,
-    target: &str,
-    mut on_set: impl FnMut(Volume),
-) -> Result<()> {
-    use tokio::io::AsyncReadExt;
-    let target_max = get(target_adb, target)
-        .await
-        .context("reading the target's volume")?
-        .max;
-    let mut watch = source_adb
-        .open_device_service(source, &format!("shell:{WATCH_CMD}"))
-        .await
-        .context("watching the source's volume")?;
-    let mut buf = vec![0u8; 1024];
-    let mut line: Vec<u8> = Vec::new();
-    let mut last: Option<u32> = None;
-    loop {
-        let n = match watch.read(&mut buf).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
-        };
-        // Only the newest level of a burst (a held volume key) is applied.
-        let mut newest = None;
-        for &b in &buf[..n] {
-            if b != b'\n' {
-                if line.len() < 256 {
-                    line.push(b);
-                }
-                continue;
-            }
-            if let Some(lm) = parse_level(&String::from_utf8_lossy(&line)) {
-                newest = Some(lm);
-            }
-            line.clear();
-        }
-        let Some((level, max)) = newest else { continue };
-        let want = scale(level, max, target_max);
-        if last == Some(want) {
-            continue;
-        }
-        let out = target_adb
-            .shell(
-                target,
-                &format!("cmd media_session volume --stream 3 --set {want} 2>&1"),
-            )
-            .await?;
-        if out.contains("Exception") {
-            return Err(anyhow!("setting the volume failed: {}", out.trim()));
-        }
-        last = Some(want);
-        on_set(Volume {
-            level: want,
-            max: target_max,
-            muted: false,
-        });
-    }
-    Err(anyhow!("the source device stopped reporting its volume"))
-}
-
 /// What `adbhub volume` does to the volume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
@@ -280,20 +190,6 @@ mod tests {
         assert_eq!(c("unmute"), Ok(Change::Unmute));
         assert!(c("150%").is_err());
         assert!(c("loud").is_err());
-    }
-
-    #[test]
-    fn scales_between_ranges() {
-        assert_eq!(scale(7, 15, 25), 12);
-        assert_eq!(scale(15, 15, 25), 25);
-        assert_eq!(scale(0, 15, 25), 0);
-        assert_eq!(scale(25, 25, 15), 15);
-        assert_eq!(scale(3, 0, 15), 0);
-        assert_eq!(
-            parse_level("[V] volume is 4 in range [0..15]"),
-            Some((4, 15))
-        );
-        assert_eq!(parse_level("[V] will control stream=3"), None);
     }
 
     #[test]

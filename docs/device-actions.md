@@ -10,7 +10,6 @@ The same device actions are reachable from the web UI, the TUI and the CLI.
 | Select (TV) | Select | `o` | `select` |
 | Power button | Power button | `p` | `power` |
 | Volume up, down, mute | Volume up/down, Mute / unmute | `+`, `-`, `m` | `volume-up`, `volume-down`, `mute` |
-| Volume follows another device | Stream settings: Volume keys of this phone | `V` (source), `f` (follow) | `adbhub volume DEVICE --follow PHONE` |
 | Unlock (needs a configured PIN) | Unlock | `u` | web and TUI only (needs the hub) |
 | Screenshot | Screenshot | `P` | `adbhub screenshot` |
 | Screen, Shell, Logcat | Open screen, Shell, Logcat | `e`, `s`, `l` | `scrcpy`, `shell`, `logcat` |

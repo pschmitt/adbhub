@@ -267,10 +267,6 @@ enum Commands {
         /// N (a level), N%, +N / -N (steps), mute or unmute; none: show it.
         #[arg(allow_hyphen_values = true, add = ArgValueCompleter::new(complete::volume))]
         change: Option<volume::Change>,
-        /// Keep the volume in step with this device's (as a share of each
-        /// range) until interrupted: the phone in your hand drives it.
-        #[arg(long, value_name = "SOURCE", conflicts_with = "change", add = ArgValueCompleter::new(complete::device))]
-        follow: Option<String>,
         /// Answer confirmation questions (`confirm.connect`) with yes.
         #[arg(short, long)]
         yes: bool,
@@ -1068,24 +1064,12 @@ async fn run() -> Result<()> {
         Commands::Volume {
             device,
             change,
-            follow,
             yes,
         } => {
             let session =
                 connect::Session::new(HubClient::new(&url, &cli.token_file), tools.clone(), yes)
                     .await?;
             let id = pick(&session.client, Some(device), cli.strict, &tools).await?;
-            if let Some(source) = follow {
-                let source = pick(&session.client, Some(source), cli.strict, &tools).await?;
-                eprintln!("{id} follows the volume of {source} (Ctrl+C stops)");
-                let run = session.follow_volume(&id, &source, |v| {
-                    println!("{}/{} ({}%)", v.level, v.max, v.percent());
-                });
-                return tokio::select! {
-                    r = run => r,
-                    _ = tokio::signal::ctrl_c() => Ok(()),
-                };
-            }
             let v = session.volume(&id, change).await?;
             let state = if v.muted { ", muted" } else { "" };
             println!("{}/{} ({}%){state}", v.level, v.max, v.percent());
@@ -1927,7 +1911,6 @@ async fn run_server(cfg: Config) -> Result<()> {
         keep_awake: keepawake::KeepAwake::load(&cfg.cache_dir),
         unmute: unmute::Unmute::load(&cfg.cache_dir),
         hidden: hidden::HiddenStore::load(&cfg.cache_dir),
-        volume_follows: Default::default(),
         declaroid_jobs: Default::default(),
     });
     keepawake::spawn_recovery(state.clone());

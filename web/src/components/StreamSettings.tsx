@@ -28,8 +28,6 @@ export const SETTING_GROUPS: { id: SettingGroup; title: string }[] = [
 export type Control =
   | { kind: "switch"; value: boolean; set: (v: boolean) => void }
   | { kind: "choice"; value: string; options: { id: string; label: string; title?: string }[]; set: (v: string) => void }
-  /** A choice among many (a native list): devices and the like. */
-  | { kind: "select"; value: string; options: { id: string; label: string }[]; set: (v: string) => void }
   | { kind: "slider"; value: number; min: number; max: number; set: (v: number) => void; format?: (v: number) => string }
   /** A single tappable row (no widget): tapping runs it; `chevron` marks one that opens something. */
   | { kind: "action"; run: () => void; chevron?: boolean }
@@ -67,7 +65,7 @@ interface Props {
 type Draft = Record<string, boolean | string | number>;
 
 function sameValue(c: Control, v: unknown): boolean {
-  return (c.kind === "switch" || c.kind === "choice" || c.kind === "select" || c.kind === "slider") && c.value === v;
+  return (c.kind === "switch" || c.kind === "choice" || c.kind === "slider") && c.value === v;
 }
 
 /**
@@ -122,7 +120,7 @@ export function StreamSettingsDialog({ settings, onClose, onApplied }: Props) {
     if (s.restarts) return stage(s, v);
     const c = s.control;
     if (c.kind === "switch") c.set(v as boolean);
-    else if (c.kind === "choice" || c.kind === "select") c.set(v as string);
+    else if (c.kind === "choice") c.set(v as string);
     else if (c.kind === "slider") c.set(v as number);
   };
   const dirty = settings.filter((s) => s.restarts && s.id in draft);
@@ -132,7 +130,7 @@ export function StreamSettingsDialog({ settings, onClose, onApplied }: Props) {
       const c = s.control;
       const v = draft[s.id];
       if (c.kind === "switch") c.set(v as boolean);
-      else if (c.kind === "choice" || c.kind === "select") c.set(v as string);
+      else if (c.kind === "choice") c.set(v as string);
       else if (c.kind === "slider") c.set(v as number);
     }
     setDraft({});
@@ -215,21 +213,6 @@ export function StreamSettingsDialog({ settings, onClose, onApplied }: Props) {
                 </button>
               ))}
             </div>
-          )}
-          {c.kind === "select" && (
-            <select
-              class="sset-select"
-              aria-label={s.title}
-              value={String(shown)}
-              disabled={s.disabled}
-              onChange={(e) => change(s, (e.target as HTMLSelectElement).value)}
-            >
-              {c.options.map((o) => (
-                <option key={o.id} value={o.id}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
           )}
           {c.kind === "slider" && (
             <label class="sset-slider">

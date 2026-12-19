@@ -372,23 +372,6 @@
 }
 
 /* Slider */
-.sset-select {
-  width: 100%;
-  height: 48px;
-  padding: 0 14px;
-  border: 1px solid var(--m-outline);
-  border-radius: 12px;
-  background: var(--m-surface);
-  color: var(--m-on);
-  font: inherit;
-  font-size: 0.875rem;
-}
-
-.sset-select:focus-visible {
-  outline: 2px solid var(--m-primary);
-  outline-offset: 1px;
-}
-
 .sset-slider {
   display: flex;
   align-items: center;

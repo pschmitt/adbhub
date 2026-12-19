@@ -43,7 +43,6 @@ mod notifications;
 mod pwa_icon_api;
 mod scan;
 mod stream;
-pub mod volfollow;
 
 pub use stream::StreamSlot;
 
@@ -235,8 +234,6 @@ pub struct AppState {
     pub unmute: Arc<crate::unmute::Unmute>,
     /// What each device's notification view hides.
     pub hidden: crate::hidden::HiddenStore,
-    /// Devices whose media volume follows another device's.
-    pub volume_follows: volfollow::Follows,
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -286,10 +283,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/devices/{id}/unlock", post(unlock_device))
         .route("/api/devices/{id}/key", post(press_keys))
         .route("/api/devices/{id}/volume", get(get_volume).post(set_volume))
-        .route(
-            "/api/devices/{id}/volume/follow",
-            post(volfollow::start).delete(volfollow::stop),
-        )
         .route("/api/devices/{id}/apps", get(list_apps))
         .route("/api/devices/{id}/apps/generation", get(apps_generation))
         .route(
@@ -2516,7 +2509,6 @@ mod confirm_tests {
             keep_awake: crate::keepawake::KeepAwake::load(&dir),
             unmute: crate::unmute::Unmute::load(&dir),
             hidden: crate::hidden::HiddenStore::in_memory(),
-            volume_follows: Default::default(),
             registry,
             config: cfg,
         });

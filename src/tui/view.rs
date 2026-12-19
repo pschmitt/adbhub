@@ -42,11 +42,6 @@ pub enum Action {
     Press(Key),
     /// Show the device's media volume (level, range, mute).
     ShowVolume,
-    /// Make this device the one whose volume others follow (the phone in
-    /// your hand).
-    SetVolumeSource,
-    /// Start or stop this device's volume following the volume source.
-    FollowVolume,
     /// Unlock with the PIN the hub has for the device.
     Unlock,
     /// Put the device id in the terminal's clipboard.
@@ -63,7 +58,6 @@ impl Action {
             Action::Press(key) => key.wakes,
             Action::CopyId
             | Action::ShowVolume
-            | Action::SetVolumeSource
             | Action::Disconnect
             | Action::None
             | Action::Quit
@@ -111,18 +105,6 @@ pub fn menu_items(d: &DeviceView) -> Vec<MenuItem> {
         out.push(item('-', "Volume down", press("volume-down"), false));
         out.push(item('m', "Mute / unmute", press("mute"), false));
         out.push(item('v', "Show volume", Action::ShowVolume, false));
-        out.push(item(
-            'V',
-            "Use as volume source",
-            Action::SetVolumeSource,
-            false,
-        ));
-        out.push(item(
-            'f',
-            "Follow the source's volume (on/off)",
-            Action::FollowVolume,
-            false,
-        ));
         if d.can_unlock {
             out.push(item('u', "Unlock", Action::Unlock, true));
         }
