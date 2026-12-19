@@ -836,7 +836,7 @@ function RemoteAppPage({ device, pkg }: { device: string; pkg: string }) {
  */
 function RemoteAppViewer({ device, pkg }: { device: string; pkg: string }) {
   const conn = useConnection();
-  const prefs = useStreamPrefs(device, false, { key: "adbhub.appDisplayPreset", fallback: "window" });
+  const prefs = useStreamPrefs(device, false, { key: "adbhub.appDisplayPreset", fallback: "window" }, pkg);
   const [showSettings, setShowSettings] = useState(false);
   const [streamSize, setStreamSize] = useState<{ width: number; height: number } | null>(null);
   const viewerActionsRef = useRef<ViewerActions | null>(null);

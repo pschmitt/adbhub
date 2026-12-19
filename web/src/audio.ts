@@ -62,6 +62,38 @@ export function saveAudio(deviceId: string, on: boolean) {
   }
 }
 
+const appKey = (deviceId: string, pkg: string) => `adbhub.audio.${deviceId}.${pkg}`;
+
+/** A remote app's own choice (set when it is installed or on its page), or null: the device's. */
+export function loadAppAudio(deviceId: string, pkg: string): boolean | null {
+  try {
+    const v = localStorage.getItem(appKey(deviceId, pkg));
+    return v === null ? null : v === "true";
+  } catch {
+    return null;
+  }
+}
+
+export function saveAppAudio(deviceId: string, pkg: string, on: boolean) {
+  try {
+    localStorage.setItem(appKey(deviceId, pkg), on ? "true" : "false");
+  } catch {
+    /* storage unavailable: the choice lasts for this page only */
+  }
+}
+
+/** Whether a page streams sound: a remote app's own choice, else the device's. */
+export function effectiveAudio(deviceId: string, pkg?: string): boolean {
+  const own = pkg ? loadAppAudio(deviceId, pkg) : null;
+  return own ?? loadAudio(deviceId);
+}
+
+/** Remembers the choice where `effectiveAudio` reads it: the app's, or the device's. */
+export function saveEffectiveAudio(deviceId: string, pkg: string | undefined, on: boolean) {
+  if (pkg) saveAppAudio(deviceId, pkg, on);
+  else saveAudio(deviceId, on);
+}
+
 const volumeKey = (deviceId: string) => `adbhub.volume.${deviceId}`;
 
 /** Keep a playback volume within 0 to 1 (anything else, such as NaN, is full volume). */

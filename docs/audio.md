@@ -10,7 +10,11 @@ Switch **Audio** on in the Screen view's **Stream settings** dialog (overflow
 menu, "Settings...", `Alt+Shift+O`, group "Sound & haptics"; or "Device audio" in
 the command palette). The choice is remembered per device in the browser
 (`localStorage`, `adbhub.audio.<device>`) and applies to the Screen view and to
-remote apps. Changing it restarts the stream, because the audio socket is opened
+remote apps. A remote app can have its own choice instead: the **Sound** switch
+of its install screen ("Install as app") and the Audio switch on its own page
+set `adbhub.audio.<device>.<package>`, which wins over the device's; off, the
+app never asks the device for audio. Installing is web-only, so this has no TUI
+or CLI counterpart. Changing it restarts the stream, because the audio socket is opened
 when the scrcpy-server starts; the dialog stages such changes and applies them
 together with one restart ("Apply and restart"). The same group has the playback
 volume of this browser.

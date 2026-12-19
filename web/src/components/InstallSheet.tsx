@@ -3,6 +3,7 @@ import "./InstallSheet.css";
 import { BtnIcon } from "../icons";
 import { baseVersion, iconUrl, rejectIcon, settingsUrl, type IconFit, type IconSettings } from "../pwaIcon";
 import { toast, withToast } from "../toast";
+import { effectiveAudio, saveEffectiveAudio } from "../audio";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>;
@@ -36,6 +37,13 @@ export function InstallSheet({ device, pkg, onOpen }: { device: string; pkg?: st
   // A remote app's title is "Label (device)"; a device's is its own name.
   const label = pkg ? document.title.replace(/\s*\([^)]*\)\s*$/, "") || pkg : document.title || device;
   const [icon, setIcon] = useState<IconSettings | null>(null);
+  // Whether the installed app streams the device's sound (this browser keeps it).
+  const [sound, setSound] = useState(() => effectiveAudio(device, pkg));
+  const changeSound = (on: boolean) => {
+    saveEffectiveAudio(device, pkg, on);
+    setSound(on);
+    toast(on ? "The app streams the device's sound" : "The app streams no sound", "ok");
+  };
   const [busy, setBusy] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
@@ -154,6 +162,23 @@ export function InstallSheet({ device, pkg, onOpen }: { device: string; pkg?: st
               </p>
             )}
           </>
+        )}
+        {state !== "installed" && (
+          <section class="install-icon-settings" aria-label="Sound">
+            <h2>Sound</h2>
+            <label class="install-row">
+              <span>Stream the device's sound</span>
+              <span class="switch">
+                <input type="checkbox" checked={sound} onChange={(e) => changeSound(e.currentTarget.checked)} />
+                <span class="switch-track" />
+              </span>
+            </label>
+            <p class="install-hint">
+              {pkg
+                ? "Off: this app never asks the device for audio (no data spent on it). Its Stream settings change it later; the device's other pages keep their own."
+                : "Off: the device's page never asks for audio. Its Stream settings change it later."}
+            </p>
+          </section>
         )}
         {state !== "installed" && (
           <section class="install-icon-settings" aria-label="Icon">

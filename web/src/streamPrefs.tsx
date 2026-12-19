@@ -15,7 +15,7 @@ import { LITE_MODES, openLiteSettings, setLiteMode, type ConnectionState, type L
 import type { NotifyState } from "./notify";
 import type { NavStyle } from "./components/FloatingNav";
 import { liteHint } from "./liteQuick";
-import { loadAudio, loadVolume, saveAudio } from "./audio";
+import { effectiveAudio, loadVolume, saveEffectiveAudio } from "./audio";
 import { loadVibration, saveVibration, vibrationUnsupported } from "./vibration";
 import { toast } from "./toast";
 import { backClosesPage, useBackToDevice } from "./backGesture";
@@ -29,6 +29,8 @@ export function useStreamPrefs(
   deviceId: string | null,
   tv: boolean,
   preset: { key: string; fallback: DisplayPreset } = { key: "adbhub.displayPreset", fallback: "phone" },
+  /** A remote app's page: its sound is its own choice (see `effectiveAudio`). */
+  pkg?: string,
 ) {
   const [displayPreset, setDisplayPresetState] = useState<DisplayPreset>(
     () => (localStorage.getItem(preset.key) as DisplayPreset) || preset.fallback,
@@ -85,14 +87,16 @@ export function useStreamPrefs(
       return !prev;
     });
   };
-  // Device audio: off unless switched on, remembered per device; toggling
-  // restarts the stream with or without the audio socket.
+  // Device audio: off unless switched on, remembered per device (a remote
+  // app's page: per app, else the device's); toggling restarts the stream
+  // with or without the audio socket.
   const [audioByDevice, setAudioByDevice] = useState<Record<string, boolean>>({});
-  const audioOn = deviceId ? (audioByDevice[deviceId] ?? loadAudio(deviceId)) : false;
+  const audioKey = deviceId ? (pkg ? `${deviceId}/${pkg}` : deviceId) : "";
+  const audioOn = deviceId ? (audioByDevice[audioKey] ?? effectiveAudio(deviceId, pkg)) : false;
   const setAudio = (next: boolean, quiet = false) => {
     if (!deviceId) return;
-    saveAudio(deviceId, next);
-    setAudioByDevice((m) => ({ ...m, [deviceId]: next }));
+    saveEffectiveAudio(deviceId, pkg, next);
+    setAudioByDevice((m) => ({ ...m, [audioKey]: next }));
     if (!quiet) toast(next ? "Audio on (restarting the stream)" : "Audio off (restarting the stream)", "ok", "screen");
   };
   const toggleAudio = () => setAudio(!audioOn);
@@ -243,7 +247,11 @@ export function buildStreamSettings(ctx: StreamSettingsContext): Setting[] {
         group: "sound",
         icon: icon("volume"),
         title: "Audio",
-        hint: audioOn && liteNoAudio ? "Off in lite mode: the device is not asked for audio." : "Hear the device in this browser (Android 11+).",
+        hint: audioOn && liteNoAudio
+          ? "Off in lite mode: the device is not asked for audio."
+          : activeRemoteApp
+            ? "Hear the device in this app (Android 11+). This app only."
+            : "Hear the device in this browser (Android 11+).",
         restarts: true,
         control: { kind: "switch", value: audioOn, set: (v) => setAudio(v, true) },
       },
