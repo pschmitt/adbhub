@@ -17,7 +17,7 @@ dependencies = [
  "crossterm",
  "flate2",
  "futures-util",
- "hmac 0.12.1",
+ "hmac 0.13.0",
  "image",
  "mime_guess",
  "num-bigint 0.5.1",
