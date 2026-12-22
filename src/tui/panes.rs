@@ -302,9 +302,9 @@ fn draw_shell(f: &mut Frame<'_>, th: &Theme, ui: &mut Ui, d: &DeviceView, inner:
     };
     shell.resize(inner.height, inner.width);
     if let Ok(mut parser) = shell.parser.lock() {
-        parser.set_scrollback(shell.scroll);
+        parser.screen_mut().set_scrollback(shell.scroll);
         f.render_widget(PseudoTerminal::new(parser.screen()), inner);
-        parser.set_scrollback(0);
+        parser.screen_mut().set_scrollback(0);
     }
     if shell.exited.load(std::sync::atomic::Ordering::Relaxed) {
         let note = Paragraph::new(Line::styled(" shell ended: s opens a new one ", th.dim()))
