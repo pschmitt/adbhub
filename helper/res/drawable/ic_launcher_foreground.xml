@@ -1,20 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- assets/logo.svg (a droid head on Android green) without its rounded
-     square: the green is the adaptive icon's background. The 64-unit logo is
-     scaled into the 66dp safe zone. -->
+<!-- assets/logo.svg (a droid head) without its rounded square, in violet
+     instead of Android green so the helper is not mistaken for the adbhub web
+     app. The 64-unit logo is centred at scale 1, which makes the head as
+     large as in the web app's icon (assets/icon-maskable-512.png). -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-  <group android:scaleX="1.35" android:scaleY="1.35" android:translateX="10.8" android:translateY="10.8">
-    <path android:strokeColor="#0b2015" android:strokeWidth="4" android:strokeLineCap="round"
+  <group android:translateX="22" android:translateY="22">
+    <path android:strokeColor="#1a1033" android:strokeWidth="4" android:strokeLineCap="round"
         android:pathData="M22,18L17,10M42,18L47,10" />
-    <path android:fillColor="#0b2015"
+    <path android:fillColor="#1a1033"
         android:pathData="M10,40C10,26 20,16 32,16C44,16 54,26 54,40V44H10Z" />
-    <path android:fillColor="#3ddc84"
+    <path android:fillColor="@color/ic_launcher_background"
         android:pathData="M19.4,32a3.6,3.6 0 1,0 7.2,0a3.6,3.6 0 1,0 -7.2,0M37.4,32a3.6,3.6 0 1,0 7.2,0a3.6,3.6 0 1,0 -7.2,0" />
-    <path android:fillColor="#0b2015"
+    <path android:fillColor="#1a1033"
         android:pathData="M13,48H51A3,3 0 0,1 51,54H13A3,3 0 0,1 13,48Z" />
   </group>
 </vector>
