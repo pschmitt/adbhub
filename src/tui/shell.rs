@@ -109,7 +109,7 @@ impl Shell {
             pixel_height: 0,
         });
         if let Ok(mut p) = self.parser.lock() {
-            p.set_size(rows, cols);
+            p.screen_mut().set_size(rows, cols);
         }
         self.dirty.store(true, Ordering::Relaxed);
     }
