@@ -48,6 +48,8 @@ pub use stream::StreamSlot;
 
 #[derive(Embed)]
 #[folder = "web/dist"]
+// Lets `cargo check` and clippy run without building the web UI first.
+#[cfg_attr(debug_assertions, allow_missing = true)]
 struct WebAssets;
 
 const LOGO_SVG: &str = include_str!("../../assets/logo.svg");
