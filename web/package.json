@@ -10,7 +10,7 @@
     "test": "node --test src/ansi.test.ts src/apkDrop.test.ts src/appsLive.test.ts src/declaroidPlan.test.ts src/appJobs.test.ts src/declaroidJobs.test.ts src/logCollapse.test.ts src/declaroidDetail.test.ts src/pwaIcon.test.ts"
   },
   "dependencies": {
-    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^5.5.0",
     "preact": "^10.25.4"
   },
