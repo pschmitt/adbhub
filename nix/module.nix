@@ -274,7 +274,7 @@ let
   tunnelUser = name: "adb-tunnel-${name}";
   needsNetRaw = lib.any (d: d.proxy.interfaces != [ ]) (lib.attrValues enabledDevices);
 
-  cluster = cfg.cluster;
+  inherit (cfg) cluster;
   hubMode = cluster.listen != [ ];
   nodeMode = cluster.hub.routes != [ ];
   # Credentials are copied into the unit's credential directory, so the PSK file
