@@ -71,7 +71,7 @@ pub fn preferred_port(devices: &[DeviceView], id: &str, base: u16) -> Option<u16
 }
 
 fn random_id() -> String {
-    use rand::RngCore;
+    use rand::Rng;
     let mut raw = [0u8; 8];
     rand::rng().fill_bytes(&mut raw);
     raw.iter().map(|b| format!("{b:02x}")).collect()

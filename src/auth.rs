@@ -34,7 +34,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use openidconnect::core::{CoreAuthenticationFlow, CoreClient, CoreProviderMetadata};
 use openidconnect::reqwest;
 use openidconnect::url::{Url, form_urlencoded};
@@ -42,7 +42,7 @@ use openidconnect::{
     AuthorizationCode, ClientId, ClientSecret, CsrfToken, IssuerUrl, Nonce, PkceCodeChallenge,
     PkceCodeVerifier, RedirectUrl, Scope, TokenResponse,
 };
-use rand::RngCore;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use tracing::{info, warn};
@@ -228,7 +228,8 @@ impl Auth {
             "{}/.well-known/openid-configuration",
             self.oidc.issuer_url.trim_end_matches('/')
         );
-        let doc: serde_json::Value = self.http.get(url).send().await.ok()?.json().await.ok()?;
+        let body = self.http.get(url).send().await.ok()?.bytes().await.ok()?;
+        let doc: serde_json::Value = serde_json::from_slice(&body).ok()?;
         let endpoint = doc.get("end_session_endpoint")?.as_str()?;
         let parsed = Url::parse(endpoint).ok()?;
         matches!(parsed.scheme(), "https" | "http").then(|| endpoint.to_owned())
