@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-use rand::Rng;
+use rand::RngExt;
 
 use super::hub::{Host, ScanHub};
 use super::scanner::ScanOpts;
