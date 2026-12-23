@@ -24,7 +24,7 @@ dependencies = [
  "openh264",
  "openidconnect",
  "portable-pty",
- "rand 0.9.5",
+ "rand 0.10.5",
  "ratatui",
  "ratatui-image",
  "regex",
