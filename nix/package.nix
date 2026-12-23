@@ -9,6 +9,7 @@
   nmap,
   getent,
   nasm,
+  cacert,
   craneLib,
   adbhub-web,
 }:
@@ -93,6 +94,10 @@ craneLib.buildPackage (
       installShellFiles
       nasm
     ];
+
+    # reqwest loads the system trust store when it creates a client, and the
+    # sandbox has none.
+    nativeCheckInputs = [ cacert ];
 
     # `adbhub connect`, `scrcpy` and `shell` need adb and scrcpy: bring them
     # along, behind whatever the caller has on PATH. `--adb`/`ADBHUB_ADB` and
