@@ -2,7 +2,7 @@
 name = "adbhub"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.94"
 authors = ["Philipp Schmitt <philipp@schmitt.co>"]
 description = "ADB device hub: TCP proxy, WebCodecs scrcpy UI, PWA remote apps, declaroid integration, and CLI/TUI"
 license = "GPL-3.0-only"
@@ -18,7 +18,7 @@ portable-pty = "0.9"
 vt100 = "0.16"
 tui-term = "0.3"
 ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
-console-core = { git = "https://github.com/pschmitt/console", rev = "2baacee34a7a58b5630db060b9a93a2d91b2b5ed", features = ["h264"] }
+console-core = { git = "https://github.com/pschmitt/console", rev = "9cd1f638209420350e4f846bc0f1894b5d394fea", features = ["h264"] }
 clap_complete = { version = "4", features = ["unstable-dynamic"] }
 crossterm = "0.29"
 flate2 = "1"
