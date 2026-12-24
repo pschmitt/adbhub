@@ -2,7 +2,7 @@ import { appIconUrl } from "../appsLive";
 import { isLite, policy } from "../connection";
 import { createPortal } from "preact/compat";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { JSX } from "preact";
+import type { JSX, CSSProperties } from "preact";
 import { portalRoot } from "../portal";
 import { toast, withToast } from "../toast";
 import {
@@ -363,7 +363,7 @@ export function Logcat({ deviceId, deviceLabel, online }: Props) {
             {info?.label ?? e.pkg}
           </span>
         )}
-        <span class="lc-tag" style={{ "--lc-hue": String(tagHue(e.tag)) } as JSX.CSSProperties}>
+        <span class="lc-tag" style={{ "--lc-hue": String(tagHue(e.tag)) } as CSSProperties}>
           {e.tag}
         </span>
         <span class="lc-sep">: </span>

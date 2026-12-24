@@ -1,13 +1,13 @@
-import type { JSX } from "preact";
+import type { JSX, CSSProperties } from "preact";
 import { type AnsiSpan, type AnsiStyle, parseAnsi } from "./ansi";
 
-function cssFor(st: AnsiStyle): JSX.CSSProperties | undefined {
+function cssFor(st: AnsiStyle): CSSProperties | undefined {
   let fg = st.fg;
   let bg = st.bg;
   if (st.inverse) {
     [fg, bg] = [bg ?? "#0a0c10", fg ?? "#e2e8f0"];
   }
-  const css: JSX.CSSProperties = {};
+  const css: CSSProperties = {};
   if (fg) css.color = fg;
   if (bg) css.backgroundColor = bg;
   if (st.bold) css.fontWeight = 700;
