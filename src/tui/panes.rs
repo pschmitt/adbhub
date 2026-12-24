@@ -83,7 +83,10 @@ pub struct Ui {
 
 impl Ui {
     pub fn font_size(&self) -> (u16, u16) {
-        self.picker.as_ref().map_or((8, 16), |p| p.font_size())
+        self.picker.as_ref().map_or((8, 16), |p| {
+            let font = p.font_size();
+            (font.width, font.height)
+        })
     }
 
     /// Show a new frame.
