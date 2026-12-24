@@ -1,4 +1,4 @@
-import type { JSX } from "preact";
+import type { JSX, TargetedKeyboardEvent } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { AnsiSpans } from "../AnsiText";
 import { type AnsiSpan, parseAnsi, stripAnsi } from "../ansi";
@@ -833,7 +833,7 @@ export function DeclaroidPanel({ deviceId, deviceLabel, online, onOpenApps }: Pr
     return () => document.removeEventListener("pointerdown", away);
   }, [menuOpen]);
 
-  const onMenuKey = (e: JSX.TargetedKeyboardEvent<HTMLElement>) => {
+  const onMenuKey = (e: TargetedKeyboardEvent<HTMLElement>) => {
     if (e.key === "Escape") {
       e.preventDefault();
       setMenuOpen(false);

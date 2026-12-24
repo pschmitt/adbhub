@@ -1,4 +1,4 @@
-import type { ComponentChildren, JSX } from "preact";
+import type { ComponentChildren, JSX, CSSProperties } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { pushBack } from "../backGesture";
 import "./streamSettings.css";
@@ -223,7 +223,7 @@ export function StreamSettingsDialog({ settings, onClose, onApplied }: Props) {
                 step="1"
                 aria-label={s.title}
                 value={Number(shown)}
-                style={{ "--p": `${((Number(shown) - c.min) / Math.max(1, c.max - c.min)) * 100}%` } as JSX.CSSProperties}
+                style={{ "--p": `${((Number(shown) - c.min) / Math.max(1, c.max - c.min)) * 100}%` } as CSSProperties}
                 onInput={(e) => change(s, Number((e.target as HTMLInputElement).value))}
               />
               <span class="sset-slider-val">{(c.format ?? String)(Number(shown))}</span>

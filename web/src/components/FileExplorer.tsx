@@ -1,4 +1,4 @@
-import { Fragment, type ComponentChildren, type JSX } from "preact";
+import { Fragment, type ComponentChildren, type TargetedTouchEvent } from "preact";
 import { createPortal } from "preact/compat";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { toast, withToast } from "../toast";
@@ -1437,7 +1437,7 @@ function DeviceFiles({ devices, deviceId, path, global, onNavigate }: Props & { 
 
   // Long press opens the context menu on touch screens.
   const press = useRef<{ timer: number; x: number; y: number } | null>(null);
-  const pressStart = (ev: JSX.TargetedTouchEvent<HTMLElement>, entry: Entry | null) => {
+  const pressStart = (ev: TargetedTouchEvent<HTMLElement>, entry: Entry | null) => {
     const t = ev.touches[0];
     window.clearTimeout(press.current?.timer);
     press.current = {
@@ -1449,7 +1449,7 @@ function DeviceFiles({ devices, deviceId, path, global, onNavigate }: Props & { 
       }, 520),
     };
   };
-  const pressMove = (ev: JSX.TargetedTouchEvent<HTMLElement>) => {
+  const pressMove = (ev: TargetedTouchEvent<HTMLElement>) => {
     const p = press.current;
     const t = ev.touches[0];
     if (p && Math.hypot(t.clientX - p.x, t.clientY - p.y) > 10) {
