@@ -21,7 +21,7 @@ use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
 use web_push_native::jwt_simple::algorithms::ES256KeyPair;
 use web_push_native::p256::PublicKey;
-use web_push_native::p256::elliptic_curve::sec1::ToEncodedPoint;
+use web_push_native::p256::elliptic_curve::sec1::ToSec1Point;
 use web_push_native::{Auth, WebPushBuilder};
 
 /// Identifies this server to push services (VAPID `sub`).
@@ -105,7 +105,7 @@ impl Push {
         let public_key = URL_SAFE_NO_PAD.encode(
             PublicKey::from_sec1_bytes(&vapid.public_key().to_bytes())
                 .context("VAPID public key")?
-                .to_encoded_point(false)
+                .to_sec1_point(false)
                 .as_bytes(),
         );
         let store = cache_dir.join("push-subscriptions.json");
@@ -278,13 +278,16 @@ fn decode_keys(sub: &Subscription) -> Result<(PublicKey, Auth)> {
     let auth = URL_SAFE_NO_PAD
         .decode(sub.auth.trim_end_matches('='))
         .context("auth is not base64url")?;
-    anyhow::ensure!(auth.len() == 16, "auth must be 16 bytes");
-    Ok((key, Auth::clone_from_slice(&auth)))
+    let auth = Auth::try_from(auth.as_slice()).context("auth must be 16 bytes")?;
+    Ok((key, auth))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Push, Subscription};
+    use super::{Push, Subscription, decode_keys};
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use web_push_native::WebPushBuilder;
 
     fn sub(app: Option<&str>, all: bool, packages: &[&str]) -> Subscription {
         Subscription {
@@ -296,6 +299,45 @@ mod tests {
             all,
             packages: packages.iter().map(|p| (*p).to_owned()).collect(),
         }
+    }
+
+    #[test]
+    fn a_subscriber_can_decrypt_the_push_body() {
+        use web_push_native::p256::SecretKey;
+        use web_push_native::p256::elliptic_curve::sec1::ToSec1Point;
+
+        let secret = SecretKey::from_slice(&[7; 32]).unwrap();
+        let auth = [9; 16];
+        let mut subscription = sub(None, true, &[]);
+        subscription.p256dh =
+            URL_SAFE_NO_PAD.encode(secret.public_key().to_sec1_point(false).as_bytes());
+        subscription.auth = URL_SAFE_NO_PAD.encode(auth);
+        let (key, decoded) = decode_keys(&subscription).unwrap();
+        let request = WebPushBuilder::new(subscription.endpoint.parse().unwrap(), key, decoded)
+            .build(b"hello".to_vec())
+            .unwrap();
+        let body = request.into_body();
+        assert!(!body.windows(5).any(|w| w == b"hello"));
+        let plain = web_push_native::decrypt(body, &secret, &auth).unwrap();
+        assert_eq!(plain, b"hello");
+    }
+
+    /// Browsers subscribed with the public key of the stored VAPID key: an
+    /// update must keep reading the file as the same key.
+    #[test]
+    fn a_stored_vapid_key_keeps_its_public_key() {
+        let dir = std::env::temp_dir().join(format!("adbhub-vapid-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut scalar = [0; 32];
+        scalar[31] = 1;
+        std::fs::write(dir.join("vapid.key"), URL_SAFE_NO_PAD.encode(scalar)).unwrap();
+        let push = Push::load(&dir).unwrap();
+        // The scalar 1 gives the P-256 generator point.
+        assert_eq!(
+            push.public_key(),
+            "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
