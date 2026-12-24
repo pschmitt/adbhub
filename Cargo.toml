@@ -18,7 +18,7 @@ portable-pty = "0.9"
 vt100 = "0.16"
 tui-term = "0.3"
 ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
-console-core = { git = "https://github.com/pschmitt/console", rev = "26de4428598364ea205a05b708c15d664ae15510", features = ["h264"] }
+console-core = { git = "https://github.com/pschmitt/console", rev = "2baacee34a7a58b5630db060b9a93a2d91b2b5ed", features = ["h264"] }
 clap_complete = { version = "4", features = ["unstable-dynamic"] }
 crossterm = "0.29"
 flate2 = "1"
