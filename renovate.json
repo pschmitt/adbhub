@@ -2,5 +2,8 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended"
+  ],
+  "gitIgnoredAuthors": [
+    "353239591+pschmitt-ci[bot]@users.noreply.github.com"
   ]
 }
