@@ -2,7 +2,7 @@
 name = "adbhub"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.94"
 authors = ["Philipp Schmitt <philipp@schmitt.co>"]
 description = "ADB device hub: TCP proxy, WebCodecs scrcpy UI, PWA remote apps, declaroid integration, and CLI/TUI"
 license = "GPL-3.0-only"
