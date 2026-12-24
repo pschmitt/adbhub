@@ -6,7 +6,7 @@ buildNpmPackage {
   version = "0.1.0";
   src = ../web;
 
-  npmDepsHash = "sha256-qoXI4gxOtzHowNEU1Ttp1Wh0fCe8dNZ4Hwd4ZE3x3/U=";
+  npmDepsHash = "sha256-ZDhzv8YgUTPqlxxaNS/WNAyQnCwQxNikK4ue3/StJ2g=";
 
   installPhase = ''
     runHook preInstall
