@@ -33,6 +33,8 @@ order whenever no matching device is online in `adb-server`, both periodically
 On NixOS, setting `reverseTunnel.port` and `reverseTunnel.authorizedKeys` in
 `services.adbhub.devices.<name>` provisions a restricted `adb-tunnel-<name>`
 SSH user that may only open `-R 127.0.0.1:<port>:127.0.0.1:5555`.
+sshd drops such a session about 90 seconds after its client vanished, so the
+port is free again when the device reconnects.
 
 ## USB self-heal
 

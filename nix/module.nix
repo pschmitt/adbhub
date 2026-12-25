@@ -929,6 +929,8 @@ in
         }
       ) tunnelDevices;
 
+      # ClientAlive*: a tunnel whose client vanished holds its port, and the
+      # reconnecting client is refused until sshd drops the old session.
       services.openssh.extraConfig = lib.mkAfter (
         lib.concatMapStrings (name: ''
           Match User ${tunnelUser name}
@@ -943,6 +945,8 @@ in
             PermitTunnel no
             PermitTTY no
             PermitUserRC no
+            ClientAliveInterval 30
+            ClientAliveCountMax 3
         '') (lib.attrNames tunnelDevices)
       );
     })
