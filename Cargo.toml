@@ -15,7 +15,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
 portable-pty = "0.9"
-vt100 = "0.16"
+vt100 = "0.18"
 tui-term = "0.3"
 ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
 console-core = { git = "https://github.com/pschmitt/console", rev = "21622c84a7bfe0b6a11f5088da25b02c56310c14", features = ["h264"] }
