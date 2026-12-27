@@ -26,7 +26,7 @@ socket). It is not offered for a USB device or a tunnel. It asks nothing and rep
 the result. A device with `connect` targets is connected again by the hub's background
 reconnect (`connect_interval`), so disconnecting it only lasts until the next pass.
 
-**Rooted devices** carry a "root" badge in the web UI (sidebar and dashboard), the TUI and
+**Rooted devices** carry a "root" badge on the web UI's dashboard, in the TUI and in
 `adbhub devices` (`"rooted"` in `--json`: `null` until the hub asked the device). The hub
 looks for an `su` binary, or adbd running as root, when a device connects. It never runs
 `su` for this, so no root prompt appears; a root manager that hides `su` from adb goes

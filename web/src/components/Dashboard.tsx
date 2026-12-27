@@ -388,6 +388,7 @@ function DeviceCard({
       : device.transport
         ? [device.transport]
         : [];
+  const glanced = Object.keys(glance).length > 0;
   const glanceRef = useRef(glance);
   glanceRef.current = glance;
   const trigger = useContextTrigger((x, y, from) => onMenu(device.id, x, y, from, glanceRef.current.screen_on));
@@ -461,20 +462,28 @@ function DeviceCard({
       {/* Screen first: name, state and actions sit on a scrim over the picture. */}
       <div class="dash-overlay">
         <div class="dash-overlay-info">
-          <span class={device.online ? "dash-state online" : "dash-state"}>
-            <span class="dash-dot" />
-            {device.online ? "Online" : "Offline"}
-          </span>
+          <div class="dash-status">
+            <span class={device.online ? "dash-state online" : "dash-state"}>
+              <span class="dash-dot" />
+              {device.online ? "Online" : "Offline"}
+            </span>
+            {device.rooted && <RootBadge />}
+          </div>
           <strong class="dash-name" title={device.model ?? device.id}>{device.label}</strong>
           <div class="dash-meta">
-            {device.online && <BatteryChip glance={glance} />}
-            {glance.temperature !== undefined && device.online && (
-              <span title="Battery temperature">{glance.temperature.toFixed(1)} °C</span>
+            {/* A line of its own: these values come late and change width, and
+                must not make the facts after them wrap and push the name up. */}
+            {device.online && (!glanced || glance.battery_level !== undefined || glance.temperature !== undefined) && (
+              <span class="dash-glance">
+                <BatteryChip glance={glance} />
+                {glance.temperature !== undefined && (
+                  <span title="Battery temperature">{glance.temperature.toFixed(1)} °C</span>
+                )}
+              </span>
             )}
             {device.online && transports.length > 0 && (
               <span title="ADB transport">{transports.join(" + ")}</span>
             )}
-            {device.rooted && <RootBadge />}
             {device.server && <span title={`Connected to the ${device.server} cluster node`}>via {device.server}</span>}
             {device.proxy_port && (
               <button class="dash-meta-btn" title="ADB port: show the adb commands" onClick={() => setShowAdb(true)}>

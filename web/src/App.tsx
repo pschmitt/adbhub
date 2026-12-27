@@ -39,7 +39,6 @@ import {
   ViewerActions,
 } from "./components/ScrcpyViewer";
 import { SettingsPanel } from "./components/SettingsPanel";
-import { RootBadge } from "./components/RootBadge";
 import { ShellPane } from "./components/ShellPane";
 import { ScreenshotDialog, type ShotMode } from "./components/Screenshot";
 import { toast, withToast } from "./toast";
@@ -81,8 +80,6 @@ interface DeviceView {
   auto_stream?: boolean;
   confirm?: { connect: boolean; unlock: boolean };
   usb_stuck?: boolean;
-  /** Rooted (su binary, or adbd as root); null until the hub asked the device. */
-  rooted?: boolean | null;
   /** Cluster node this device hangs off; null/absent: this host's adb server. */
   server?: string | null;
 }
@@ -648,7 +645,6 @@ function SidebarRow({ d, active, onSelect, onMenu }: SidebarRowProps) {
               <span>{d.state}</span>
             )}
             {d.proxy_port && <span>:{d.proxy_port}</span>}
-            {d.rooted && <RootBadge />}
             {d.server && (
               <span class="meta-badge" title={`Connected to the ${d.server} cluster node`}>
                 <MenuIcon name="plug" size={12} />

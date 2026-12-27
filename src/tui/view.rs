@@ -547,7 +547,7 @@ fn device_lines<'a>(
             Rows::One => "#".to_owned(),
             _ => th.st.with_icon(Glyph::Root, "root"),
         };
-        right.push(Span::styled(text, th.color(Color::Yellow)));
+        right.push(Span::styled(text, th.dim()));
         right.push(Span::raw(if rows == Rows::One { " " } else { "  " }));
     }
     if d.confirm.connect && th.st.icons {
