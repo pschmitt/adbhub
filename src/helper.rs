@@ -3,6 +3,8 @@
 //! notification listener, which also serves the app list with icons). Installing and granting work over adb without
 //! root: the shell user may `pm install` and `cmd notification allow_listener`.
 
+use std::time::Duration;
+
 use anyhow::{Result, bail};
 use sha2::{Digest, Sha256};
 use tracing::info;
@@ -16,6 +18,10 @@ pub const HELPER_PKG: &str = "dev.pschmitt.adbhub.helper";
 pub const APPS_CLASS: &str = "dev.pschmitt.adbhub.helper.Apps";
 /// Where the APK is pushed for `app_process` and for installing.
 pub const REMOTE_APK: &str = "/data/local/tmp/adbhub-helper.apk";
+/// Service that runs while the phone is joined to a hub.
+const RELAY: &str = "RelayService";
+/// Seconds to wait for a joined phone after its helper was updated.
+const UPDATE_CHECKS: u32 = 45;
 const LISTENER: &str = "dev.pschmitt.adbhub.helper/dev.pschmitt.adbhub.helper.Listener";
 /// Abstract socket the listener streams events on.
 pub const NOTIFY_SOCKET: &str = "localabstract:adbhub-notify";
@@ -61,25 +67,24 @@ pub fn query_all_packages_granted(out: &str) -> bool {
 /// notification listener access. A helper signed with another key (those from
 /// before the permanent key, `helper/signer.sha256`) is uninstalled first.
 pub async fn ensure_installed(adb: &AdbClient, serial: &str) -> Result<()> {
-    let paths = adb.shell(serial, &format!("pm path {HELPER_PKG}")).await?;
-    let installed = paths
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("package:").map(str::to_owned));
-    let current = match &installed {
-        Some(path) => adb
-            .shell(serial, &format!("sha256sum '{path}' 2>/dev/null"))
+    if !is_current(adb, serial).await? {
+        // Joined to a hub (this one or another): its credential is in the app's data.
+        let joined = adb
+            .shell(
+                serial,
+                &format!("dumpsys activity services {HELPER_PKG} 2>/dev/null | grep -c {RELAY}"),
+            )
             .await?
-            .split_whitespace()
-            .next()
-            .map(str::to_owned),
-        None => None,
-    };
-
-    if current.as_deref() != Some(helper_sha256().as_str()) {
+            .trim()
+            != "0";
         adb.push_bytes(serial, REMOTE_APK, HELPER_APK).await?;
-        let mut out = adb
-            .shell(serial, &format!("pm install -r {REMOTE_APK} 2>&1"))
-            .await?;
+        let install = format!("pm install -r {REMOTE_APK} 2>&1");
+        if joined {
+            update_joined(adb, serial, &install).await?;
+            info!(%serial, "updated the adbhub helper of a joined phone");
+            return grant(adb, serial).await;
+        }
+        let mut out = adb.shell(serial, &install).await?;
         if !out.contains("Success")
             && (out.contains("UPDATE_INCOMPATIBLE") || out.contains("signatures do not match"))
         {
@@ -94,7 +99,43 @@ pub async fn ensure_installed(adb: &AdbClient, serial: &str) -> Result<()> {
         }
         info!(%serial, "installed the adbhub helper");
     }
+    grant(adb, serial).await
+}
 
+/// Whether the installed helper is this build's.
+async fn is_current(adb: &AdbClient, serial: &str) -> Result<bool> {
+    let out = adb
+        .shell(
+            serial,
+            &format!(
+                "p=$(pm path {HELPER_PKG}) && sha256sum \"${{p#package:}}\" 2>/dev/null || true"
+            ),
+        )
+        .await?;
+    Ok(out.split_whitespace().next() == Some(helper_sha256().as_str()))
+}
+
+/// Updates the helper in place, never by uninstalling it. adb may run over the
+/// helper's own connection, which ends while Android replaces the app: what
+/// counts is the version found once the phone is back.
+async fn update_joined(adb: &AdbClient, serial: &str, install: &str) -> Result<()> {
+    let out = adb.shell(serial, install).await;
+    if let Ok(text) = &out
+        && text.contains("Failure")
+    {
+        bail!("updating the helper failed: {}", text.trim());
+    }
+    for _ in 0..UPDATE_CHECKS {
+        if is_current(adb, serial).await.unwrap_or(false) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    bail!("the phone did not come back after updating the helper")
+}
+
+/// Gives the helper notification access.
+async fn grant(adb: &AdbClient, serial: &str) -> Result<()> {
     let out = adb
         .shell(
             serial,

@@ -927,6 +927,33 @@ impl HubClient {
         Ok(v["message"].as_str().unwrap_or_default().to_owned())
     }
 
+    /// The phones that joined with the helper app.
+    pub async fn joins(&self) -> Result<Vec<crate::join::JoinedView>> {
+        self.require_http()?;
+        self.http_json(reqwest::Method::GET, "/api/joins", None::<&()>)
+            .await
+    }
+
+    /// A one-time join code, for a phone that is `device` (`None`: a new one).
+    pub async fn join_code(&self, device: Option<&str>) -> Result<crate::web::CodeReply> {
+        self.require_http()?;
+        let body = crate::web::CodeRequest {
+            device: device.map(str::to_owned),
+        };
+        self.http_json(reqwest::Method::POST, "/api/joins/codes", Some(&body))
+            .await
+    }
+
+    /// Revoke a joined phone.
+    pub async fn join_remove(&self, id: &str) -> Result<()> {
+        self.require_http()?;
+        let path = format!("/api/joins/{}", query_escape(id));
+        let _: serde_json::Value = self
+            .http_json(reqwest::Method::DELETE, &path, None::<&()>)
+            .await?;
+        Ok(())
+    }
+
     /// The cached scan results (this node's own on a node socket).
     pub async fn scan_overview(&self) -> Result<Overview> {
         if let Some(socket) = &self.socket {

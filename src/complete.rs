@@ -66,6 +66,48 @@ pub fn device(current: &OsStr) -> Vec<CompletionCandidate> {
     }
 }
 
+/// Completer of `join --device`: the devices of the hub's configuration.
+pub fn configured_device(current: &OsStr) -> Vec<CompletionCandidate> {
+    let prefix = current.to_string_lossy().into_owned();
+    match ask(|c| async move { c.devices().await }) {
+        Some(devices) => configured_candidates(devices, &prefix),
+        None => Vec::new(),
+    }
+}
+
+pub fn configured_candidates(
+    mut devices: Vec<DeviceView>,
+    prefix: &str,
+) -> Vec<CompletionCandidate> {
+    devices.retain(|d| d.configured);
+    device_candidates(&devices, prefix)
+}
+
+/// IDs of the joined phones starting with `prefix`, described by name and state.
+pub fn joined_candidates(
+    phones: &[crate::join::JoinedView],
+    prefix: &str,
+    now: u64,
+) -> Vec<CompletionCandidate> {
+    phones
+        .iter()
+        .filter(|p| p.id.starts_with(prefix))
+        .map(|p| {
+            let help = format!("{} · {}", p.name, crate::render::joined_detail(p, now));
+            CompletionCandidate::new(p.id.clone()).help(Some(help.into()))
+        })
+        .collect()
+}
+
+/// Completer of `join remove`: the joined phones, live.
+pub fn joined(current: &OsStr) -> Vec<CompletionCandidate> {
+    let prefix = current.to_string_lossy().into_owned();
+    match ask(|c| async move { c.joins().await }) {
+        Some(phones) => joined_candidates(&phones, &prefix, crate::scan::service::unix_now()),
+        None => Vec::new(),
+    }
+}
+
 /// Key names starting with `prefix`, described by what they press.
 pub fn key_candidates(prefix: &str) -> Vec<CompletionCandidate> {
     crate::keycodes::KEYS
@@ -753,6 +795,27 @@ mod tests {
     }
 
     #[test]
+    fn joined_phones_complete_by_id_with_their_name() {
+        let phone = |id: &str, name: &str| crate::join::JoinedView {
+            id: id.into(),
+            name: name.into(),
+            model: "Pixel 5".into(),
+            device: Some("px5".into()),
+            joined: 1,
+            last_seen: Some(1000),
+            connected: false,
+            serial: None,
+        };
+        let all = [phone("ab12", "My phone"), phone("cd34", "Other")];
+        let got = joined_candidates(&all, "ab", 1000);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].get_value(), "ab12");
+        let help = got[0].get_help().unwrap().to_string();
+        assert_eq!(help, "My phone · Pixel 5 · is px5 · last seen just now");
+        assert_eq!(joined_candidates(&all, "", 1000).len(), 2);
+    }
+
+    #[test]
     fn scan_targets_complete_from_the_cached_results() {
         use crate::render::tests::scan_row;
         use crate::scan::api::HostView;
@@ -1100,7 +1163,7 @@ mod tests {
                     .unwrap(),
             )
         };
-        assert_eq!(complete(&["adbhub", "jo"], 1), ["jobs"]);
+        assert_eq!(complete(&["adbhub", "jo"], 1), ["jobs", "join"]);
         assert!(complete(&["adbhub", "jobs", "--"], 2).contains(&"--json".to_owned()));
         let got = complete(&["adbhub", "app", "p11", "a.b", "uninstall", "--"], 5);
         assert!(got.contains(&"--no-wait".to_owned()), "{got:?}");

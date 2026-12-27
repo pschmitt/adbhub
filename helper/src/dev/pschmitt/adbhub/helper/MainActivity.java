@@ -1,6 +1,7 @@
 package dev.pschmitt.adbhub.helper;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -15,9 +16,11 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -45,6 +48,13 @@ public final class MainActivity extends Activity {
   private final Runnable refresh = this::refreshTick;
   private float density;
 
+  private StatusCard joined;
+  private StatusCard adb;
+  private View leave;
+  /** Set while joining or leaving, and to what went wrong. */
+  private String joining;
+  private String joinError;
+
   private StatusCard access;
   private StatusCard hub;
   private StatusCard shizuku;
@@ -65,9 +75,14 @@ public final class MainActivity extends Activity {
 
     col.addView(header());
 
+    joined = new StatusCard("Your hub");
+    col.addView(joined.root, cardParams(dp(28)));
+    adb = new StatusCard("Remote control");
+    col.addView(adb.root, cardParams(dp(12)));
+
     access = new StatusCard("Notification access");
-    col.addView(access.root, cardParams(dp(28)));
-    hub = new StatusCard("Hub connection");
+    col.addView(access.root, cardParams(dp(12)));
+    hub = new StatusCard("Notifications");
     col.addView(hub.root, cardParams(dp(12)));
     shizuku = new StatusCard("Shizuku");
     col.addView(shizuku.root, cardParams(dp(12)));
@@ -82,6 +97,9 @@ public final class MainActivity extends Activity {
         cardParams(dp(10)));
     col.addView(linkButton("Report an issue", "Bugs and ideas", REPO + "/issues", false), cardParams(dp(10)));
 
+    leave = plainButton("Leave the hub", v -> confirmLeave());
+    col.addView(leave, cardParams(dp(28)));
+
     TextView footer = text("GPL-3.0  ·  made for adbhub", 12, MUTED, Typeface.NORMAL);
     footer.setGravity(Gravity.CENTER);
     footer.setPadding(0, dp(32), 0, 0);
@@ -92,11 +110,19 @@ public final class MainActivity extends Activity {
     scroll.setFillViewport(true);
     scroll.addView(col);
     setContentView(scroll);
+    if (state == null) handleLink(getIntent());
+  }
+
+  @Override
+  protected void onNewIntent(Intent intent) {
+    super.onNewIntent(intent);
+    handleLink(intent);
   }
 
   @Override
   protected void onResume() {
     super.onResume();
+    if (RelayService.link == RelayService.Link.OFF) RelayService.start(this);
     refreshTick();
   }
 
@@ -107,6 +133,7 @@ public final class MainActivity extends Activity {
   }
 
   private void refreshTick() {
+    showHub();
     boolean granted = listenerEnabled();
     Shell.State shell = Shell.state(this);
     if (granted) {
@@ -137,6 +164,248 @@ public final class MainActivity extends Activity {
     showShizuku(shell);
     handler.removeCallbacks(refresh);
     handler.postDelayed(refresh, REFRESH_MS);
+  }
+
+  // --- hub -------------------------------------------------------------------------------
+
+  private void showHub() {
+    Hub h = Hub.load(this);
+    leave.setVisibility(h == null ? View.GONE : View.VISIBLE);
+    adb.root.setVisibility(h == null ? View.GONE : View.VISIBLE);
+    if (joining != null) {
+      joined.set(ACCENT, joining, "", null, null);
+      return;
+    }
+    if (h == null) {
+      String why = joinError != null ? joinError : RelayService.error;
+      joined.set(
+          why == null ? MUTED : AMBER,
+          "Not joined",
+          why != null ? why : "Reach this phone from your hub, from any network",
+          "Join",
+          v -> askHub());
+      return;
+    }
+    boolean up = RelayService.link == RelayService.Link.CONNECTED;
+    if (up) {
+      joined.set(GREEN, h.host(), "Connected", null, null);
+    } else {
+      String why = RelayService.error;
+      joined.set(AMBER, h.host(), why == null ? "Connecting" : "Not connected: " + why, null, null);
+    }
+    String state = RelayService.adb;
+    String doing = RelayService.pairing;
+    if (!up) {
+      adb.set(MUTED, "Waiting", "Needs the connection to the hub", null, null);
+    } else if (state.equals("device")) {
+      adb.set(GREEN, "Ready", "Your hub can control this phone", null, null);
+    } else if (RelayService.pairingBusy) {
+      adb.set(ACCENT, "Pairing", doing == null ? "" : doing, null, null);
+    } else if (state.isEmpty()) {
+      adb.set(ACCENT, "Checking", "Looking for adb on this phone", null, null);
+    } else if (state.equals("unauthorized")) {
+      adb.set(AMBER, "Confirm on this phone", "Allow debugging in the dialog Android shows", null, null);
+    } else {
+      String hint =
+          Shell.state(this) == Shell.State.READY
+              ? "Shizuku can do this now"
+              : state.equals("none")
+                  ? "Turn on Wireless debugging in the developer options"
+                  : "Your hub has to be paired with this phone once";
+      adb.set(AMBER, "Set up needed", doing != null ? doing : hint, "Pair", v -> pair());
+    }
+  }
+
+  private void pair() {
+    if (Shell.state(this) != Shell.State.READY) {
+      if (!RelayService.canNotify(this)) {
+        // The code is typed into a notification.
+        requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 1);
+        return;
+      }
+      Intent dev = new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
+      // Scrolls to the entry where the Settings app supports it.
+      Bundle args = new Bundle();
+      args.putString(":settings:fragment_args_key", "toggle_adb_wireless");
+      dev.putExtra(":settings:fragment_args_key", "toggle_adb_wireless");
+      dev.putExtra(":settings:show_fragment_args", args);
+      try {
+        startActivity(dev);
+      } catch (ActivityNotFoundException e) {
+        joinError = "This phone has no developer options screen";
+      }
+    }
+    RelayService.pair(this);
+    refreshTick();
+  }
+
+  @Override
+  public void onRequestPermissionsResult(int request, String[] names, int[] results) {
+    if (RelayService.canNotify(this)) pair();
+  }
+
+  /** adbhub://join?hub=https://...&code=... */
+  private void handleLink(Intent intent) {
+    Uri link = intent == null ? null : intent.getData();
+    if (link == null || !"adbhub".equals(link.getScheme())) return;
+    setIntent(new Intent(this, MainActivity.class));
+    String url = Hub.normalize(link.getQueryParameter("hub"));
+    String code = link.getQueryParameter("code");
+    if (url == null || code == null) {
+      joinError = "That join link is not valid";
+      return;
+    }
+    confirmJoin(url, code);
+  }
+
+  private void askHub() {
+    EditText address = field("Hub, for example adb.example.com", InputType.TYPE_TEXT_VARIATION_URI);
+    EditText code = field("Join code (empty: sign in)", InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+    LinearLayout form = new LinearLayout(this);
+    form.setOrientation(LinearLayout.VERTICAL);
+    form.setPadding(dp(22), dp(8), dp(22), 0);
+    form.addView(address);
+    form.addView(code);
+    dialog()
+        .setTitle("Join a hub")
+        .setMessage("Scan the QR code of your hub with the camera app, or type its address.")
+        .setView(form)
+        .setNegativeButton("Cancel", null)
+        .setPositiveButton(
+            "Next",
+            (d, w) -> {
+              String url = Hub.normalize(address.getText().toString());
+              String typed = code.getText().toString().trim();
+              if (url == null) {
+                joinError = "That is not an https address";
+                refreshTick();
+              } else if (typed.isEmpty()) {
+                // Signs in there (password, passkey), then comes back with a code.
+                open(url + "/join/start");
+              } else {
+                confirmJoin(url, typed);
+              }
+            })
+        .show();
+  }
+
+  private void confirmJoin(String url, String code) {
+    Hub old = Hub.load(this);
+    String host = Uri.parse(url).getAuthority();
+    dialog()
+        .setTitle("Join " + host + "?")
+        .setMessage(
+            "Everyone who can use this hub gets full control of this phone: its screen, files, apps and a shell,"
+                + " from anywhere.\n\nOnly join a hub you trust. You can leave at any time."
+                + (old == null ? "" : "\n\nThis replaces " + old.host() + "."))
+        .setNegativeButton("Cancel", null)
+        .setPositiveButton("Join", (d, w) -> join(url, code))
+        .show();
+  }
+
+  private void join(String url, String code) {
+    joining = "Joining\u2026";
+    joinError = null;
+    refreshTick();
+    inBackground(
+        () -> {
+          Hub old = Hub.load(this);
+          Hub.join(this, url, code);
+          if (old != null) {
+            try {
+              old.leave();
+            } catch (java.io.IOException ignored) {
+              // It may be gone; its list still shows the phone.
+            }
+          }
+        },
+        () -> {
+          stopService(new Intent(this, RelayService.class));
+          RelayService.error = null;
+          RelayService.start(this);
+          if (!RelayService.canNotify(this)) {
+            requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 2);
+          }
+        });
+  }
+
+  private void confirmLeave() {
+    Hub h = Hub.load(this);
+    if (h == null) return;
+    dialog()
+        .setTitle("Leave " + h.host() + "?")
+        .setMessage("The hub can no longer reach this phone through this app. To come back you need a new code.")
+        .setNegativeButton("Cancel", null)
+        .setPositiveButton(
+            "Leave",
+            (d, w) -> {
+              joining = "Leaving\u2026";
+              refreshTick();
+              stopService(new Intent(this, RelayService.class));
+              inBackground(
+                  () -> {
+                    // Leaving works without the hub too; it then still lists the phone.
+                    Hub.forget(this);
+                    try {
+                      h.leave();
+                    } catch (java.io.IOException e) {
+                      throw new java.io.IOException("Left, but the hub was not told: " + e.getMessage());
+                    }
+                  },
+                  () -> {});
+            })
+        .show();
+  }
+
+  private interface Work {
+    void run() throws java.io.IOException;
+  }
+
+  private void inBackground(Work work, Runnable done) {
+    new Thread(
+            () -> {
+              String failed = null;
+              try {
+                work.run();
+              } catch (java.io.IOException | RuntimeException e) {
+                failed = e.getMessage() == null ? e.toString() : e.getMessage();
+              }
+              String problem = failed;
+              handler.post(
+                  () -> {
+                    joining = null;
+                    joinError = problem;
+                    if (problem == null) done.run();
+                    refreshTick();
+                  });
+            },
+            "join")
+        .start();
+  }
+
+  private AlertDialog.Builder dialog() {
+    return new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert);
+  }
+
+  private EditText field(String hint, int variation) {
+    EditText e = new EditText(this);
+    e.setHint(hint);
+    e.setSingleLine(true);
+    e.setInputType(InputType.TYPE_CLASS_TEXT | variation);
+    return e;
+  }
+
+  private View plainButton(String label, View.OnClickListener click) {
+    TextView t = text(label, 14, TEXT, Typeface.BOLD);
+    t.setGravity(Gravity.CENTER);
+    t.setPadding(dp(18), dp(14), dp(18), dp(14));
+    t.setBackground(
+        new RippleDrawable(
+            ColorStateList.valueOf(0x3360A5FA),
+            rounded(SURFACE, 16, BORDER),
+            rounded(Color.WHITE, 16, Color.TRANSPARENT)));
+    t.setOnClickListener(click);
+    return t;
   }
 
   private void showShizuku(Shell.State state) {

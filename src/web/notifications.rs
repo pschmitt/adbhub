@@ -817,6 +817,7 @@ mod tests {
             keep_awake: crate::keepawake::KeepAwake::load(&dir),
             unmute: crate::unmute::Unmute::load(&dir),
             hidden: crate::hidden::HiddenStore::in_memory(),
+            joins: crate::join::JoinHub::load(&dir).await.unwrap(),
             registry,
             config: cfg,
         });

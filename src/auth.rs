@@ -390,7 +390,17 @@ fn is_public(path: &str) -> bool {
             | "/icon-192.png"
             | "/icon-512.png"
             | "/icon-maskable-512.png"
+            // Joining with the helper app: these check a code or the phone's own
+            // credential themselves (src/web/join.rs).
+            | "/join"
+            | "/join/helper.apk"
+            | "/api/join/redeem"
+            | "/api/join/leave"
+            | "/api/join/control"
     ) || path.starts_with("/auth/oidc/")
+        || path
+            .strip_prefix("/api/join/data/")
+            .is_some_and(|open| !open.is_empty() && !open.contains('/'))
     {
         return true;
     }
@@ -701,7 +711,7 @@ fn secure_attr(headers: &HeaderMap) -> &'static str {
 }
 
 /// Whether the first `X-Forwarded-Proto` value (the proxy in front) is `https`.
-fn forwarded_https(headers: &HeaderMap) -> bool {
+pub(crate) fn forwarded_https(headers: &HeaderMap) -> bool {
     headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
@@ -767,7 +777,7 @@ fn sanitize_return(path: &str) -> String {
 
 /// The host the browser used: the first `X-Forwarded-Host` value, else
 /// `Host`. With a non-empty `allowed` list, only a host on it counts.
-fn request_host<'a>(allowed: &[String], headers: &'a HeaderMap) -> Option<&'a str> {
+pub(crate) fn request_host<'a>(allowed: &[String], headers: &'a HeaderMap) -> Option<&'a str> {
     let ok = |h: &&str| {
         !h.is_empty()
             && !h.contains(['/', '\\', '@', ' '])
@@ -870,6 +880,18 @@ mod tests {
         assert!(!is_public("/dev/zf10/icon.png"));
         assert!(!is_public("/dev/zf10/x/sw.js"));
         assert!(!is_public("/api/devices"));
+        assert!(is_public("/join") && is_public("/api/join/data/abc"));
+        assert!(!is_public("/api/join/data/") && !is_public("/api/join/data/a/b"));
+        // Creating codes, listing and removing phones need a session.
+        for path in [
+            "/join/start",
+            "/api/joins",
+            "/api/joins/codes",
+            "/api/joins/x",
+            "/api/join",
+        ] {
+            assert!(!is_public(path), "{path}");
+        }
         assert!(!is_public("/auth/me"));
         assert!(!is_public("/"));
     }

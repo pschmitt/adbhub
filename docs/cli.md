@@ -34,6 +34,9 @@ adbhub shell <device> [-- CMD...]             # adb shell, exit code passed thro
 adbhub scan [--node N] [--subnet CIDR] [--port N] [--cached] [--show-connected] [--json]  # find devices on the network
 adbhub scan dismiss <ip:port> [--undo]        # hide a scan result
 adbhub scan connect <ip:port>                 # adb connect a scan result
+adbhub join [--device DEVICE] [--json]        # one-time QR code that joins a phone with the helper app (see join.md)
+adbhub join list [--json]                     # the phones that joined
+adbhub join remove <id>                       # revoke one: it can no longer connect
 adbhub key <device> <key>...                  # press device keys: home, back, power, volume-up, mute, ...
 adbhub screen <device> on|off                 # wake the screen or turn it off
 adbhub volume <device> [N|N%|+N|-N|mute|unmute]  # show or change the media volume
@@ -119,7 +122,8 @@ In the list:
   scans, `c` connects, `p` pairs the selected result (asks for the code), `m` types a
   host:port to connect to (`enter`) or, after `tab`, a pairing code to pair with,
   `d` dismisses, `u` restores, `a` shows dismissed results, `o` shows connected devices (hidden by default), `?` lists the states, `y`
-  copies the `devices.<id>.connect` Nix snippet (OSC 52), `r` reloads, `esc` goes back
+  copies the `devices.<id>.connect` Nix snippet (OSC 52), `J` opens [joining a phone](join.md) (`n` new QR code,
+  `tab` which device the phone is, `d` removes a joined phone), `r` reloads, `esc` goes back
 - `N`: the [notification](notifications.md#the-notification-manager) view of the device: `h` hide (or show again),
   `a` hide the app, `c` hide the channel, `d` dismiss (`u` undoes it for 5 seconds), `H` `S` `Y`
   toggle show hidden, hide silent and hide system, `m` lists the hidden apps, channels and notifications to show

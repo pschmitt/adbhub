@@ -63,6 +63,8 @@ Android), and `declaroid` plans and applies run from the same UI or CLI.
 - **Network scan**: finds ADB devices on the network (mDNS and an ADB handshake
   probe) from the hub or any node, in the Web UI (one Add device dialog that also
   connects and pairs by hand), the TUI and the CLI, and tells you about new ones. See [Network scan](docs/scan.md).
+- **Join a phone**: scan a QR code and the helper app connects the phone to the hub by
+  itself, from any network, without a VPN or tunnel. See [Joining a phone](docs/join.md).
 - **NixOS module**: configures the daemon, `adb-server`, per-device proxy
   ports, reverse SSH tunnel accounts, and firewall rules declaratively. See
   [NixOS](docs/nix.md).
@@ -117,6 +119,7 @@ apps as PWAs.
 | [Declaroid](docs/declaroid.md) | Declarative app provisioning integration and streaming logs |
 | [Settings](docs/settings.md) | Settings tab: quick settings, raw settings editor, HTTP endpoints |
 | [Lite mode](docs/lite-mode.md) | Web UI on a slow or mobile connection: detection, thresholds, what it trims |
+| [Joining a phone](docs/join.md) | One-time QR codes, pairing with or without Shizuku, security, protocol |
 | [Network scan](docs/scan.md) | Finding devices on the network: mDNS, probe, nodes, periodic scans, API |
 | [Screenshots](docs/screenshot.md) | Smart screenshots (screencap, scrcpy for secure windows) in the web UI, TUI and CLI |
 | [Device audio](docs/audio.md) | Optional device audio in the web Screen view (Opus over WebCodecs), `adbhub scrcpy --audio` |

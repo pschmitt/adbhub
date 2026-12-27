@@ -390,12 +390,13 @@ pub fn select_device<'a>(
     prefer_usb: bool,
     own_proxy_ports: &[u16],
 ) -> Option<&'a AdbDevice> {
-    select_device_with_pref(devices, match_str, prefer_usb, None, own_proxy_ports)
+    let is_it = |d: &AdbDevice| d.matches(match_str);
+    select_device_with_pref(devices, is_it, prefer_usb, None, own_proxy_ports)
 }
 
 pub fn select_device_with_pref<'a>(
     devices: &'a [AdbDevice],
-    match_str: &str,
+    is_it: impl Fn(&AdbDevice) -> bool,
     prefer_usb: bool,
     preferred_transport: Option<&str>,
     own_proxy_ports: &[u16],
@@ -413,7 +414,7 @@ pub fn select_device_with_pref<'a>(
         {
             continue;
         }
-        if !dev.matches(match_str) {
+        if !is_it(dev) {
             continue;
         }
         if first.is_none() {
@@ -521,6 +522,13 @@ pub struct DeviceRegistry {
     preferred_transport: RwLock<HashMap<String, String>>,
     events: broadcast::Sender<Vec<DeviceView>>,
     addrs: addrs::AddrCache,
+    /// The phones that joined with the helper app.
+    joins: std::sync::OnceLock<Arc<crate::join::JoinHub>>,
+}
+
+/// View ID of a joined phone that is no configured device.
+fn joined_id(id: &str) -> String {
+    format!("joined-{id}")
 }
 
 impl DeviceRegistry {
@@ -540,7 +548,29 @@ impl DeviceRegistry {
             preferred_transport: RwLock::new(HashMap::new()),
             events,
             addrs: addrs::AddrCache::default(),
+            joins: std::sync::OnceLock::new(),
         })
+    }
+
+    pub fn set_joins(&self, joins: Arc<crate::join::JoinHub>) {
+        let _ = self.joins.set(joins);
+    }
+
+    /// The joined phone behind `dev`, if it is one.
+    fn joined(&self, dev: &AdbDevice) -> Option<crate::join::Tag> {
+        if dev.server.is_some() {
+            return None;
+        }
+        self.joins.get()?.tag(&dev.serial)
+    }
+
+    /// Whether `dev` is the configured device `id`. A joined phone names its own
+    /// model, so for one only the device it was joined as counts.
+    fn is_device(&self, dev: &AdbDevice, id: &str, cfg: &DeviceConfig) -> bool {
+        match self.joined(dev) {
+            Some(tag) => tag.device.as_deref() == Some(id),
+            None => dev.matches(&cfg.match_str),
+        }
     }
 
     /// The local adb server. For anything acting on a device use [`Self::adb_for`].
@@ -628,21 +658,33 @@ impl DeviceRegistry {
                 .is_some_and(|p| p.is_proxy_port(port))
     }
 
-    /// The devices a configured device may be: those of the server it is pinned to,
-    /// or of every server (local first) when unpinned. Local connections to our own
-    /// proxy ports are never candidates.
-    fn candidates(&self, live: &[AdbDevice], server: Option<&str>) -> Vec<AdbDevice> {
+    /// The connections of the configured device `id`: on the server it is pinned to,
+    /// or on every server (local first) when unpinned. Local connections to our own
+    /// proxy ports are never candidates. A connect target that does not match is
+    /// listed too, but never selected.
+    fn candidates(&self, live: &[AdbDevice], id: &str, cfg: &DeviceConfig) -> Vec<AdbDevice> {
         live.iter()
-            .filter(|d| server.is_none_or(|s| d.server.as_deref() == Some(s)))
+            .filter(|d| {
+                // A phone joined as this device counts even when it is pinned elsewhere.
+                self.joined(d).is_some()
+                    || cfg
+                        .server
+                        .as_deref()
+                        .is_none_or(|s| d.server.as_deref() == Some(s))
+            })
             .filter(|d| !self.is_proxied(d))
+            .filter(|d| {
+                self.is_device(d, id, cfg)
+                    || (self.joined(d).is_none() && cfg.connect.iter().any(|t| t == &d.serial))
+            })
             .cloned()
             .collect()
     }
 
     /// Candidate devices for a configured device (see [`Self::candidates`]).
-    pub async fn candidates_for(&self, cfg: &DeviceConfig) -> Vec<AdbDevice> {
+    pub async fn candidates_for(&self, id: &str, cfg: &DeviceConfig) -> Vec<AdbDevice> {
         let live = self.live().await;
-        self.candidates(&live, cfg.server.as_deref())
+        self.candidates(&live, id, cfg)
     }
 
     /// Split an unconfigured device ID into its server and the serial part.
@@ -664,21 +706,31 @@ impl DeviceRegistry {
         let prefs = self.preferred_transport.read().await;
         let pref = prefs.get(id).map(String::as_str);
         if let Some(cfg) = self.configured.get(id) {
-            let devs = self.candidates(&live, cfg.server.as_deref());
-            if let Some(dev) =
-                select_device_with_pref(&devs, &cfg.match_str, cfg.prefer_usb, pref, &[])
-            {
+            let devs = self.candidates(&live, id, cfg);
+            let is_it = |d: &AdbDevice| self.is_device(d, id, cfg);
+            if let Some(dev) = select_device_with_pref(&devs, is_it, cfg.prefer_usb, pref, &[]) {
                 return Ok(dev.clone());
             }
             return Err(AdbError::DeviceNotFound(id.to_owned()));
         }
+        if let Some(dev) = live.iter().find(|d| {
+            d.is_online()
+                && self
+                    .joined(d)
+                    .is_some_and(|t| d.serial == id || joined_id(&t.id) == id)
+        }) {
+            return Ok(dev.clone());
+        }
         let (server, needle) = self.split_id(id);
         let devs: Vec<AdbDevice> = live
             .iter()
-            .filter(|d| d.server.as_deref() == server && !self.is_proxied(d))
+            .filter(|d| {
+                d.server.as_deref() == server && !self.is_proxied(d) && self.joined(d).is_none()
+            })
             .cloned()
             .collect();
-        if let Some(dev) = select_device_with_pref(&devs, needle, true, pref, &[]) {
+        let is_it = |d: &AdbDevice| d.matches(needle);
+        if let Some(dev) = select_device_with_pref(&devs, is_it, true, pref, &[]) {
             return Ok(dev.clone());
         }
         Err(AdbError::DeviceNotFound(id.to_owned()))
@@ -692,16 +744,17 @@ impl DeviceRegistry {
             let (server, needle) = self.split_id(id);
             return live
                 .iter()
-                .filter(|d| d.is_online() && d.server.as_deref() == server && d.serial == needle)
+                .filter(|d| {
+                    d.is_online()
+                        && (self.joined(d).is_some_and(|t| joined_id(&t.id) == id)
+                            || (d.server.as_deref() == server && d.serial == needle))
+                })
                 .map(|d| (d.serial.clone(), d.transport_kind()))
                 .collect();
         };
-        self.candidates(&live, cfg.server.as_deref())
+        self.candidates(&live, id, cfg)
             .iter()
-            .filter(|dev| {
-                dev.is_online()
-                    && (dev.matches(&cfg.match_str) || cfg.connect.iter().any(|t| t == &dev.serial))
-            })
+            .filter(|dev| dev.is_online())
             .map(|d| (d.serial.clone(), d.transport_kind()))
             .collect()
     }
@@ -836,18 +889,15 @@ impl DeviceRegistry {
         let mut claimed_serials: Vec<(Option<String>, String)> = Vec::new();
 
         for (name, cfg) in &self.configured {
-            let devs = self.candidates(live, cfg.server.as_deref());
+            let devs = self.candidates(live, name, cfg);
             // Claim every live transport belonging to this configured device (USB, Wi-Fi, tunnel)
             let mut transports = Vec::new();
             for dev in &devs {
-                let matches_target = cfg.connect.iter().any(|t| t == &dev.serial);
-                if dev.matches(&cfg.match_str) || matches_target {
-                    claimed_serials.push((dev.server.clone(), dev.serial.clone()));
-                    if dev.is_online() {
-                        let kind = dev.transport_kind().to_owned();
-                        if !transports.contains(&kind) {
-                            transports.push(kind);
-                        }
+                claimed_serials.push((dev.server.clone(), dev.serial.clone()));
+                if dev.is_online() {
+                    let kind = dev.transport_kind().to_owned();
+                    if !transports.contains(&kind) {
+                        transports.push(kind);
                     }
                 }
             }
@@ -868,7 +918,8 @@ impl DeviceRegistry {
                 .collect();
 
             let pref = prefs.get(name).map(String::as_str);
-            let matched = select_device_with_pref(&devs, &cfg.match_str, cfg.prefer_usb, pref, &[]);
+            let is_it = |d: &AdbDevice| self.is_device(d, name, cfg);
+            let matched = select_device_with_pref(&devs, is_it, cfg.prefer_usb, pref, &[]);
             if let Some(dev) = matched {
                 let form_factor = detect_form_factor(
                     name,
@@ -952,7 +1003,11 @@ impl DeviceRegistry {
         extras.sort_by_key(|d| !d.is_usb());
 
         for dev in extras {
-            if let (Some(m), Some(d)) = (&dev.model, &dev.device) {
+            let joined = self.joined(dev);
+            // A joined phone is its own device, whatever model it names.
+            if joined.is_none()
+                && let (Some(m), Some(d)) = (&dev.model, &dev.device)
+            {
                 let key = (dev.server.clone(), m.clone(), d.clone());
                 if seen_extra_models.contains(&key) {
                     continue;
@@ -967,8 +1022,14 @@ impl DeviceRegistry {
                 dev.device.as_deref(),
             );
             views.push(DeviceView {
-                id: extra_id(dev),
-                label: dev.model.clone().unwrap_or_else(|| dev.serial.clone()),
+                id: joined
+                    .as_ref()
+                    .map_or_else(|| extra_id(dev), |t| joined_id(&t.id)),
+                label: joined
+                    .as_ref()
+                    .map(|t| t.name.clone())
+                    .or_else(|| dev.model.clone())
+                    .unwrap_or_else(|| dev.serial.clone()),
                 configured: false,
                 online: dev.is_online(),
                 serial: Some(dev.serial.clone()),
@@ -1094,6 +1155,65 @@ ABC12345               device usb:1-2 product:clover model:MI_PAD_4 device:clove
             transport_id: None,
             server: None,
         }
+    }
+
+    #[tokio::test]
+    async fn a_joined_phone_is_only_the_device_it_was_joined_as() {
+        let dir = std::env::temp_dir().join(format!("adbhub-joined-reg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let joins = crate::join::JoinHub::load(&dir).await.unwrap();
+        let mut serials = Vec::new();
+        for device in [None, Some("px5".to_owned())] {
+            let code = joins.create_code(device).unwrap().code;
+            let id = joins.redeem(&code, "Guest", "Pixel 5").await.unwrap().id;
+            serials.push((id.clone(), joins.serial(&id).unwrap()));
+        }
+        let cfg = DeviceConfig {
+            match_str: "Pixel_5".into(),
+            rbw_pin: None,
+            pin_command: Some("true".into()),
+            ..DeviceConfig::default()
+        };
+        let reg = DeviceRegistry::new(
+            AdbClient::new("127.0.0.1:1"),
+            BTreeMap::new(),
+            BTreeMap::from([("px5".to_owned(), cfg)]),
+            Vec::new(),
+        );
+        reg.set_joins(joins.clone());
+        let (guest, guest_serial) = &serials[0];
+        let (_, own_serial) = &serials[1];
+
+        // The guest names the same model, and is the only one online.
+        let views = reg
+            .store(None, vec![dev(guest_serial, "Pixel_5", false)])
+            .await;
+        let px5 = views.iter().find(|v| v.id == "px5").unwrap();
+        assert!(!px5.online && px5.can_unlock);
+        assert!(reg.resolve("px5").await.is_err());
+        let view = views.iter().find(|v| v.id != "px5").unwrap();
+        assert_eq!(view.id, format!("joined-{guest}"));
+        assert_eq!((view.label.as_str(), view.can_unlock), ("Guest", false));
+        assert_eq!(&reg.resolve(&view.id).await.unwrap().serial, guest_serial);
+        assert!(reg.resolve("Pixel").await.is_err());
+
+        // The phone joined as px5 is px5, whatever model it names; both are listed.
+        let both = vec![
+            dev(guest_serial, "Pixel_5", false),
+            dev(own_serial, "Other", false),
+        ];
+        let views = reg.store(None, both).await;
+        assert_eq!(views.len(), 2);
+        assert_eq!(&reg.resolve("px5").await.unwrap().serial, own_serial);
+
+        // Removed, but adb still lists it: nobody's device.
+        joins.remove(guest).unwrap();
+        let views = reg
+            .store(None, vec![dev(guest_serial, "Pixel_5", false)])
+            .await;
+        assert!(!views.iter().find(|v| v.id == "px5").unwrap().online);
+        assert!(reg.resolve("px5").await.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

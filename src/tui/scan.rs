@@ -24,6 +24,8 @@ pub enum Act {
     /// Leave the scan view.
     Close,
     Reload,
+    /// Join a phone with the helper app.
+    Join,
     /// Scan from the selected host.
     Scan,
     Connect,
@@ -254,6 +256,7 @@ impl ScanView {
             }
             KeyCode::Enter | KeyCode::Char('s') => Act::Scan,
             KeyCode::Char('r') => Act::Reload,
+            KeyCode::Char('J') => Act::Join,
             KeyCode::Char('a') => {
                 self.show_dismissed = !self.show_dismissed;
                 self.clamp();
@@ -720,13 +723,14 @@ pub fn draw(f: &mut Frame<'_>, v: &ScanView, notice: Option<&Notice>, th: &Theme
                 ("c", "connect", 2),
                 ("p", "pair", 3),
                 ("m", "by address", 2),
+                ("J", "join phone", 2),
                 ("d", "dismiss", 4),
                 ("u", "restore", 5),
-                ("a", "dismissed", 5),
+                ("a", "dismissed", 7),
                 ("o", "connected", 7),
                 ("?", "states", 8),
                 ("y", "nix snippet", 6),
-                ("r", "reload", 6),
+                ("r", "reload", 7),
                 ("esc", "back", 0),
             ],
             w,

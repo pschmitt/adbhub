@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Join adbhub</title>
+<link rel="icon" href="/icon.svg">
+<style>
+:root { color-scheme: light dark; --bg: #f5f6f8; --card: #fff; --text: #16181d; --dim: #5b6270; --line: #d9dce3; --accent: #1f7a4d; --on: #fff; }
+@media (prefers-color-scheme: dark) { :root { --bg: #101216; --card: #191c22; --text: #eceef2; --dim: #a0a7b4; --line: #2c313a; --accent: #3ddc84; --on: #06210f; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 30rem; margin: 0 auto; padding: 2rem 1rem 3rem; }
+header { display: flex; align-items: center; gap: .75rem; }
+h1 { font-size: 1.4rem; margin: 0; }
+ol { list-style: none; margin: 1.5rem 0; padding: 0; display: grid; gap: 1rem; }
+li, .note { background: var(--card); border: 1px solid var(--line); border-radius: .75rem; padding: 1rem; }
+h2 { font-size: 1rem; margin: 0 0 .25rem; }
+p { margin: 0 0 .75rem; color: var(--dim); }
+p:last-child { margin: 0; }
+.button { display: block; text-align: center; padding: .75rem 1rem; border-radius: .6rem; font-weight: 600; text-decoration: none; background: var(--accent); color: var(--on); }
+.button.plain { background: none; color: var(--text); border: 1px solid var(--line); }
+.button:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
+code { font: 600 1.1rem ui-monospace, monospace; color: var(--text); white-space: nowrap; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+<header><img src="/icon.svg" width="40" height="40" alt=""><h1>Join this phone to adbhub</h1></header>
+<ol>
+<li><h2>1. Install the helper</h2>
+<p>Skip this if the adbhub helper is on this phone already. Android asks before it installs an app from the browser.</p>
+<a class="button plain" href="/join/helper.apk">Download the helper</a></li>
+<li id="open"><h2>2. Join</h2>
+<p>The app shows which hub it joins before anything happens.</p>
+<a class="button" id="join">Open in the helper</a></li>
+<li id="nocode" hidden><h2>2. Get a code</h2>
+<p>This link has no join code. Create one in adbhub under "Add device", then scan it with this phone.</p></li>
+</ol>
+<div class="note" id="typed"><p>On a TV, or if the button does nothing, type this into the helper:</p>
+<p>Hub <code id="hub"></code></p><p>Code <code id="code"></code></p></div>
+<p style="margin-top:1rem">Whoever can use this hub gets full control of the phone: screen, files, apps and a shell. You can leave at any time in the helper.</p>
+</main>
+<script>
+const show = () => {
+  const code = decodeURIComponent(location.hash.slice(1));
+  const ok = /^[A-Za-z0-9 -]{8,40}$/.test(code);
+  document.getElementById('open').hidden = !ok;
+  document.getElementById('typed').hidden = !ok;
+  document.getElementById('nocode').hidden = ok;
+  if (!ok) return;
+  document.getElementById('hub').textContent = location.host;
+  document.getElementById('code').textContent = code;
+  document.getElementById('join').href = 'adbhub://join?hub=' + encodeURIComponent(location.origin) + '&code=' + encodeURIComponent(code);
+};
+addEventListener('hashchange', show);
+show();
+</script>
+</body>
+</html>

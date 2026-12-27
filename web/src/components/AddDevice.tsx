@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { done, toast, withToast } from "../toast";
 import { currentSubscription, ensureSubscription, pushCall, pushSupported, saveSubscription } from "../push";
 import { ConnectForm } from "./ConnectForm";
+import { JoinPhone } from "./JoinPhone";
 import "./AddDevice.css";
 
 export type ScanState =
@@ -447,6 +448,11 @@ export function AddDevice({ onClose, onOverview, onOpen }: Props) {
         </div>
 
         <h3 class="add-section" tabIndex={-1} ref={scanHeading}>
+          Join a phone
+        </h3>
+        <JoinPhone ago={ago} />
+
+        <h3 class="add-section">
           Scan network
         </h3>
         {error && <div class="modal-msg err">{error}</div>}

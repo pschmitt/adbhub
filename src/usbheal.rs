@@ -147,11 +147,8 @@ pub fn spawn(name: String, cfg: DeviceConfig, registry: Arc<DeviceRegistry>) {
         loop {
             tokio::time::sleep(CHECK_INTERVAL).await;
             // Wherever the device is attached: local adb server or a cluster node.
-            let live = registry.candidates_for(&cfg).await;
-            let mine: Vec<&AdbDevice> = live
-                .iter()
-                .filter(|d| d.matches(&cfg.match_str) || cfg.connect.iter().any(|t| t == &d.serial))
-                .collect();
+            let live = registry.candidates_for(&name, &cfg).await;
+            let mine: Vec<&AdbDevice> = live.iter().collect();
             let has_usb = mine.iter().any(|d| d.is_usb());
             let net = mine.iter().find(|d| d.is_online() && !d.is_usb());
 

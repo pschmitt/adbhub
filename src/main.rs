@@ -12,6 +12,7 @@ mod declaroid;
 mod helper;
 mod hidden;
 mod imgout;
+mod join;
 mod keepawake;
 mod keycodes;
 mod lastshot;
@@ -25,6 +26,7 @@ mod pkgwatch;
 mod proxy;
 mod push;
 mod pwa_icon;
+mod qr;
 mod render;
 mod scan;
 mod scrcpy;
@@ -283,6 +285,9 @@ enum Commands {
     },
     /// Find ADB devices on the network (mDNS and a probe of the usual ports).
     Scan(ScanArgs),
+    /// Join a phone with the helper app: print a one-time QR code, or list and
+    /// remove the phones that joined.
+    Join(JoinArgs),
     /// Take a screenshot: via `screencap`, or via scrcpy when a secure window
     /// (FLAG_SECURE) would come out black. Shown inline on terminals that can
     /// draw images, else saved to `./<device>-<timestamp>.png`.
@@ -482,6 +487,34 @@ enum ScreenState {
     On,
     /// Turn the screen off (KEYCODE_SLEEP).
     Off,
+}
+
+#[derive(clap::Args)]
+#[command(args_conflicts_with_subcommands = true)]
+struct JoinArgs {
+    /// The configured device this phone is (default: a new device).
+    #[arg(long, value_name = "DEVICE", add = ArgValueCompleter::new(complete::configured_device))]
+    device: Option<String>,
+    /// Print the code and the link as JSON instead of a QR code.
+    #[arg(long)]
+    json: bool,
+    #[command(subcommand)]
+    action: Option<JoinAction>,
+}
+
+#[derive(Subcommand)]
+enum JoinAction {
+    /// List the phones that joined.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a joined phone: it can no longer connect.
+    Remove {
+        /// The phone's ID (see `adbhub join list`).
+        #[arg(value_name = "ID", add = ArgValueCompleter::new(complete::joined))]
+        id: String,
+    },
 }
 
 #[derive(clap::Args)]
@@ -1092,6 +1125,9 @@ async fn run() -> Result<()> {
             )
             .await
         }
+        Commands::Join(args) => {
+            join_command(&HubClient::new(&url, &cli.token_file), args, &out).await
+        }
         Commands::Scan(args) => {
             let client = HubClient::new(&url, &cli.token_file);
             scan_command(&client, args, &out).await
@@ -1288,6 +1324,64 @@ async fn run() -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// `adbhub join` and its subcommands.
+async fn join_command(client: &HubClient, args: JoinArgs, out: &style::Style) -> Result<()> {
+    match args.action {
+        Some(JoinAction::List { json }) => {
+            let phones = client.joins().await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&phones)?);
+                return Ok(());
+            }
+            if phones.is_empty() {
+                println!("No phone has joined yet: run `adbhub join`.");
+            }
+            let now = scan::service::unix_now();
+            for p in &phones {
+                let paint = if p.connected {
+                    style::Paint::Green
+                } else {
+                    style::Paint::Dim
+                };
+                println!(
+                    "{}  {}  {}",
+                    p.id,
+                    out.paint(paint, &out.with_icon(style::Glyph::Phone, &p.name)),
+                    out.paint(style::Paint::Dim, &render::joined_detail(p, now))
+                );
+            }
+        }
+        Some(JoinAction::Remove { id }) => {
+            client.join_remove(&id).await?;
+            println!(
+                "{}",
+                out.paint(style::Paint::Green, &format!("removed {id}"))
+            );
+        }
+        None => {
+            let code = client.join_code(args.device.as_deref()).await?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&code)?);
+                return Ok(());
+            }
+            for line in qr::lines(&code.url)? {
+                if out.color {
+                    println!("\x1b[38;2;255;255;255;48;2;0;0;0m{line}\x1b[0m");
+                } else {
+                    println!("{line}");
+                }
+            }
+            println!("{}", code.url);
+            let note = format!(
+                "Scan it with the phone's camera. Works once, for {} minutes.",
+                code.expires_in / 60
+            );
+            println!("{}", out.paint(style::Paint::Dim, &note));
+        }
+    }
+    Ok(())
 }
 
 /// `adbhub scan` and its subcommands.
@@ -1886,6 +1980,8 @@ async fn run_server(cfg: Config) -> Result<()> {
         cfg.devices.clone(),
         cfg.own_proxy_ports(),
     );
+    let joins = join::JoinHub::load(&cfg.cache_dir).await?;
+    registry.set_joins(joins.clone());
     registry.spawn_tracker();
 
     let proxies = proxy::spawn_proxies(&cfg, &registry).await?;
@@ -1911,6 +2007,7 @@ async fn run_server(cfg: Config) -> Result<()> {
         keep_awake: keepawake::KeepAwake::load(&cfg.cache_dir),
         unmute: unmute::Unmute::load(&cfg.cache_dir),
         hidden: hidden::HiddenStore::load(&cfg.cache_dir),
+        joins,
         declaroid_jobs: Default::default(),
     });
     keepawake::spawn_recovery(state.clone());

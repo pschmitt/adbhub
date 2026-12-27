@@ -231,6 +231,24 @@ pub fn size(n: u64) -> String {
     }
 }
 
+/// What a joined phone is: its model, the device it was joined as, and its state.
+pub fn joined_detail(p: &crate::join::JoinedView, now: u64) -> String {
+    let state = match (p.connected, p.last_seen) {
+        (true, _) => "connected".to_owned(),
+        (false, Some(t)) => format!("last seen {}", ago(now, t)),
+        (false, None) => "never connected".to_owned(),
+    };
+    let mut parts = Vec::new();
+    if !p.model.is_empty() && p.model != p.name {
+        parts.push(p.model.clone());
+    }
+    if let Some(device) = &p.device {
+        parts.push(format!("is {device}"));
+    }
+    parts.push(state);
+    parts.join(" · ")
+}
+
 /// "just now", "5m ago", "2h ago", "3d ago".
 pub fn ago(now: u64, then: u64) -> String {
     let secs = now.saturating_sub(then);

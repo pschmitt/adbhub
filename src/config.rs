@@ -56,6 +56,9 @@ pub struct WebConfig {
     pub enable: bool,
     /// Largest APK accepted for installing from the web UI or CLI, in MiB.
     pub max_install_mb: u64,
+    /// The address phones reach the hub at (`https://...`), for the links that join
+    /// one. Unset: the address of the request that asks for the link.
+    pub public_url: Option<String>,
 }
 
 impl Default for WebConfig {
@@ -63,6 +66,7 @@ impl Default for WebConfig {
         Self {
             enable: true,
             max_install_mb: crate::apps::install::DEFAULT_MAX_MB,
+            public_url: None,
         }
     }
 }

@@ -209,6 +209,8 @@ pub struct Model {
     pub ask: Option<Ask>,
     /// The network scan view, when open.
     pub scan: Option<crate::tui::scan::ScanView>,
+    /// Joining a phone, over the add-device view.
+    pub join: Option<crate::tui::join::JoinView>,
     /// New (not known, not dismissed) devices the scans found: the marker on `n`.
     pub scan_new: usize,
     /// The notification view, when open.
@@ -761,6 +763,10 @@ pub fn draw(f: &mut Frame<'_>, m: &Model, th: &Theme, ui: &mut Ui) {
     let area = f.area();
     if layout::too_small(area) {
         draw_too_small(f, th, area);
+        return;
+    }
+    if let Some(join) = &m.join {
+        crate::tui::join::draw(f, join, m.notice.as_ref(), th);
         return;
     }
     if let Some(scan) = &m.scan {

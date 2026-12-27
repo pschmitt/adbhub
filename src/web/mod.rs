@@ -38,12 +38,14 @@ pub(crate) mod device_pwa;
 mod files;
 mod glance;
 mod install;
+mod join;
 mod logcat;
 mod notifications;
 mod pwa_icon_api;
 mod scan;
 mod stream;
 
+pub use join::{CodeReply, CodeRequest};
 pub use stream::StreamSlot;
 
 #[derive(Embed)]
@@ -236,6 +238,8 @@ pub struct AppState {
     pub unmute: Arc<crate::unmute::Unmute>,
     /// What each device's notification view hides.
     pub hidden: crate::hidden::HiddenStore,
+    /// Phones that joined with the helper app.
+    pub joins: Arc<crate::join::JoinHub>,
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -360,6 +364,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(settings::routes())
         .merge(notifications::routes())
         .merge(scan::routes())
+        .merge(join::routes())
         // WebSockets
         .route("/api/ws/events", get(ws_events))
         .route("/api/ws/scrcpy/{id}", get(ws_scrcpy))
@@ -2511,6 +2516,7 @@ mod confirm_tests {
             keep_awake: crate::keepawake::KeepAwake::load(&dir),
             unmute: crate::unmute::Unmute::load(&dir),
             hidden: crate::hidden::HiddenStore::in_memory(),
+            joins: crate::join::JoinHub::load(&dir).await.unwrap(),
             registry,
             config: cfg,
         });

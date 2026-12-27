@@ -8,14 +8,21 @@
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.pschmitt.adbhub.helper"
-    android:versionCode="6"
-    android:versionName="6">
+    android:versionCode="7"
+    android:versionName="7">
 
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
   <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
   <!-- Shizuku (optional): the helper sets itself up without adb. -->
   <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+  <!-- Joining a hub: the connection to it, kept up in the background. -->
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
   <application
       android:allowBackup="false"
@@ -26,12 +33,36 @@
     <activity
         android:name=".MainActivity"
         android:exported="true"
-        android:label="adbhub helper">
+        android:label="adbhub helper"
+        android:launchMode="singleTask">
       <intent-filter>
         <action android:name="android.intent.action.MAIN" />
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
+      <!-- adbhub://join?hub=...&code=... from the hub's join page. -->
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="adbhub" android:host="join" />
+      </intent-filter>
     </activity>
+    <service
+        android:name=".RelayService"
+        android:exported="false"
+        android:foregroundServiceType="specialUse">
+      <property
+          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+          android:value="Keeps the phone reachable for the adbhub server its user joined" />
+    </service>
+    <receiver
+        android:name=".StartReceiver"
+        android:exported="false">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+      </intent-filter>
+    </receiver>
     <meta-data
         android:name="moe.shizuku.client.V3_SUPPORT"
         android:value="true" />

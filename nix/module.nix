@@ -393,8 +393,11 @@ let
         };
       };
     }
-    // lib.optionalAttrs (!cfg.web.enable) {
-      web.enable = false;
+    // lib.optionalAttrs (!cfg.web.enable || cfg.publicUrl != null) {
+      web = {
+        inherit (cfg.web) enable;
+      }
+      // lib.optionalAttrs (cfg.publicUrl != null) { public_url = cfg.publicUrl; };
     }
     // {
       auth = {
@@ -466,6 +469,13 @@ in
       type = types.str;
       default = "127.0.0.1:8080";
       description = "HTTP/WebSocket listen address for adbhub.";
+    };
+
+    publicUrl = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "https://adb.example.com";
+      description = "Address phones reach the hub at, for the links that join one (default: the address of the request).";
     };
 
     adbAddr = mkOption {

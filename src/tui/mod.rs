@@ -7,6 +7,7 @@
 
 mod apps;
 mod embed;
+mod join;
 mod keys;
 mod layout;
 mod logcat;
@@ -242,6 +243,8 @@ enum ScanMsg {
     Badge(usize),
     Overview(Result<crate::scan::api::Overview, String>),
     Progress(crate::scan::scanner::Progress),
+    Joined(Result<Vec<crate::join::JoinedView>, String>),
+    JoinCode(Result<crate::web::CodeReply, String>),
     /// A scan ended: a summary, or why it failed.
     Done(Result<String, String>),
     Notice(Level, String),
@@ -811,6 +814,49 @@ impl App {
         });
     }
 
+    /// Load the joined phones in the background.
+    fn load_joins(&self) {
+        let (client, tx) = (self.client.clone(), self.scan_tx.clone());
+        tokio::spawn(async move {
+            let phones = client.joins().await.map_err(|e| format!("{e:#}"));
+            let _ = tx.send(ScanMsg::Joined(phones));
+        });
+    }
+
+    /// A key in the join view.
+    fn join_key(&mut self, key: KeyEvent) {
+        let Some(view) = self.m.join.as_mut() else {
+            return;
+        };
+        let (client, tx) = (self.client.clone(), self.scan_tx.clone());
+        match view.handle_key(key) {
+            join::Act::None => {}
+            join::Act::Close => self.m.join = None,
+            join::Act::Reload => {
+                self.load_joins();
+                self.m.notify(Level::Info, "reloading");
+            }
+            join::Act::Create(device) => {
+                self.m.notify(Level::Info, "creating a code");
+                tokio::spawn(async move {
+                    let code = client.join_code(device.as_deref()).await;
+                    let _ = tx.send(ScanMsg::JoinCode(code.map_err(|e| format!("{e:#}"))));
+                });
+            }
+            join::Act::Remove(id) => {
+                self.m.notify(Level::Info, "removing");
+                tokio::spawn(async move {
+                    let _ = tx.send(match client.join_remove(&id).await {
+                        Ok(()) => ScanMsg::Notice(Level::Ok, "removed".to_owned()),
+                        Err(e) => ScanMsg::Notice(Level::Err, format!("{e:#}")),
+                    });
+                    let phones = client.joins().await.map_err(|e| format!("{e:#}"));
+                    let _ = tx.send(ScanMsg::Joined(phones));
+                });
+            }
+        }
+    }
+
     /// Open the scan view.
     fn open_scan(&mut self) {
         self.m.scan = Some(ScanView::default());
@@ -851,6 +897,26 @@ impl App {
                     self.load_scan();
                 }
                 ScanMsg::Notice(level, text) => self.m.notify(level, text),
+                ScanMsg::Joined(result) => {
+                    let Some(v) = self.m.join.as_mut() else {
+                        continue;
+                    };
+                    match result {
+                        Ok(phones) => {
+                            if let Some(name) = v.set_phones(phones) {
+                                self.m.notify(Level::Ok, format!("{name} joined"));
+                            }
+                        }
+                        Err(e) => v.error = Some(e),
+                    }
+                }
+                ScanMsg::JoinCode(Ok(code)) => {
+                    if let Some(v) = self.m.join.as_mut() {
+                        v.set_code(code);
+                        self.m.notice = None;
+                    }
+                }
+                ScanMsg::JoinCode(Err(e)) => self.m.notify(Level::Err, e),
             }
         }
     }
@@ -1362,6 +1428,14 @@ impl App {
         match (act, row) {
             (ScanAct::None, _) => {}
             (ScanAct::Close, _) => self.m.scan = None,
+            (ScanAct::Join, _) => {
+                let configured = self.m.devices.iter().filter(|d| d.configured);
+                self.m.join = Some(join::JoinView::new(
+                    configured.map(|d| d.id.clone()).collect(),
+                ));
+                self.m.notice = None;
+                self.load_joins();
+            }
             (ScanAct::Reload, _) => {
                 self.load_scan();
                 self.m.notify(Level::Info, "reloading");
@@ -1640,6 +1714,7 @@ pub async fn run_tui(
 impl App {
     async fn event_loop(&mut self, terminal: &mut Term) -> Result<()> {
         let mut last = None::<Instant>;
+        let mut joins = Instant::now();
         loop {
             if last.is_none_or(|t| t.elapsed() >= REFRESH_EVERY) {
                 // First paint before the (possibly slow) first fetch.
@@ -1651,6 +1726,12 @@ impl App {
                     self.load_scan_badge();
                 }
                 last = Some(Instant::now());
+                self.dirty = true;
+            }
+            // Follows a phone that is joining, and the code's countdown.
+            if self.m.join.is_some() && joins.elapsed() >= Duration::from_secs(2) {
+                self.load_joins();
+                joins = Instant::now();
                 self.dirty = true;
             }
             self.poll_panes();
@@ -1825,6 +1906,10 @@ impl App {
                 KeyCode::Char('n' | 'N') | KeyCode::Esc => self.m.notify(Level::Info, "cancelled"),
                 _ => self.m.ask = Some(ask),
             }
+            return Ok(false);
+        }
+        if self.m.join.is_some() {
+            self.join_key(key);
             return Ok(false);
         }
         if self.m.scan.is_some() {
