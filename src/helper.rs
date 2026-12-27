@@ -189,7 +189,7 @@ fn set_up_commands(before: Option<u32>) -> Vec<(&'static str, String)> {
         cmds.push((
             "network access",
             format!(
-                "u=$(dumpsys package {HELPER_PKG} | grep -m1 -oE '(appId|userId)=[0-9]+'); \
+                "u=$(dumpsys package {HELPER_PKG} 2>/dev/null | grep -m1 -oE '(appId|userId)=[0-9]+'); \
                  CLASSPATH={REMOTE_APK} app_process / {UNBLOCK_CLASS} \"${{u#*=}}\" 2>&1"
             ),
         ));
