@@ -32,6 +32,8 @@ import android.widget.TextView;
  * and links. Built in code (no AndroidX), styled like the adbhub web UI.
  */
 public final class MainActivity extends Activity {
+  private static final int ASK_TO_PAIR = 1;
+  private static final int ASK_AFTER_JOIN = 2;
   private static final String REPO = "https://github.com/pschmitt/adbhub";
   private static final long REFRESH_MS = 3000;
 
@@ -110,19 +112,13 @@ public final class MainActivity extends Activity {
     scroll.setFillViewport(true);
     scroll.addView(col);
     setContentView(scroll);
-    if (state == null) handleLink(getIntent());
-  }
-
-  @Override
-  protected void onNewIntent(Intent intent) {
-    super.onNewIntent(intent);
-    handleLink(intent);
   }
 
   @Override
   protected void onResume() {
     super.onResume();
     if (RelayService.link == RelayService.Link.OFF) RelayService.start(this);
+    handleLink();
     refreshTick();
   }
 
@@ -176,6 +172,16 @@ public final class MainActivity extends Activity {
       joined.set(ACCENT, joining, "", null, null);
       return;
     }
+    if (RelayService.link != RelayService.Link.CONNECTED && Hub.networkBlocked(this)) {
+      joined.set(
+          AMBER,
+          h == null ? "Not joined" : h.host(),
+          "Android blocks this app's network access. Allow it in the app's data usage settings.",
+          "Open",
+          v -> openAppInfo());
+      if (h != null) adb.set(MUTED, "Waiting", "Needs the connection to the hub", null, null);
+      return;
+    }
     if (h == null) {
       String why = joinError != null ? joinError : RelayService.error;
       joined.set(
@@ -220,7 +226,7 @@ public final class MainActivity extends Activity {
     if (Shell.state(this) != Shell.State.READY) {
       if (!RelayService.canNotify(this)) {
         // The code is typed into a notification.
-        requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 1);
+        requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, ASK_TO_PAIR);
         return;
       }
       Intent dev = new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
@@ -241,14 +247,14 @@ public final class MainActivity extends Activity {
 
   @Override
   public void onRequestPermissionsResult(int request, String[] names, int[] results) {
-    if (RelayService.canNotify(this)) pair();
+    if (request == ASK_TO_PAIR && RelayService.canNotify(this)) pair();
   }
 
   /** adbhub://join?hub=https://...&code=... */
-  private void handleLink(Intent intent) {
-    Uri link = intent == null ? null : intent.getData();
-    if (link == null || !"adbhub".equals(link.getScheme())) return;
-    setIntent(new Intent(this, MainActivity.class));
+  private void handleLink() {
+    Uri link = LinkActivity.pending;
+    LinkActivity.pending = null;
+    if (link == null) return;
     String url = Hub.normalize(link.getQueryParameter("hub"));
     String code = link.getQueryParameter("code");
     if (url == null || code == null) {
@@ -324,7 +330,7 @@ public final class MainActivity extends Activity {
           RelayService.error = null;
           RelayService.start(this);
           if (!RelayService.canNotify(this)) {
-            requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 2);
+            requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, ASK_AFTER_JOIN);
           }
         });
   }
@@ -461,11 +467,13 @@ public final class MainActivity extends Activity {
     box.setGravity(Gravity.CENTER_HORIZONTAL);
 
     FrameLayout tile = new FrameLayout(this);
-    tile.setBackground(rounded(SURFACE, 28, BORDER));
+    // The launcher icon: its foreground is dark, so it needs the icon's own background.
+    int violet = getColor(getResources().getIdentifier("ic_launcher_background", "color", getPackageName()));
+    tile.setBackground(rounded(violet, 28, Color.TRANSPARENT));
     tile.setElevation(dp(6));
     ImageView logo = new ImageView(this);
     logo.setImageResource(getResources().getIdentifier("ic_launcher_foreground", "drawable", getPackageName()));
-    tile.addView(logo, new FrameLayout.LayoutParams(dp(104), dp(104), Gravity.CENTER));
+    tile.addView(logo, new FrameLayout.LayoutParams(dp(144), dp(144), Gravity.CENTER));
     box.addView(tile, new LinearLayout.LayoutParams(dp(96), dp(96)));
 
     TextView title = text("adbhub helper", 28, TEXT, Typeface.BOLD);
@@ -597,6 +605,11 @@ public final class MainActivity extends Activity {
   }
 
   // --- helpers -------------------------------------------------------------------------
+
+  private void openAppInfo() {
+    startActivity(
+        new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null)));
+  }
 
   private void open(String url) {
     try {
