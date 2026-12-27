@@ -112,19 +112,13 @@ public final class MainActivity extends Activity {
     scroll.setFillViewport(true);
     scroll.addView(col);
     setContentView(scroll);
-    if (state == null) handleLink(getIntent());
-  }
-
-  @Override
-  protected void onNewIntent(Intent intent) {
-    super.onNewIntent(intent);
-    handleLink(intent);
   }
 
   @Override
   protected void onResume() {
     super.onResume();
     if (RelayService.link == RelayService.Link.OFF) RelayService.start(this);
+    handleLink();
     refreshTick();
   }
 
@@ -257,10 +251,10 @@ public final class MainActivity extends Activity {
   }
 
   /** adbhub://join?hub=https://...&code=... */
-  private void handleLink(Intent intent) {
-    Uri link = intent == null ? null : intent.getData();
-    if (link == null || !"adbhub".equals(link.getScheme())) return;
-    setIntent(new Intent(this, MainActivity.class));
+  private void handleLink() {
+    Uri link = LinkActivity.pending;
+    LinkActivity.pending = null;
+    if (link == null) return;
     String url = Hub.normalize(link.getQueryParameter("hub"));
     String code = link.getQueryParameter("code");
     if (url == null || code == null) {
@@ -473,11 +467,13 @@ public final class MainActivity extends Activity {
     box.setGravity(Gravity.CENTER_HORIZONTAL);
 
     FrameLayout tile = new FrameLayout(this);
-    tile.setBackground(rounded(SURFACE, 28, BORDER));
+    // The launcher icon: its foreground is dark, so it needs the icon's own background.
+    int violet = getColor(getResources().getIdentifier("ic_launcher_background", "color", getPackageName()));
+    tile.setBackground(rounded(violet, 28, Color.TRANSPARENT));
     tile.setElevation(dp(6));
     ImageView logo = new ImageView(this);
     logo.setImageResource(getResources().getIdentifier("ic_launcher_foreground", "drawable", getPackageName()));
-    tile.addView(logo, new FrameLayout.LayoutParams(dp(104), dp(104), Gravity.CENTER));
+    tile.addView(logo, new FrameLayout.LayoutParams(dp(144), dp(144), Gravity.CENTER));
     box.addView(tile, new LinearLayout.LayoutParams(dp(96), dp(96)));
 
     TextView title = text("adbhub helper", 28, TEXT, Typeface.BOLD);

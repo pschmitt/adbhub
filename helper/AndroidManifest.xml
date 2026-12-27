@@ -8,8 +8,8 @@
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.pschmitt.adbhub.helper"
-    android:versionCode="8"
-    android:versionName="8">
+    android:versionCode="10"
+    android:versionName="10">
 
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
@@ -39,6 +39,13 @@
         <action android:name="android.intent.action.MAIN" />
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
+    </activity>
+    <activity
+        android:name=".LinkActivity"
+        android:excludeFromRecents="true"
+        android:exported="true"
+        android:taskAffinity=""
+        android:theme="@android:style/Theme.NoDisplay">
       <!-- adbhub://join?hub=...&code=... from the hub's join page. -->
       <intent-filter>
         <action android:name="android.intent.action.VIEW" />
