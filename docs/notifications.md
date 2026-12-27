@@ -142,6 +142,12 @@ same command adbhub uses over adb. The command runs in a small process
 Shizuku starts as the shell user (`ShellService`), which only the helper can
 reach and which ends after each command. Without Shizuku nothing changes.
 
+The hub sets this up over adb when it installs the helper: it allows the helper in
+Shizuku, and starts Shizuku when it is not running (without root it ends with every
+reboot; the hub starts it at most once per boot, so it stays off when you stop it). A
+Shizuku that already runs is not restarted. It notices the new permission at its next
+start; until then, tap **Allow** in the helper.
+
 ## Building the helper
 
 Android build tools exist for x86_64 only, so the APK is built there and

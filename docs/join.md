@@ -39,7 +39,10 @@ removed phone is cut off at once and needs a new code.
 - When the hub installs or updates the helper, it also grants what the app needs:
   notification access, showing notifications (unless you turned that off) and an exemption
   from battery optimisation, so the connection survives an idle phone. A phone that got
-  the app from the join page gets the exemption once adb works. Shizuku stays your choice.
+  the app from the join page gets the exemption once adb works.
+- If Shizuku is installed, the hub allows the helper to use it (once: withdraw it in the
+  Shizuku app and it stays withdrawn) and starts it when it is not running, at most once
+  per boot. See [Shizuku](notifications.md#shizuku).
 - Some ROMs block the network for apps that were installed without the internet
   permission, and the helper had none before version 7. The hub lifts that block once,
   with the update to version 11. Without adb the app says so: tap **Open**, then **Wi-Fi

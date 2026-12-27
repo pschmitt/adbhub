@@ -27,6 +27,11 @@ const UNBLOCK_CLASS: &str = "dev.pschmitt.adbhub.helper.Unblock";
 /// First version whose install lifts that block. Later updates leave it alone: then
 /// somebody set it on purpose.
 const UNBLOCKS_SINCE: u32 = 11;
+const SHIZUKU_PKG: &str = "moe.shizuku.privileged.api";
+const SHIZUKU_PERMISSION: &str = "moe.shizuku.manager.permission.API_V23";
+/// Set on the device once the hub looked after Shizuku since the last boot.
+const SHIZUKU_STARTED: &str = "debug.adbhub.shizuku";
+const SHIZUKU_TIMEOUT: Duration = Duration::from_secs(20);
 const LISTENER: &str = "dev.pschmitt.adbhub.helper/dev.pschmitt.adbhub.helper.Listener";
 /// Abstract socket the listener streams events on.
 pub const NOTIFY_SOCKET: &str = "localabstract:adbhub-notify";
@@ -69,8 +74,9 @@ pub fn query_all_packages_granted(out: &str) -> bool {
 }
 
 /// Installs (or updates) the helper app on `serial` and grants what it needs:
-/// notification access always, the rest (see [`set_up`]) after an install. A helper signed with another key (those from
-/// before the permanent key, `helper/signer.sha256`) is uninstalled first.
+/// notification access and a running Shizuku always, the rest (see [`set_up`]) after an
+/// install. A helper signed with another key (those from before the permanent key,
+/// `helper/signer.sha256`) is uninstalled first.
 pub async fn ensure_installed(adb: &AdbClient, serial: &str) -> Result<()> {
     if !is_current(adb, serial).await? {
         let before = version_code(
@@ -95,6 +101,7 @@ pub async fn ensure_installed(adb: &AdbClient, serial: &str) -> Result<()> {
             update_joined(adb, serial, &install).await?;
             info!(%serial, "updated the adbhub helper of a joined phone");
             set_up(adb, serial, before).await;
+            start_shizuku(adb, serial).await;
             return grant(adb, serial).await;
         }
         let mut out = adb.shell(serial, &install).await?;
@@ -113,6 +120,7 @@ pub async fn ensure_installed(adb: &AdbClient, serial: &str) -> Result<()> {
         info!(%serial, "installed the adbhub helper");
         set_up(adb, serial, before).await;
     }
+    start_shizuku(adb, serial).await;
     grant(adb, serial).await
 }
 
@@ -185,8 +193,51 @@ fn set_up_commands(before: Option<u32>) -> Vec<(&'static str, String)> {
                  CLASSPATH={REMOTE_APK} app_process / {UNBLOCK_CLASS} \"${{u#*=}}\" 2>&1"
             ),
         ));
+        // Also only once, so that withdrawing it in the Shizuku app sticks. Shizuku
+        // reads it when it starts, see `start_shizuku`.
+        cmds.push((
+            "Shizuku access",
+            format!(
+                "pm path {SHIZUKU_PKG} >/dev/null 2>&1 || exit 0; \
+                 pm grant {HELPER_PKG} {SHIZUKU_PERMISSION} 2>&1"
+            ),
+        ));
     }
     cmds
+}
+
+/// Starts Shizuku where it is installed but not running: without root it ends with
+/// every reboot. Once per boot (Android forgets `debug.` properties with a reboot), so
+/// Shizuku stays off when the user stops it. A running one is left alone, since a
+/// restart would cut off the apps that use it.
+fn start_shizuku_command() -> String {
+    format!(
+        "p=$(pm path {SHIZUKU_PKG} 2>/dev/null | head -n1); [ -n \"$p\" ] || exit 0; \
+         [ -z \"$(getprop {SHIZUKU_STARTED})\" ] || exit 0; \
+         setprop {SHIZUKU_STARTED} 1; \
+         pidof shizuku_server >/dev/null && exit 0; \
+         p=${{p#package:}}; \
+         for s in \"${{p%/*}}\"/lib/*/libshizuku.so; do \
+         [ -x \"$s\" ] || {{ echo 'no starter found'; exit 0; }}; \
+         o=$(\"$s\" 2>&1 </dev/null) && echo started || echo \"$o\" | tail -n 3; \
+         exit 0; done"
+    )
+}
+
+/// Runs [`start_shizuku_command`]. Nothing the hub does needs Shizuku, so a failure is
+/// only logged.
+async fn start_shizuku(adb: &AdbClient, serial: &str) {
+    let cmd = start_shizuku_command();
+    let run = adb.shell(serial, &cmd);
+    match tokio::time::timeout(SHIZUKU_TIMEOUT, run).await {
+        Ok(Ok(out)) => match out.trim() {
+            "" => {}
+            "started" => info!(%serial, "started Shizuku"),
+            err => warn!(%serial, "starting Shizuku failed: {err}"),
+        },
+        Ok(Err(err)) => warn!(%serial, "starting Shizuku failed: {err:#}"),
+        Err(_) => warn!(%serial, "starting Shizuku timed out"),
+    }
 }
 
 /// Gives a freshly installed helper its permissions. It works without them, only less
@@ -244,6 +295,18 @@ mod tests {
         assert!(lifts(None) && lifts(Some(4)) && lifts(Some(10)));
         // Set after that by the user.
         assert!(!lifts(Some(11)) && !lifts(Some(12)));
+    }
+
+    #[test]
+    fn shizuku_access_is_granted_only_once() {
+        let grants = |before| {
+            set_up_commands(before)
+                .iter()
+                .any(|(_, cmd)| cmd.contains(SHIZUKU_PERMISSION))
+        };
+        assert!(grants(None) && grants(Some(10)));
+        // Withdrawn after that by the user.
+        assert!(!grants(Some(11)));
     }
 
     #[test]
