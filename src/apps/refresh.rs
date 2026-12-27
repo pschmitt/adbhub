@@ -235,8 +235,9 @@ impl AppCatalog {
         Ok(())
     }
 
-    /// Reads the whole list again. `Ok(None)`: the device has no list yet
-    /// (the first viewer reads it), which also is a change for viewers.
+    /// Reads the whole list again. `Ok(None)`: there was no list to compare it
+    /// with (dropped by [`Self::invalidate`]); it is read all the same, or the
+    /// device would get no helper update until somebody opens its apps.
     pub async fn refresh_all(
         &self,
         adb: &AdbClient,
@@ -246,6 +247,7 @@ impl AppCatalog {
         let lock = self.device_lock(device_id);
         let _guard = lock.lock().await;
         let Some(old) = self.read_catalog(device_id).await else {
+            self.list_apps(adb, device_id, serial, false).await?;
             self.publish(device_id, Diff::default());
             return Ok(None);
         };
@@ -264,7 +266,8 @@ impl AppCatalog {
         Ok(Some(d))
     }
 
-    /// Refreshes the entries of `packages`. `Ok(None)` as for [`Self::refresh_all`].
+    /// Refreshes the entries of `packages`. `Ok(None)`: the device has no list
+    /// (the next viewer or full refresh reads it).
     pub async fn refresh_packages(
         &self,
         adb: &AdbClient,

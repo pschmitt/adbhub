@@ -527,6 +527,52 @@ mod tests {
         AppCatalog::new(dir, None)
     }
 
+    /// A fake adb server whose device answers only the `pm` listing, with one app.
+    async fn pm_only_adb() -> AdbClient {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        async fn message(s: &mut tokio::net::TcpStream) -> Option<String> {
+            let mut len = [0u8; 4];
+            s.read_exact(&mut len).await.ok()?;
+            let len = usize::from_str_radix(std::str::from_utf8(&len).ok()?, 16).ok()?;
+            let mut buf = vec![0u8; len];
+            s.read_exact(&mut buf).await.ok()?;
+            String::from_utf8(buf).ok()
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    message(&mut s).await?;
+                    s.write_all(b"OKAY").await.ok()?;
+                    let service = message(&mut s).await?;
+                    let answer: &[u8] = if service.contains("query-activities") {
+                        b"OKAYorg.a/.Main\n"
+                    } else {
+                        b"FAIL0002no"
+                    };
+                    s.write_all(answer).await.ok()
+                });
+            }
+        });
+        AdbClient::new(addr)
+    }
+
+    #[tokio::test]
+    async fn a_dropped_list_is_read_again_by_the_background_refresh() {
+        let c = catalog("dropped");
+        let adb = pm_only_adb().await;
+        c.list_apps(&adb, "tv", "serial", false).await.unwrap();
+        c.invalidate("tv").await;
+        assert!(c.is_known("tv") && c.read_catalog("tv").await.is_none());
+
+        // Nobody opens the device's apps: the refresh alone brings the list back.
+        assert!(c.refresh_all(&adb, "tv", "serial").await.unwrap().is_none());
+        let apps = c.read_catalog("tv").await.expect("the list was read");
+        assert_eq!(apps[0].package, "org.a");
+        assert_eq!(c.generation("tv"), 1);
+    }
+
     #[test]
     fn heal_reads_are_deduplicated_per_device() {
         let c = catalog("dedupe");
