@@ -39,6 +39,13 @@
             craneLib = crane.mkLib pkgs;
             inherit adbhub-web;
           };
+          # Build the helper APK and sign it with the permanent key (from rbw,
+          # or CI's secrets) into the checkout.
+          updateHelperApk = pkgs.writeShellScript "adbhub-update-helper-apk" ''
+            set -euo pipefail
+            APKSIGNER=${pkgs.apksigner}/bin/apksigner scripts/sign-helper.sh \
+              ${adbhub-helper}/adbhub-helper.apk helper/adbhub-helper.apk
+          '';
         in
         {
           packages = {
@@ -62,14 +69,18 @@
               program = toString (
                 pkgs.writeShellScript "adbhub-update-helper" ''
                   set -euo pipefail
-                  install -m644 ${adbhub-helper}/adbhub-helper.apk helper/adbhub-helper.apk
-                  echo "updated helper/adbhub-helper.apk"
+                  ${updateHelperApk}
                   install -m644 ${adbhub-vibwatch}/vibwatch.jar helper/vibwatch.jar
                   echo "updated helper/vibwatch.jar"
                   install -m644 ${scrcpy-server-from-source}/share/scrcpy/scrcpy-server helper/scrcpy-server
                   echo "updated helper/scrcpy-server"
                 ''
               );
+            };
+            # Only the APK (CI, on pull requests).
+            update-helper-apk = {
+              type = "app";
+              program = toString updateHelperApk;
             };
           };
 
@@ -88,16 +99,25 @@
           }
           // lib.optionalAttrs isX86 {
             # The committed helper APK must carry the code, manifest and
-            # resources (the icon) built from helper/ (signatures differ per
-            # build and are ignored).
+            # resources (the icon) built from helper/, and the signature of
+            # the permanent key (helper/signer.sha256).
             helper-up-to-date =
               pkgs.runCommand "adbhub-helper-up-to-date"
                 {
-                  nativeBuildInputs = [ pkgs.unzip ];
+                  nativeBuildInputs = [
+                    pkgs.unzip
+                    pkgs.apksigner
+                  ];
                 }
                 ''
                   built=${adbhub-helper}/adbhub-helper.apk
                   committed=${./helper/adbhub-helper.apk}
+                  signer=$(apksigner verify --print-certs "$committed" |
+                    sed -n 's/^.*certificate SHA-256 digest: \([0-9a-f]*\)$/\1/p' | sort -u)
+                  if [ "$signer" != "$(cat ${./helper/signer.sha256})" ]; then
+                    echo "helper/adbhub-helper.apk is not signed with the permanent key: run nix run .#update-helper" >&2
+                    exit 1
+                  fi
                   files() { unzip -Z1 "$1" | grep -v '^META-INF/' | sort; }
                   if [ "$(files "$committed")" != "$(files "$built")" ]; then
                     echo "helper/adbhub-helper.apk is stale (its file list): run nix run .#update-helper" >&2

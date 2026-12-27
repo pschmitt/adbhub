@@ -4,8 +4,9 @@
 # Android's build-tools exist for x86_64 only, so this builds there and the
 # result is committed as helper/adbhub-helper.apk (`nix run .#update-helper`).
 # The check `helper-up-to-date` fails when the committed APK's code or
-# manifest no longer match the sources. Each build signs with a fresh key;
-# adbhub reinstalls the helper when the signature changes.
+# manifest no longer match the sources, or when it is not signed with the
+# permanent key. This build is unsigned: scripts/sign-helper.sh signs it
+# outside the sandbox, where the key is.
 {
   lib,
   stdenvNoCC,
@@ -30,7 +31,7 @@ let
 in
 stdenvNoCC.mkDerivation {
   pname = "adbhub-helper";
-  version = "4";
+  version = "5";
 
   src = lib.fileset.toSource {
     root = ../helper;
@@ -58,12 +59,7 @@ stdenvNoCC.mkDerivation {
       --manifest AndroidManifest.xml -I ${androidJar} \
       -R res.zip --auto-add-overlay
     (cd dex && zip -X -q ../unsigned.apk classes.dex)
-    ${buildTools}/zipalign -p -f 4 unsigned.apk aligned.apk
-    keytool -genkeypair -keystore key.jks -storepass adbhub -keypass adbhub \
-      -alias helper -keyalg EC -groupname secp256r1 -validity 36500 \
-      -dname "CN=adbhub helper" >/dev/null 2>&1
-    ${buildTools}/apksigner sign --ks key.jks --ks-pass pass:adbhub \
-      --ks-key-alias helper --out adbhub-helper.apk aligned.apk
+    ${buildTools}/zipalign -p -f 4 unsigned.apk adbhub-helper.apk
     runHook postBuild
   '';
 

@@ -143,5 +143,16 @@ nix run '.#update-helper'
 ```
 
 The check `helper-up-to-date` fails when the committed APK no longer matches
-`helper/`. Each build signs with a new key; adbhub reinstalls the helper when
-the installed one differs.
+`helper/` or is not signed with the permanent key.
+
+### Signing
+
+The APK is signed with one permanent key, so an installed helper updates in
+place and keeps its data. The certificate's SHA-256 is pinned in
+`helper/signer.sha256`. The keystore is in the maintainer's password manager
+(`update-helper` reads it with `rbw`, which must be unlocked) and in the
+repository's Actions secrets `CI_KEYSTORE_BASE64`, `CI_KEYSTORE_PASSWORD`,
+`CI_KEY_ALIAS` and `CI_KEY_PASSWORD`: a pull request that changes the helper
+gets the signed APK committed to its branch (`.github/workflows/helper-apk.yaml`).
+Helpers from before the permanent key had a throwaway one; adbhub uninstalls
+and reinstalls those once.

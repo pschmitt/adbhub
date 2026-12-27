@@ -58,8 +58,8 @@ pub fn query_all_packages_granted(out: &str) -> bool {
 }
 
 /// Installs (or updates) the helper app on `serial` and grants its
-/// notification listener access. A helper signed with another key (every
-/// build signs with a fresh one) is uninstalled first.
+/// notification listener access. A helper signed with another key (those from
+/// before the permanent key, `helper/signer.sha256`) is uninstalled first.
 pub async fn ensure_installed(adb: &AdbClient, serial: &str) -> Result<()> {
     let paths = adb.shell(serial, &format!("pm path {HELPER_PKG}")).await?;
     let installed = paths
