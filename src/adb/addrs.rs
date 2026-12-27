@@ -1,7 +1,8 @@
 //! The network addresses of devices: what their connect targets resolve to and
 //! what the devices report themselves (`ip -o addr`). A network scan matches the
 //! addresses it finds against them, so a device configured by hostname, or
-//! attached over USB, is still recognised as ours.
+//! attached over USB, is still recognised as ours. The same question to a device
+//! tells whether it is rooted.
 //!
 //! Lookups run in the background ([`DeviceRegistry::spawn_address_refresher`] and
 //! [`DeviceRegistry::refresh_addresses`]); [`DeviceRegistry::snapshot`] only reads
@@ -27,6 +28,23 @@ const PERIODIC: Duration = Duration::from_secs(900);
 /// Addresses a device reported are trusted this long after it was last asked
 /// (a phone that left the network keeps its last address for a day).
 const DEVICE_TTL: Duration = Duration::from_secs(24 * 3600);
+/// Prints `uid=` of adb's shell and `su=1` for every `su` binary. Only looks: running
+/// `su` would make the root manager ask on the device.
+pub const ROOT_CHECK: &str = r#"echo "uid=$(id -u)"
+for f in /system/bin/su /system/xbin/su /sbin/su /product/bin/su /vendor/bin/su /debug_ramdisk/su; do [ -e $f ] && echo "su=1"; done
+"#;
+
+/// What [`ROOT_CHECK`] printed: rooted or not, `None` without an answer.
+pub fn parse_root_check(out: &str) -> Option<bool> {
+    let has = |want: &str| out.lines().any(|l| l.trim() == want);
+    if has("uid=0") || has("su=1") {
+        return Some(true);
+    }
+    out.lines()
+        .any(|l| l.trim().starts_with("uid="))
+        .then_some(false)
+}
+
 /// Interfaces whose addresses say nothing about the LAN (mobile data, tunnels).
 const SKIPPED_IFACES: &[&str] = &["lo", "rmnet", "ccmni", "v4-", "tun", "dummy", "clat"];
 
@@ -42,6 +60,8 @@ struct Inner {
     hosts: HashMap<String, Slot>,
     /// Device id -> addresses the device reported.
     devices: HashMap<String, Slot>,
+    /// Device id -> rooted, as last seen (kept while the device is offline).
+    rooted: HashMap<String, bool>,
 }
 
 /// Cache of resolved connect-target hostnames and device-reported addresses.
@@ -113,6 +133,16 @@ impl AddrCache {
                 addrs: addrs.or(old).unwrap_or_default(),
             },
         );
+    }
+
+    /// Whether device `id` is rooted; `None` until it was asked.
+    pub fn rooted(&self, id: &str) -> Option<bool> {
+        self.lock().rooted.get(id).copied()
+    }
+
+    /// Remember whether device `id` is rooted; true when that is news.
+    pub fn store_rooted(&self, id: &str, rooted: bool) -> bool {
+        self.lock().rooted.insert(id.to_owned(), rooted) != Some(rooted)
     }
 
     fn stale_hosts(&self, hosts: Vec<String>, max_age: Duration) -> Vec<String> {
@@ -217,24 +247,32 @@ impl DeviceRegistry {
             .filter(|v| v.online && v.state == "device")
             .filter(|v| self.addrs.device_is_stale(&v.id, max_age))
             .map(|v| async move {
-                let addrs = self.ask_device(&v.id).await;
+                let (addrs, rooted) = self.ask_device(&v.id).await.unzip();
                 self.addrs.store_device(&v.id, addrs);
+                rooted
+                    .flatten()
+                    .is_some_and(|r| self.addrs.store_rooted(&v.id, r))
             });
-        join_all(asks).await;
+        if join_all(asks).await.contains(&true) {
+            // The device list shows it.
+            let views = self.snapshot().await;
+            let _ = self.events.send(views);
+        }
     }
 
-    /// `ip -o addr` on device `id`; `None` when it cannot be asked.
-    async fn ask_device(&self, id: &str) -> Option<Vec<String>> {
+    /// The addresses of device `id` and whether it is rooted; `None` when it cannot
+    /// be asked.
+    async fn ask_device(&self, id: &str) -> Option<(Vec<String>, Option<bool>)> {
         let dev = self.resolve(id).await.ok()?;
         let out = tokio::time::timeout(
             LOOKUP_TIMEOUT,
             self.adb_for(&dev)
-                .shell(&dev.serial, "ip -o addr 2>/dev/null"),
+                .shell(&dev.serial, &format!("{ROOT_CHECK}ip -o addr 2>/dev/null")),
         )
         .await
         .ok()?
         .ok()?;
-        Some(parse_device_addresses(&out))
+        Some((parse_device_addresses(&out), parse_root_check(&out)))
     }
 
     /// Keep the address caches current in the background: after the device list
@@ -286,6 +324,28 @@ mod tests {
 ";
         assert_eq!(parse_device_addresses(out), ["192.0.2.50", "2001:db8::50"]);
         assert!(parse_device_addresses("").is_empty());
+    }
+
+    #[test]
+    fn root_is_adbd_as_root_or_an_su_binary() {
+        assert_eq!(parse_root_check("uid=0\n"), Some(true));
+        assert_eq!(parse_root_check("uid=2000\r\nsu=1\r\n"), Some(true));
+        assert_eq!(
+            parse_root_check("uid=2000\n2: wlan0    inet 192.0.2.50/24 scope global wlan0\n"),
+            Some(false)
+        );
+        assert_eq!(parse_root_check("sh: id: not found\n"), None);
+        assert!(parse_device_addresses("uid=2000\nsu=1\n").is_empty());
+    }
+
+    #[test]
+    fn root_is_remembered_and_only_a_change_is_news() {
+        let cache = AddrCache::default();
+        assert_eq!(cache.rooted("px5"), None);
+        assert!(cache.store_rooted("px5", true));
+        assert!(!cache.store_rooted("px5", true));
+        assert_eq!(cache.rooted("px5"), Some(true));
+        assert!(cache.store_rooted("px5", false));
     }
 
     #[tokio::test]

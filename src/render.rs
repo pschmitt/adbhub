@@ -61,6 +61,10 @@ pub fn devices_table(
                 name = format!("{name} {}", st.paint(Paint::Yellow, lock));
             }
         }
+        if d.rooted == Some(true) {
+            let root = st.with_icon(Glyph::Root, "root");
+            name = format!("{name} {}", st.paint(Paint::Yellow, &root));
+        }
         let transport = match d.transport.as_deref() {
             _ if !d.online => st.paint(Paint::Dim, &st.with_icon(Glyph::Offline, "-")),
             Some(t) => st.paint(Paint::Cyan, &st.with_icon(transport_glyph(t), t)),
@@ -388,6 +392,16 @@ pub(crate) mod tests {
         assert!(out.contains("zf10"));
         assert!(out.contains(":15555"));
         assert!(out.contains("gk4"));
+    }
+
+    #[test]
+    fn rooted_devices_are_marked() {
+        let mut devices = sample();
+        devices[0].rooted = Some(true);
+        devices[1].rooted = Some(false);
+        let out = devices_table(&devices, None, &Style::plain());
+        assert!(out.contains("zf10 root"), "{out}");
+        assert_eq!(out.matches("root").count(), 1, "{out}");
     }
 
     #[test]

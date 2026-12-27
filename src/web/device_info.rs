@@ -21,14 +21,13 @@ const INFO_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// One shell round-trip. Sections start with an `@@name` line. `service call`
 /// is a plain getter; on Android 10+ it fails for the shell user and the
-/// parcel then carries no digits.
+/// parcel then carries no digits. `@@ROOT_CHECK` stands for the shared root check.
 const INFO_SCRIPT: &str = r#"
 echo '@@props'
 for k in ro.product.manufacturer ro.product.model ro.product.name ro.product.device ro.serialno ro.boot.serialno ro.build.version.release ro.build.version.sdk ro.build.version.security_patch ro.build.id ro.build.fingerprint gsm.operator.alpha gsm.sim.operator.alpha ro.radio.noril gsm.version.baseband; do echo "$k=$(getprop $k)"; done
 echo "kernel=$(uname -r)"
 echo "uptime=$(cut -d' ' -f1 /proc/uptime)"
-echo "uid=$(id -u)"
-for f in /system/bin/su /system/xbin/su /sbin/su /product/bin/su /vendor/bin/su /debug_ramdisk/su; do [ -e $f ] && echo "su=1"; done
+@@ROOT_CHECK
 echo "memtotal=$(grep -m1 MemTotal /proc/meminfo)"
 echo "wlan0_mac=$(cat /sys/class/net/wlan0/address 2>/dev/null)"
 echo "bt_mac=$(settings get secure bluetooth_address 2>/dev/null)"
@@ -159,7 +158,10 @@ pub async fn device_info(State(state): State<Arc<AppState>>, Path(id): Path<Stri
     let mut sections = Vec::new();
     let run = tokio::time::timeout(
         INFO_TIMEOUT,
-        state.registry.adb_for(&dev).shell(&dev.serial, INFO_SCRIPT),
+        state.registry.adb_for(&dev).shell(
+            &dev.serial,
+            &INFO_SCRIPT.replace("@@ROOT_CHECK\n", crate::adb::addrs::ROOT_CHECK),
+        ),
     )
     .await;
     match run {

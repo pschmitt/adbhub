@@ -711,6 +711,7 @@ mod tests {
             relay_index: None,
             relay_port: None,
             auto_stream: false,
+            rooted: None,
         }
     }
 

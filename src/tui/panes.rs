@@ -344,6 +344,14 @@ fn draw_info(f: &mut Frame<'_>, m: &Model, th: &Theme, d: &DeviceView, inner: Re
         ("product", d.product.clone().unwrap_or_default()),
         ("codename", d.device.clone().unwrap_or_default()),
         ("kind", d.form_factor.clone()),
+        (
+            "root",
+            match d.rooted {
+                Some(true) => "yes".to_owned(),
+                Some(false) => "no".to_owned(),
+                None => String::new(),
+            },
+        ),
         ("serial", d.serial.clone().unwrap_or_default()),
         ("transport", d.transport.clone().unwrap_or_default()),
     ];

@@ -1,4 +1,4 @@
-mod addrs;
+pub mod addrs;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -492,6 +492,9 @@ pub struct DeviceView {
     /// `devices.<id>.auto_stream`: the web UI's Screen tab starts the stream by itself.
     #[serde(default)]
     pub auto_stream: bool,
+    /// Rooted (an `su` binary, or adbd runs as root); `None` until the device was asked.
+    #[serde(default)]
+    pub rooted: Option<bool>,
 }
 
 /// Name of the view ID of an unconfigured device: its serial, prefixed with the peer for remote ones.
@@ -956,6 +959,7 @@ impl DeviceRegistry {
                     relay_index: self.relay_index(name),
                     relay_port: cfg.relay_port,
                     auto_stream: cfg.auto_stream,
+                    rooted: self.addrs.rooted(name),
                 });
             } else {
                 let form_factor = detect_form_factor(name, Some(&cfg.match_str), None, None);
@@ -984,6 +988,7 @@ impl DeviceRegistry {
                     relay_index: self.relay_index(name),
                     relay_port: cfg.relay_port,
                     auto_stream: cfg.auto_stream,
+                    rooted: self.addrs.rooted(name),
                 });
             }
         }
@@ -1021,10 +1026,12 @@ impl DeviceRegistry {
                 dev.product.as_deref(),
                 dev.device.as_deref(),
             );
+            let id = joined
+                .as_ref()
+                .map_or_else(|| extra_id(dev), |t| joined_id(&t.id));
             views.push(DeviceView {
-                id: joined
-                    .as_ref()
-                    .map_or_else(|| extra_id(dev), |t| joined_id(&t.id)),
+                rooted: self.addrs.rooted(&id),
+                id,
                 label: joined
                     .as_ref()
                     .map(|t| t.name.clone())

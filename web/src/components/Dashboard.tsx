@@ -2,6 +2,7 @@ import type { ComponentChildren, JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AdbCommands } from "./AdbCommands";
 import { NotificationSummary } from "./NotificationSummary";
+import { RootBadge } from "./RootBadge";
 import { dropTarget } from "../apkDrop";
 import { policy, thumbQuery, useLite } from "../connection";
 import { useContextTrigger } from "./ContextMenu";
@@ -21,6 +22,7 @@ export interface DashDevice {
   proxy_port: number | null;
   connect_targets: string[];
   server?: string | null;
+  rooted?: boolean | null;
 }
 
 export type DashTab = "screen" | "shell" | "apps" | "notifications";
@@ -472,6 +474,7 @@ function DeviceCard({
             {device.online && transports.length > 0 && (
               <span title="ADB transport">{transports.join(" + ")}</span>
             )}
+            {device.rooted && <RootBadge />}
             {device.server && <span title={`Connected to the ${device.server} cluster node`}>via {device.server}</span>}
             {device.proxy_port && (
               <button class="dash-meta-btn" title="ADB port: show the adb commands" onClick={() => setShowAdb(true)}>

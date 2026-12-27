@@ -104,6 +104,8 @@ pub enum Glyph {
     Bug,
     /// nf-md-vibrate
     Vibrate,
+    /// nf-md-pound (a rooted device: the root prompt)
+    Root,
 }
 
 impl Glyph {
@@ -130,6 +132,7 @@ impl Glyph {
             Self::Pair => "\u{f0339}",
             Self::Bug => "\u{f00e4}",
             Self::Vibrate => "\u{f0566}",
+            Self::Root => "\u{f0423}",
         }
     }
 }
@@ -357,6 +360,7 @@ mod tests {
             Glyph::Link,
             Glyph::Lock,
             Glyph::Port,
+            Glyph::Root,
         ] {
             let c = g.icon().chars().next().unwrap();
             // Supplementary private use area A, where the Material Design set lives.

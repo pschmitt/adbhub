@@ -29,6 +29,7 @@ export const ICON_PATHS = {
   filter: "M3 5h18l-7 8v6l-4-2v-4z",
   speaker: "M11 5 6 9H3v6h3l5 4z M16 9a4 4 0 0 1 0 6 M19 6a8 8 0 0 1 0 12",
   speakerOff: "M11 5 6 9H3v6h3l5 4z M22 9l-6 6 M16 9l6 6",
+  hash: "M5 9h15 M4 15h15 M10 4 8 20 M16 4l-2 16",
   plug: "M9 2v6 M15 2v6 M6 8h12v4a6 6 0 0 1-12 0z M12 18v4",
   link: "M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1 M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1",
   qr: "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h2v2 M20 14v6h-6 M18 18h.01",

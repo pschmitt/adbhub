@@ -540,6 +540,16 @@ fn device_lines<'a>(
         left.push(Span::styled(format!("  {}", d.id), th.dim()));
     }
     let mut right = Vec::new();
+    if d.rooted == Some(true) {
+        // Short on narrow rows, where the label needs the room.
+        let text = match rows {
+            Rows::One if th.st.icons => th.icon(Glyph::Root).to_owned(),
+            Rows::One => "#".to_owned(),
+            _ => th.st.with_icon(Glyph::Root, "root"),
+        };
+        right.push(Span::styled(text, th.color(Color::Yellow)));
+        right.push(Span::raw(if rows == Rows::One { " " } else { "  " }));
+    }
     if d.confirm.connect && th.st.icons {
         right.push(Span::styled(th.icon(Glyph::Lock), th.color(Color::Yellow)));
         right.push(Span::raw(if rows == Rows::One { " " } else { "  " }));
@@ -1204,6 +1214,15 @@ mod tests {
             assert!(out.contains(g.icon()), "missing {g:?}\n{out}");
         }
         assert!(out.contains('▌'));
+    }
+
+    #[test]
+    fn rooted_devices_carry_a_badge() {
+        let mut m = model();
+        assert!(!render(&m, Style::plain(), 160, 20).contains("root"));
+        m.devices[0].rooted = Some(true);
+        let out = render(&m, Style::plain(), 160, 20);
+        assert!(out.contains("root"), "{out}");
     }
 
     #[test]

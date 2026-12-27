@@ -421,6 +421,17 @@ input:focus-visible {
   gap: 4px;
 }
 
+.root-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--warning, #fbbf24) 16%, transparent);
+  color: var(--warning, #fbbf24);
+  font-weight: 600;
+}
+
 .via-badge {
   color: var(--muted);
   font-size: 0.78rem;
