@@ -153,7 +153,8 @@ public final class MainActivity extends Activity {
     } else if (n > 0) {
       hub.set(GREEN, "Connected to adbhub", "Forwarding notifications to your hub", null, null);
     } else if (Listener.serving) {
-      hub.set(ACCENT, "Waiting for adbhub", "Listening on the notification socket", null, null);
+      hub.set(
+          ACCENT, "Ready", "Turn on the bell for this phone in adbhub to forward notifications", null, null);
     } else {
       hub.set(AMBER, "Service starting", "The listener has not bound yet", null, null);
     }
