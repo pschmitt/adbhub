@@ -133,6 +133,15 @@ disabled) on `adbhub-pkgs`, from a runtime-registered broadcast receiver; see
 helper on a device by comparing the installed APK's SHA-256 with the bundled
 one and reinstalling on a difference (`helper::ensure_installed`).
 
+### Shizuku
+
+On a device that runs [Shizuku](https://shizuku.rikka.app) (or Sui), the
+helper can set itself up without adb: its status screen then has a Shizuku
+card, and once allowed there, **Grant** turns on notification access with the
+same command adbhub uses over adb. The command runs in a small process
+Shizuku starts as the shell user (`ShellService`), which only the helper can
+reach and which ends after each command. Without Shizuku nothing changes.
+
 ## Building the helper
 
 Android build tools exist for x86_64 only, so the APK is built there and

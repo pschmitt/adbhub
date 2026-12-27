@@ -47,6 +47,10 @@ public final class MainActivity extends Activity {
 
   private StatusCard access;
   private StatusCard hub;
+  private StatusCard shizuku;
+  /** Set while a Shizuku command runs, and to its error when it failed. */
+  private boolean granting;
+  private String grantError;
 
   @Override
   protected void onCreate(Bundle state) {
@@ -65,6 +69,8 @@ public final class MainActivity extends Activity {
     col.addView(access.root, cardParams(dp(28)));
     hub = new StatusCard("Hub connection");
     col.addView(hub.root, cardParams(dp(12)));
+    shizuku = new StatusCard("Shizuku");
+    col.addView(shizuku.root, cardParams(dp(12)));
 
     col.addView(sectionLabel("About"), cardParams(dp(28)));
     col.addView(infoCard(), cardParams(dp(8)));
@@ -102,13 +108,19 @@ public final class MainActivity extends Activity {
 
   private void refreshTick() {
     boolean granted = listenerEnabled();
+    Shell.State shell = Shell.state(this);
     if (granted) {
+      grantError = null;
       access.set(GREEN, "Granted", "adbhub can read and mirror notifications", null, null);
+    } else if (granting) {
+      access.set(ACCENT, "Granting\u2026", "Through Shizuku", null, null);
+    } else if (shell == Shell.State.READY && grantError == null) {
+      access.set(AMBER, "Not granted", "Shizuku can grant this now", "Grant", v -> grantWithShizuku());
     } else {
       access.set(
           AMBER,
           "Not granted",
-          "adbhub grants this over adb, or enable it manually",
+          grantError != null ? "Shizuku failed: " + grantError : "adbhub grants this over adb, or enable it manually",
           "Grant",
           v -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
     }
@@ -122,8 +134,54 @@ public final class MainActivity extends Activity {
     } else {
       hub.set(AMBER, "Service starting", "The listener has not bound yet", null, null);
     }
+    showShizuku(shell);
     handler.removeCallbacks(refresh);
     handler.postDelayed(refresh, REFRESH_MS);
+  }
+
+  private void showShizuku(Shell.State state) {
+    shizuku.root.setVisibility(state == Shell.State.MISSING ? View.GONE : View.VISIBLE);
+    switch (state) {
+      case READY:
+        shizuku.set(GREEN, "Allowed", "The helper can set itself up without adb", null, null);
+        break;
+      case NOT_ALLOWED:
+        shizuku.set(
+            ACCENT, "Available", "Lets the helper set itself up without adb", "Allow", v -> Shell.requestPermission());
+        break;
+      case DENIED:
+        shizuku.set(MUTED, "Not allowed", "Allow adbhub helper in the Shizuku app", "Open", v -> Shell.openApp(this));
+        break;
+      case STOPPED:
+        shizuku.set(MUTED, "Not running", "Start it in the Shizuku app to use it here", "Open", v -> Shell.openApp(this));
+        break;
+      default:
+        break;
+    }
+  }
+
+  private void grantWithShizuku() {
+    granting = true;
+    refreshTick();
+    String listener = new ComponentName(this, Listener.class).flattenToString();
+    Shell.run(
+        this,
+        (exit, out) -> {
+          // The command prints nothing on success.
+          String err = out == null ? "" : out.trim();
+          grantError = exit == 0 && err.isEmpty() ? null : (err.isEmpty() ? "exit code " + exit : err);
+          // Android writes the setting shortly after the command returns.
+          handler.postDelayed(
+              () -> {
+                granting = false;
+                refreshTick();
+              },
+              grantError == null ? 1000 : 0);
+        },
+        "cmd",
+        "notification",
+        "allow_listener",
+        listener);
   }
 
   // --- building blocks -----------------------------------------------------------------

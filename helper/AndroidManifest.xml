@@ -8,12 +8,14 @@
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.pschmitt.adbhub.helper"
-    android:versionCode="5"
-    android:versionName="5">
+    android:versionCode="6"
+    android:versionName="6">
 
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
   <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+  <!-- Shizuku (optional): the helper sets itself up without adb. -->
+  <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
   <application
       android:allowBackup="false"
@@ -30,6 +32,16 @@
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
     </activity>
+    <meta-data
+        android:name="moe.shizuku.client.V3_SUPPORT"
+        android:value="true" />
+    <provider
+        android:name="rikka.shizuku.ShizukuProvider"
+        android:authorities="dev.pschmitt.adbhub.helper.shizuku"
+        android:enabled="true"
+        android:exported="true"
+        android:multiprocess="false"
+        android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
     <service
         android:name=".Listener"
         android:exported="true"
