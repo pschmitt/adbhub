@@ -36,6 +36,10 @@ removed phone is cut off at once and needs a new code.
 - Android turns Wireless debugging off without Wi-Fi and back on with it. It asks once
   per Wi-Fi network whether to allow it.
 - After a reboot the helper connects once the phone was unlocked.
+- Some ROMs block the network for apps that were installed without the internet
+  permission, and the helper had none before version 7. The block stays after the update.
+  The app then says so: tap **Open**, then **Wi-Fi data usage** → **Allow network
+  access**.
 - The hub exempts the helper from battery optimisation once adb works, so the
   connection survives an idle phone.
 

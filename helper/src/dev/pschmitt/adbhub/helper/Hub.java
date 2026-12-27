@@ -2,6 +2,8 @@ package dev.pschmitt.adbhub.helper;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
 import android.os.Build;
 import android.provider.Settings;
 import java.io.ByteArrayOutputStream;
@@ -95,6 +97,17 @@ final class Hub {
     } catch (JSONException e) {
       throw new IOException(e);
     }
+  }
+
+  /**
+   * Whether Android keeps this app off a network that is there. Some ROMs block apps that were
+   * installed without the internet permission, as this one was before version 7, and leave the
+   * block in place when an update adds it. The errors then only say that the host is unknown.
+   */
+  @SuppressWarnings("deprecation") // The callback API says the same, but only while one listens.
+  static boolean networkBlocked(Context ctx) {
+    NetworkInfo n = ctx.getSystemService(ConnectivityManager.class).getActiveNetworkInfo();
+    return n != null && n.getDetailedState() == NetworkInfo.DetailedState.BLOCKED;
   }
 
   private static String deviceName(Context ctx) {

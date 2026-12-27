@@ -32,6 +32,8 @@ import android.widget.TextView;
  * and links. Built in code (no AndroidX), styled like the adbhub web UI.
  */
 public final class MainActivity extends Activity {
+  private static final int ASK_TO_PAIR = 1;
+  private static final int ASK_AFTER_JOIN = 2;
   private static final String REPO = "https://github.com/pschmitt/adbhub";
   private static final long REFRESH_MS = 3000;
 
@@ -176,6 +178,16 @@ public final class MainActivity extends Activity {
       joined.set(ACCENT, joining, "", null, null);
       return;
     }
+    if (RelayService.link != RelayService.Link.CONNECTED && Hub.networkBlocked(this)) {
+      joined.set(
+          AMBER,
+          h == null ? "Not joined" : h.host(),
+          "Android blocks this app's network access. Allow it in the app's data usage settings.",
+          "Open",
+          v -> openAppInfo());
+      if (h != null) adb.set(MUTED, "Waiting", "Needs the connection to the hub", null, null);
+      return;
+    }
     if (h == null) {
       String why = joinError != null ? joinError : RelayService.error;
       joined.set(
@@ -220,7 +232,7 @@ public final class MainActivity extends Activity {
     if (Shell.state(this) != Shell.State.READY) {
       if (!RelayService.canNotify(this)) {
         // The code is typed into a notification.
-        requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 1);
+        requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, ASK_TO_PAIR);
         return;
       }
       Intent dev = new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
@@ -241,7 +253,7 @@ public final class MainActivity extends Activity {
 
   @Override
   public void onRequestPermissionsResult(int request, String[] names, int[] results) {
-    if (RelayService.canNotify(this)) pair();
+    if (request == ASK_TO_PAIR && RelayService.canNotify(this)) pair();
   }
 
   /** adbhub://join?hub=https://...&code=... */
@@ -324,7 +336,7 @@ public final class MainActivity extends Activity {
           RelayService.error = null;
           RelayService.start(this);
           if (!RelayService.canNotify(this)) {
-            requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 2);
+            requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, ASK_AFTER_JOIN);
           }
         });
   }
@@ -597,6 +609,11 @@ public final class MainActivity extends Activity {
   }
 
   // --- helpers -------------------------------------------------------------------------
+
+  private void openAppInfo() {
+    startActivity(
+        new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null)));
+  }
 
   private void open(String url) {
     try {
