@@ -36,12 +36,14 @@ removed phone is cut off at once and needs a new code.
 - Android turns Wireless debugging off without Wi-Fi and back on with it. It asks once
   per Wi-Fi network whether to allow it.
 - After a reboot the helper connects once the phone was unlocked.
+- When the hub installs or updates the helper, it also grants what the app needs:
+  notification access, showing notifications (unless you turned that off) and an exemption
+  from battery optimisation, so the connection survives an idle phone. A phone that got
+  the app from the join page gets the exemption once adb works. Shizuku stays your choice.
 - Some ROMs block the network for apps that were installed without the internet
-  permission, and the helper had none before version 7. The block stays after the update.
-  The app then says so: tap **Open**, then **Wi-Fi data usage** → **Allow network
-  access**.
-- The hub exempts the helper from battery optimisation once adb works, so the
-  connection survives an idle phone.
+  permission, and the helper had none before version 7. The hub lifts that block once,
+  with the update to version 11. Without adb the app says so: tap **Open**, then **Wi-Fi
+  data usage** → **Allow network access**.
 
 ## Configuration
 

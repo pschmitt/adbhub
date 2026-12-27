@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use sha2::{Digest, Sha256};
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::adb::AdbClient;
 
@@ -22,6 +22,11 @@ pub const REMOTE_APK: &str = "/data/local/tmp/adbhub-helper.apk";
 const RELAY: &str = "RelayService";
 /// Seconds to wait for a joined phone after its helper was updated.
 const UPDATE_CHECKS: u32 = 45;
+/// Class run with `app_process` to lift a ROM's network block from an app.
+const UNBLOCK_CLASS: &str = "dev.pschmitt.adbhub.helper.Unblock";
+/// First version whose install lifts that block. Later updates leave it alone: then
+/// somebody set it on purpose.
+const UNBLOCKS_SINCE: u32 = 11;
 const LISTENER: &str = "dev.pschmitt.adbhub.helper/dev.pschmitt.adbhub.helper.Listener";
 /// Abstract socket the listener streams events on.
 pub const NOTIFY_SOCKET: &str = "localabstract:adbhub-notify";
@@ -63,11 +68,18 @@ pub fn query_all_packages_granted(out: &str) -> bool {
     })
 }
 
-/// Installs (or updates) the helper app on `serial` and grants its
-/// notification listener access. A helper signed with another key (those from
+/// Installs (or updates) the helper app on `serial` and grants what it needs:
+/// notification access always, the rest (see [`set_up`]) after an install. A helper signed with another key (those from
 /// before the permanent key, `helper/signer.sha256`) is uninstalled first.
 pub async fn ensure_installed(adb: &AdbClient, serial: &str) -> Result<()> {
     if !is_current(adb, serial).await? {
+        let before = version_code(
+            &adb.shell(
+                serial,
+                &format!("dumpsys package {HELPER_PKG} 2>/dev/null | grep versionCode="),
+            )
+            .await?,
+        );
         // Joined to a hub (this one or another): its credential is in the app's data.
         let joined = adb
             .shell(
@@ -82,6 +94,7 @@ pub async fn ensure_installed(adb: &AdbClient, serial: &str) -> Result<()> {
         if joined {
             update_joined(adb, serial, &install).await?;
             info!(%serial, "updated the adbhub helper of a joined phone");
+            set_up(adb, serial, before).await;
             return grant(adb, serial).await;
         }
         let mut out = adb.shell(serial, &install).await?;
@@ -98,6 +111,7 @@ pub async fn ensure_installed(adb: &AdbClient, serial: &str) -> Result<()> {
             bail!("installing the helper failed: {}", out.trim());
         }
         info!(%serial, "installed the adbhub helper");
+        set_up(adb, serial, before).await;
     }
     grant(adb, serial).await
 }
@@ -134,6 +148,67 @@ async fn update_joined(adb: &AdbClient, serial: &str, install: &str) -> Result<(
     bail!("the phone did not come back after updating the helper")
 }
 
+/// The version code in `dumpsys package` output; `None` when it names none.
+fn version_code(out: &str) -> Option<u32> {
+    let (_, rest) = out.split_once("versionCode=")?;
+    rest.split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// Shell commands that give a freshly installed helper its permissions; `before` is the
+/// version it replaced.
+fn set_up_commands(before: Option<u32>) -> Vec<(&'static str, String)> {
+    let mut cmds = vec![
+        (
+            // Doze would cut a joined phone's connection.
+            "battery exemption",
+            format!("cmd deviceidle whitelist +{HELPER_PKG} 2>&1"),
+        ),
+        (
+            // Android 13 and later only. Not when the user has decided already.
+            "showing notifications",
+            format!(
+                "n=android.permission.POST_NOTIFICATIONS; \
+                 l=$(dumpsys package {HELPER_PKG} | grep \"$n: granted=false\"); \
+                 case \"$l\" in ''|*USER_SET*|*USER_FIXED*) ;; \
+                 *) pm grant {HELPER_PKG} $n 2>&1;; esac"
+            ),
+        ),
+    ];
+    if before.is_none_or(|v| v < UNBLOCKS_SINCE) {
+        cmds.push((
+            "network access",
+            format!(
+                "u=$(dumpsys package {HELPER_PKG} | grep -m1 -oE '(appId|userId)=[0-9]+'); \
+                 CLASSPATH={REMOTE_APK} app_process / {UNBLOCK_CLASS} \"${{u#*=}}\" 2>&1"
+            ),
+        ));
+    }
+    cmds
+}
+
+/// Gives a freshly installed helper its permissions. It works without them, only less
+/// well, so a failure is logged and nothing more.
+async fn set_up(adb: &AdbClient, serial: &str, before: Option<u32>) {
+    for (what, cmd) in set_up_commands(before) {
+        match adb.shell(serial, &cmd).await {
+            Ok(out) if set_up_failed(&out) => {
+                warn!(%serial, "granting the helper {what} failed: {}", out.trim());
+            }
+            Ok(_) => {}
+            Err(err) => warn!(%serial, "granting the helper {what} failed: {err:#}"),
+        }
+    }
+}
+
+/// Whether a command of [`set_up_commands`] reported a failure.
+fn set_up_failed(out: &str) -> bool {
+    let out = out.trim();
+    !(out.is_empty() || out.starts_with("Added: ") || out == "ok" || out == "unblocked")
+}
+
 /// Gives the helper notification access.
 async fn grant(adb: &AdbClient, serial: &str) -> Result<()> {
     let out = adb
@@ -151,6 +226,41 @@ async fn grant(adb: &AdbClient, serial: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_replaced_version_is_read_from_dumpsys() {
+        let out = "    versionCode=10 minSdk=26 targetSdk=34\n";
+        assert_eq!(version_code(out), Some(10));
+        assert_eq!(version_code(""), None);
+    }
+
+    #[test]
+    fn a_network_block_is_lifted_only_once() {
+        let lifts = |before| {
+            set_up_commands(before)
+                .iter()
+                .any(|(_, cmd)| cmd.contains(UNBLOCK_CLASS))
+        };
+        assert!(lifts(None) && lifts(Some(4)) && lifts(Some(10)));
+        // Set after that by the user.
+        assert!(!lifts(Some(11)) && !lifts(Some(12)));
+    }
+
+    #[test]
+    fn set_up_failures_are_told_from_success() {
+        for ok in [
+            "",
+            "\n",
+            "Added: dev.pschmitt.adbhub.helper\n",
+            "ok\n",
+            "unblocked\n",
+        ] {
+            assert!(!set_up_failed(ok), "{ok:?}");
+        }
+        for bad in ["still blocked", "java.lang.SecurityException: no"] {
+            assert!(set_up_failed(bad), "{bad:?}");
+        }
+    }
 
     #[test]
     fn query_all_packages_is_read_from_dumpsys() {
