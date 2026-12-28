@@ -249,7 +249,7 @@ more invasive than waking a phone, so both confirmations are on for it, and an
 explicit `confirm.connect = false` / `unlock = false` turns them off again. A TV
 that is asleep is also never captured (the dashboard shows "Screen off", a
 screenshot answers `409`: the capture could wake it). The confirmations guard
-adbhub's own actions (streams, scrcpy, unlocks, CLI `connect`); a node still puts
+adbhub's own actions (streams, scrcpy, keys, unlocks); a node still puts
 every device, TVs and `confirm.connect` devices included, on its local adb server,
 where plain `adb` is trusted like the hub's own:
 
@@ -257,11 +257,13 @@ where plain `adb` is trusted like the hub's own:
   starts a screen or remote-app stream, once per device and page session
   (`sessionStorage`; a new tab asks again). The stream endpoint
   (`/api/ws/scrcpy/<id>`) answers `409` unless the request carries `confirmed=1`,
-  which the web UI adds after the user said yes. `adbhub connect`, `scrcpy` and
-  `shell` ask `Connect to <label>? [y/N]` on a terminal, else in a `zenity` or
-  `kdialog` question, and refuse when there is neither; `--yes` answers for you
+  which the web UI adds after the user said yes. `adbhub scrcpy`, `screenshot`,
+  `key`, `volume` and `screen` ask `Connect to <label>? [y/N]` on a terminal, else
+  in a `zenity` or `kdialog` question, and refuse when there is neither; `--yes` answers for you
   (put it in a launcher only on purpose). A running `scrcpy` session asks once,
   not at every reconnect.
+  Plain adb never asks: `adbhub connect`, `shell`, `logcat` and `vibrations` leave
+  the screen alone, so an `adb install` or a script needs no `--yes`.
 - `unlock`: the web UI never unlocks the device by itself (the "Auto-unlock"
   switch is ignored for it); when the screen is locked it says so and the
   "Unlock" button does the unlock. The manual Unlock action is unchanged.

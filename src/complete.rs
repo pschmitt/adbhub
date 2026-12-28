@@ -940,8 +940,13 @@ mod tests {
         assert_eq!(colors, ["auto", "always", "never"]);
         let icons = complete(&["adbhub", "--icons", "n"]);
         assert_eq!(icons, ["never"]);
+        // Plain adb asks nothing: the flag still works there, but is not offered
         let flags = complete(&["adbhub", "shell", "--"]);
-        assert!(flags.iter().any(|s| s == "--yes"), "{flags:?}");
+        assert!(!flags.iter().any(|s| s == "--yes"), "{flags:?}");
+        for command in ["connect", "shell", "logcat", "vibrations"] {
+            use clap::Parser;
+            assert!(crate::Cli::try_parse_from(["adbhub", command, "p11", "--yes"]).is_ok());
+        }
     }
 
     #[test]
@@ -1034,9 +1039,7 @@ mod tests {
                 .any(|s| s == "vibrations")
         );
         let flags = complete(&["adbhub", "vibrations", "--"]);
-        for want in ["--json", "--yes"] {
-            assert!(flags.iter().any(|s| s == want), "{want} in {flags:?}");
-        }
+        assert!(flags.iter().any(|s| s == "--json"), "{flags:?}");
     }
 
     #[test]

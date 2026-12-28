@@ -359,6 +359,12 @@ impl Session {
         })
     }
 
+    /// A session for plain adb (a serial, a shell, the log), which asks nothing: the
+    /// question is about the screen of a device, and an adb connection leaves that alone.
+    pub async fn plain_adb(client: HubClient, tools: Tools) -> Result<Self> {
+        Self::new(client, tools, true).await
+    }
+
     /// The client of this host's adb server.
     pub fn adb(&self) -> &AdbClient {
         &self.adb

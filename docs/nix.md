@@ -120,7 +120,7 @@ The web UI's Screen tab then starts the stream without the Start button, see
 services.adbhub.devices.p11 = {
   match = "...";
   confirm = {
-    connect = true;   # ask before streaming or opening a CLI session
+    connect = true;   # ask before streaming, scrcpy or keys; plain adb never asks
     unlock = true;    # never unlock automatically
   };  # unset: on for a TV, off for the rest
 };

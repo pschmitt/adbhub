@@ -155,11 +155,11 @@ let
             default = null;
             description = ''
               Ask before connecting to the device: the web UI shows a "Connect to <label>?" dialog
-              before a screen or remote-app stream (once per page session), `adbhub scrcpy`,
-              `connect` and `shell` ask on the terminal (or in a dialog; `--yes` answers), and the
-              stream endpoint refuses clients that did not confirm. Null (the default): on for a
-              TV (turning one on is far more invasive than waking a phone), off for other devices.
-              An explicit value always wins.
+              before a screen or remote-app stream (once per page session), `adbhub scrcpy` and `key`
+              ask on the terminal (or in a dialog; `--yes` answers; plain adb, as in `adbhub connect`
+              and `shell`, never asks), and the stream endpoint refuses clients that did not confirm.
+              Null (the default): on for a TV (turning one on is far more invasive than waking a
+              phone), off for other devices. An explicit value always wins.
             '';
           };
 

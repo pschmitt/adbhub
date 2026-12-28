@@ -159,7 +159,7 @@ on, and whenever it changes). Server to page:
 
 ## CLI and TUI
 
-`adbhub vibrations <device> [--json] [--yes]` prints the device's vibrations
+`adbhub vibrations <device> [--json]` prints the device's vibrations
 until interrupted (`RUST_LOG=adbhub=debug` logs every line the device sends and
 every update, to stderr), for debugging the feature without a browser:
 

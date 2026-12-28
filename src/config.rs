@@ -342,7 +342,7 @@ pub struct DeviceConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ConfirmConfig {
-    /// Ask before connecting to the device (screen stream, remote apps, CLI sessions).
+    /// Ask before connecting to the device (screen stream, remote apps, scrcpy, keys).
     pub connect: bool,
     /// Never unlock the device automatically: the user has to ask for it.
     pub unlock: bool,

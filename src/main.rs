@@ -213,8 +213,8 @@ enum Commands {
     Connect {
         #[arg(add = ArgValueCompleter::new(complete::device))]
         device: Option<String>,
-        /// Answer confirmation questions (`confirm.connect`) with yes.
-        #[arg(short, long)]
+        /// Accepted for scripts: plain adb does not ask.
+        #[arg(hide = true, short, long)]
         yes: bool,
     },
     /// Drop a device's network (Wi-Fi/TCP) adb connection on the adb server that holds it.
@@ -244,8 +244,8 @@ enum Commands {
     Shell {
         #[arg(add = ArgValueCompleter::new(complete::device))]
         device: Option<String>,
-        /// Answer confirmation questions (`confirm.connect`) with yes.
-        #[arg(short, long)]
+        /// Accepted for scripts: plain adb does not ask.
+        #[arg(hide = true, short, long)]
         yes: bool,
         /// The command to run, after `--`; none: an interactive shell.
         #[arg(last = true, value_hint = ValueHint::CommandWithArguments)]
@@ -427,8 +427,8 @@ enum Commands {
         /// Clear the device's log buffers (of --buffer) and exit.
         #[arg(short, long)]
         clear: bool,
-        /// Answer confirmation questions (`confirm.connect`) with yes.
-        #[arg(short, long)]
+        /// Accepted for scripts: plain adb does not ask.
+        #[arg(hide = true, short, long)]
         yes: bool,
     },
     /// List a device's notifications as the notification manager shows them
@@ -468,8 +468,8 @@ enum Commands {
         /// One JSON object per event.
         #[arg(long)]
         json: bool,
-        /// Answer confirmation questions (`confirm.connect`) with yes.
-        #[arg(short, long)]
+        /// Accepted for scripts: plain adb does not ask.
+        #[arg(hide = true, short, long)]
         yes: bool,
     },
     /// Write one `adbhub-scrcpy-<id>.desktop` launcher per configured device.
@@ -1033,9 +1033,9 @@ async fn run() -> Result<()> {
             let theme = style::Style::for_stdout(cli.color, cli.icons);
             tui::run_tui(&url, &cli.token_file, tools, theme).await
         }
-        Commands::Connect { device, yes } => {
+        Commands::Connect { device, .. } => {
             let session =
-                connect::Session::new(HubClient::new(&url, &cli.token_file), tools.clone(), yes)
+                connect::Session::plain_adb(HubClient::new(&url, &cli.token_file), tools.clone())
                     .await?;
             let device = pick(&session.client, device, cli.strict, &tools).await?;
             let serial = session.connect(&device).await?;
@@ -1071,12 +1071,10 @@ async fn run() -> Result<()> {
             std::process::exit(code);
         }
         Commands::Shell {
-            device,
-            yes,
-            command,
+            device, command, ..
         } => {
             let session =
-                connect::Session::new(HubClient::new(&url, &cli.token_file), tools.clone(), yes)
+                connect::Session::plain_adb(HubClient::new(&url, &cli.token_file), tools.clone())
                     .await?;
             let device = pick(&session.client, device, cli.strict, &tools).await?;
             match session.shell(&device, &command).await? {}
@@ -1224,10 +1222,10 @@ async fn run() -> Result<()> {
             crashes,
             json,
             clear,
-            yes,
+            ..
         } => {
             let session =
-                connect::Session::new(HubClient::new(&url, &cli.token_file), tools.clone(), yes)
+                connect::Session::plain_adb(HubClient::new(&url, &cli.token_file), tools.clone())
                     .await?;
             let device = pick(&session.client, device, cli.strict, &tools).await?;
             let join = |v: Vec<String>| (!v.is_empty()).then(|| v.join(","));
@@ -1254,9 +1252,9 @@ async fn run() -> Result<()> {
             };
             logcat::cli::run(&session, &device, args, &out).await
         }
-        Commands::Vibrations { device, json, yes } => {
+        Commands::Vibrations { device, json, .. } => {
             let session =
-                connect::Session::new(HubClient::new(&url, &cli.token_file), tools.clone(), yes)
+                connect::Session::plain_adb(HubClient::new(&url, &cli.token_file), tools.clone())
                     .await?;
             let device = pick(&session.client, device, cli.strict, &tools).await?;
             vibration::run(&session, &device, json, &out).await
