@@ -35,8 +35,8 @@ let
       # console-core (the Screen pane's viewer) is a git dependency: crane
       # fetches it with this hash instead of at evaluation time.
       outputHashes = {
-        "git+https://github.com/pschmitt/console?rev=c91301b7bc927ce3933bd323fa026eb22b55062d#c91301b7bc927ce3933bd323fa026eb22b55062d" =
-          "sha256-01IomnHfCGoarfSVrgZN3Sby82x6MKzN7dogeqgf7v4=";
+        "git+https://github.com/pschmitt/console?rev=e467b8b9530981d745b4ad20b994c6d32b7fefb9#e467b8b9530981d745b4ad20b994c6d32b7fefb9" =
+          "sha256-9k5MkeUilNpI4vlLrmHY9kOAipQ9Dxo+lZkxCvMsVhQ=";
       };
     };
     cargoExtraArgs = "--locked";
