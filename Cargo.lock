@@ -760,7 +760,7 @@ dependencies = [
 [[package]]
 name = "console-core"
 version = "0.1.0"
-source = "git+https://github.com/pschmitt/console?rev=33a1cc4bf9f9937d0f3294b38ca78bc687bb3608#33a1cc4bf9f9937d0f3294b38ca78bc687bb3608"
+source = "git+https://github.com/pschmitt/console?rev=c91301b7bc927ce3933bd323fa026eb22b55062d#c91301b7bc927ce3933bd323fa026eb22b55062d"
 dependencies = [
  "anyhow",
  "flate2",
@@ -5173,7 +5173,7 @@ dependencies = [
 [[package]]
 name = "terminal-graphics"
 version = "0.1.0"
-source = "git+https://github.com/pschmitt/console?rev=33a1cc4bf9f9937d0f3294b38ca78bc687bb3608#33a1cc4bf9f9937d0f3294b38ca78bc687bb3608"
+source = "git+https://github.com/pschmitt/console?rev=c91301b7bc927ce3933bd323fa026eb22b55062d#c91301b7bc927ce3933bd323fa026eb22b55062d"
 dependencies = [
  "base64 0.23.1",
 ]
